@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -7,6 +8,13 @@ import { ACCESS_TOKEN, ASSET_DIR, HOST, MAX_UPLOAD_MB, PORT, RENDER_DIR, ROOT } 
 import { registerRoutes } from './routes';
 
 process.removeAllListeners('warning'); // 屏蔽 node:sqlite 实验特性警告
+
+/** 常量时间比较，避免按响应时间猜测令牌 */
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
+}
 
 export async function buildApp() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, bodyLimit: 20 * 1024 * 1024 });
@@ -17,11 +25,15 @@ export async function buildApp() {
   if (ACCESS_TOKEN) {
     app.addHook('onRequest', async (req, reply) => {
       const url = req.url;
-      const guarded = (url.startsWith('/api/') && !url.startsWith('/api/health')) || url.startsWith('/assets/') || url.startsWith('/renders/');
+      const isHealth = url === '/api/health' || url.startsWith('/api/health?');
+      const guarded = (url.startsWith('/api/') && !isHealth) || url.startsWith('/assets/') || url.startsWith('/renders/');
       if (!guarded) return;
       const cookie = /(?:^|;\s*)pptw_token=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
-      const tok = req.headers['x-access-token'] ?? (cookie ? decodeURIComponent(cookie) : undefined);
-      if (tok !== ACCESS_TOKEN) return reply.code(401).send({ error: '未授权：需要访问令牌' });
+      let tok = req.headers['x-access-token'];
+      if (tok === undefined && cookie) {
+        try { tok = decodeURIComponent(cookie); } catch { tok = undefined; }
+      }
+      if (!safeEqual(typeof tok === 'string' ? tok : '', ACCESS_TOKEN)) return reply.code(401).send({ error: '未授权：需要访问令牌' });
     });
   }
   app.addHook('onSend', async (_req, reply) => {

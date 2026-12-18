@@ -40,6 +40,7 @@ function reply(messages) {
       const bullets = content.bullets ?? (content.items ?? []).map((i) => i.title + '：' + (i.body ?? ''));
       return JSON.stringify({ summary: '本页改为流程版式', ops: [{ op: 'relayout_slide', slideId: slide.id, content: { ...content, layout: 'process', items: (content.items ?? bullets.map((b) => ({ title: b.slice(0, 6), body: b }))).slice(0, 5), bullets: undefined } }] });
     }
+    if (user.includes('非法主题')) return JSON.stringify({ summary: '尝试非法主题', ops: [{ op: 'update_theme', set: { colors: { primary: 'red' } } }, { op: 'update_theme', set: { colors: { accent: 'E0A030' } } }] });
     return JSON.stringify({ summary: '整体主色改为深蓝', ops: [{ op: 'update_theme', set: { colors: { primary: '123B6D' } } }] });
   }
   if (sys.includes('资料分析')) return '### 资料要点（模拟）\n- 2025 年故障 132 次（来源：ref.md）';

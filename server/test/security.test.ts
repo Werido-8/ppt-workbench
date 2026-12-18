@@ -12,7 +12,7 @@ import type { FastifyInstance } from 'fastify';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-sec-'));
 process.env.PPTW_STORAGE_DIR = storage;
-process.env.PPTW_MODEL_CONFIG = path.join(storage, 'none.json');
+process.env.PPTW_MODEL_CONFIG = path.resolve(import.meta.dirname, '../../config/models.example.json'); // 无密钥 → 离线规则模式
 process.env.LOG_LEVEL = 'silent';
 
 let app: FastifyInstance;

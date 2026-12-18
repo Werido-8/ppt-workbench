@@ -113,6 +113,13 @@ describe('模型链路（模拟模型）', () => {
     expect(r.json().ops[0].op).toBe('update_theme');
   });
 
+  it('整份修改：非法主题色被结构校验拒绝，合法部分保留（N1）', async () => {
+    const r = (await app.inject({ method: 'POST', url: `/api/projects/${pid}/ai/edit`, payload: { scope: { type: 'deck' }, instruction: '非法主题', deck } })).json();
+    expect(r.ops.length).toBe(1);
+    expect(r.ops[0].set.colors.accent).toBe('E0A030');
+    expect(r.rejected[0].reason).toMatch(/结构不合法/);
+  });
+
   it('版本 + 导出可用的 PPTX', async () => {
     expect((await app.inject({ method: 'POST', url: `/api/projects/${pid}/versions`, payload: { label: 'v' } })).statusCode).toBe(200);
     const v = (await app.inject({ method: 'GET', url: `/api/projects/${pid}/versions` })).json();

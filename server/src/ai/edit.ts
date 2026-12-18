@@ -6,7 +6,7 @@
  *  3. 页面重排由版式引擎计算几何，模型只给内容。
  */
 import type { Deck, EditScope, PatchOp, Slide, SlideContent, SlideElement, Template, TextElement } from '@pptw/core';
-import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow, newId, userElements, validateElement } from '@pptw/core';
+import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow, newId, userElements, validateDeck, validateElement } from '@pptw/core';
 import { chatJson, getLlm, type ChatMessage } from '../llm';
 import { getTemplate, listTemplates } from '../registry';
 import { CONTENT_RULES, LAYOUT_GUIDE, SLIDE_SCHEMA, skillBlock } from '../gen/prompts';
@@ -214,6 +214,7 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
   const badIdx = new Set(violations.map((v) => v.index));
   // 结构校验：逐个试应用，产生非法元素（类型错误、外部图片地址等）的操作被拒绝
   let probe = deck;
+  const baseDeckErrs = new Set(validateDeck(deck, req.projectId));
   expanded.forEach((o, i) => {
     if (badIdx.has(i)) return;
     let res;
@@ -225,6 +226,10 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
       return;
     }
     const errs = res.deck.slides.flatMap((sl) => sl.elements.filter((el) => res.touched.includes(el.id) || res.touched.includes(sl.id)).flatMap((el) => validateElement(el, req.projectId)));
+    // 主题 / 母版 / 页面背景等非元素结构：只拒绝本操作新引入的错误
+    if (!errs.length && ['update_theme', 'update_deck', 'update_slide', 'add_slide', 'replace_slide'].includes(o.op)) {
+      errs.push(...validateDeck(res.deck, req.projectId).filter((e) => !baseDeckErrs.has(e)));
+    }
     if (errs.length) {
       violations.push({ index: i, op: o.op, reason: `结构不合法：${errs.slice(0, 2).join('；')}` });
       badIdx.add(i);
@@ -243,7 +248,11 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
   const { deck: after, touched } = applyPatch(deck, ops);
   const fit = autofit(after, touched);
   if (fit.length) ops = [...ops, ...fit];
-  return { summary: summary || (ops.length ? '已生成修改' : '没有可执行的修改'), ops, rejected, mode, model: llm?.label, touched };
+  // 旧项目（无版式来源标记）重排时无法区分用户元素，明确提示会重建整页
+  const legacy = ops.filter((o) => o.op === 'replace_slide').map((o) => deck.slides.find((sl) => sl.id === (o as { slideId: string }).slideId)).filter((sl): sl is Slide => !!sl && sl.elements.length > 0 && !sl.elements.some((e) => e.source === 'layout'));
+  let text = summary || (ops.length ? '已生成修改' : '没有可执行的修改');
+  if (legacy.length) text = `${text.replace(/，?内容保持不变/, '')}\n注意：${legacy.length} 页为旧版本创建，无法区分手动添加的元素，重排会按内容重建整页（手动加的文本框/图片可能不保留，可撤销）。`;
+  return { summary: text, ops, rejected, mode, model: llm?.label, touched };
 }
 
 export type { Slide };

@@ -6,6 +6,7 @@
  * 没有任何可用模型时返回 null，由各环节走"离线规则模式"（界面会明确标注，不冒充 AI）。
  */
 import fs from 'node:fs';
+import path from 'node:path';
 import { MODEL_CONFIG_FILE } from './config';
 
 export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'style';
@@ -46,6 +47,7 @@ export interface LlmClient {
 
 let cached: { mtime: number; cfg: ModelConfig } | null = null;
 export function loadModelConfig(): ModelConfig {
+  if (!fs.existsSync(MODEL_CONFIG_FILE)) throw new Error(`模型配置文件不存在：${path.basename(MODEL_CONFIG_FILE)}（检查 PPTW_MODEL_CONFIG）`);
   const st = fs.statSync(MODEL_CONFIG_FILE);
   if (!cached || cached.mtime !== st.mtimeMs) {
     cached = { mtime: st.mtimeMs, cfg: JSON.parse(fs.readFileSync(MODEL_CONFIG_FILE, 'utf8')) as ModelConfig };
