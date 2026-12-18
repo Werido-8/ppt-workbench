@@ -1,0 +1,1 @@
+{ "id": "leader-intent-to-brief", "name": "领导意图梳理", "source": "workspace", "mode": "instructions", "stages": ["understand"], "description": "把口头意见/零散要求梳理成结构化汇报需求说明（对象、场景、核心问题、要讲/不讲）。", "maxChars": 3500 }

@@ -1,0 +1,406 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import type { Deck, EditScope, Outline, PatchOp } from '@pptw/core';
+import { applyPatch, buildDeckFromOutline, checkDeck, newId } from '@pptw/core';
+import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
+import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
+import { getLlm, getLlmByRef, providerStatus } from './llm';
+import {
+  deleteUserTemplate, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
+  savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
+} from './registry';
+import { exportPptx } from './export/pptx';
+import { parseReference } from './refs/parse';
+import { isLibreOfficeAvailable, renderPptxToPngs } from './render/libre';
+import { extractThemeFromPptx } from './templates/pptxTheme';
+import { OutlineSchema, runPhase, type GenState, type StageEnv } from './gen/runner';
+import { SAMPLE_OUTLINE } from './gen/sample';
+import { renderScenarioPrompt } from './gen/prompts';
+import { applyTemplateOps, proposeEdit } from './ai/edit';
+
+const SAFE = /^[A-Za-z0-9_.-]+$/;
+
+/** /assets/<projectId>/<file> → 本地路径（防目录穿越） */
+export function resolveAsset(src: string): string | null {
+  const m = src.match(/^\/assets\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+)$/);
+  if (!m || !SAFE.test(m[2])) return null;
+  const p = path.join(ASSET_DIR, m[1], m[2]);
+  return p.startsWith(ASSET_DIR) ? p : null;
+}
+
+function saveRender(projectId: string, pages: Buffer[]): string[] {
+  const dir = path.join(RENDER_DIR, projectId);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = Date.now();
+  return pages.map((b, i) => {
+    const f = `p${stamp}-${i + 1}.png`;
+    fs.writeFileSync(path.join(dir, f), b);
+    return `/renders/${projectId}/${f}`;
+  });
+}
+
+const ALLOWED_EXT = new Set(['.docx', '.pdf', '.pptx', '.md', '.markdown', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
+
+const BriefSchema = z.object({
+  topic: z.string().min(1, '请输入 PPT 主题').max(200),
+  scenario: z.string().optional(),
+  purpose: z.string().max(500).optional(),
+  audience: z.string().max(200).optional(),
+  requirements: z.string().max(8000).optional(),
+  pageCount: z.coerce.number().int().min(3).max(40).optional(),
+  templateId: z.string().nullable().optional(),
+  styleDescription: z.string().max(500).optional(),
+  pipelineId: z.string().optional(),
+  presenter: z.string().max(100).optional(),
+});
+
+const ScopeSchema: z.ZodType<EditScope> = z.union([
+  z.object({ type: z.literal('deck') }),
+  z.object({ type: z.literal('slide'), slideId: z.string() }),
+  z.object({ type: z.literal('element'), slideId: z.string(), elementIds: z.array(z.string()).min(1) }),
+]);
+
+function sse(reply: FastifyReply) {
+  reply.hijack();
+  reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  return (data: unknown) => reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
+function notFound(reply: FastifyReply, what = '项目') {
+  return reply.code(404).send({ error: `${what}不存在` });
+}
+
+export async function registerRoutes(app: FastifyInstance) {
+  // ---------------- 系统 ----------------
+  app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/config', async () => {
+    const llm = getLlm('default');
+    return { providers: providerStatus(), activeModel: llm?.label ?? null, offline: !llm, libreoffice: await isLibreOfficeAvailable(), maxUploadMb: MAX_UPLOAD_MB, stages: { ...STAGE_LABEL, edit: 'AI 局部修改' } };
+  });
+  app.post('/api/models/test', async (req, reply) => {
+    const { ref } = z.object({ ref: z.string() }).parse(req.body);
+    const llm = getLlmByRef(ref);
+    if (!llm) return reply.code(400).send({ error: '该模型未配置密钥（请在服务端环境变量中设置）' });
+    const t0 = Date.now();
+    try {
+      const out = await llm.chat([{ role: 'user', content: '只回复两个字：正常' }], { maxTokens: 20, temperature: 0 });
+      return { ok: true, reply: out.slice(0, 50), ms: Date.now() - t0 };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  // ---------------- 模板 ----------------
+  app.get('/api/templates', async () => listTemplates());
+  app.get('/api/templates/:id', async (req, reply) => getTemplate((req.params as { id: string }).id) ?? notFound(reply, '模板'));
+  app.get('/api/templates/:id/preview', async (req, reply) => {
+    const t = getTemplate((req.params as { id: string }).id);
+    if (!t) return notFound(reply, '模板');
+    return buildDeckFromOutline(t, SAMPLE_OUTLINE, `preview-${t.id}`);
+  });
+  app.put('/api/templates/:id', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    try {
+      return saveTemplate({ ...(req.body as object), id });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  app.delete('/api/templates/:id', async (req) => ({ result: deleteUserTemplate((req.params as { id: string }).id) }));
+  app.get('/api/templates/:id/export', async (req, reply) => {
+    const t = getTemplate((req.params as { id: string }).id);
+    if (!t) return notFound(reply, '模板');
+    const { builtin: _b, ...pkg } = t;
+    reply.header('content-disposition', `attachment; filename="template-${t.id}.json"`);
+    return pkg;
+  });
+  /** 导入：.json 模板包，或 .pptx（提取主题色与字体，基于指定基础模板的版式风格） */
+  app.post('/api/templates/import', async (req, reply) => {
+    const fields: Record<string, string> = {};
+    let file: { name: string; buf: Buffer } | null = null;
+    for await (const part of req.parts()) {
+      if (part.type === 'file') file = { name: part.filename, buf: await part.toBuffer() };
+      else fields[part.fieldname] = String(part.value);
+    }
+    if (!file) return reply.code(400).send({ error: '请上传 .json 或 .pptx 文件' });
+    try {
+      const ext = path.extname(file.name).toLowerCase();
+      if (ext === '.json') return saveTemplate(JSON.parse(file.buf.toString('utf8')));
+      if (ext === '.pptx' || ext === '.potx') {
+        const th = await extractThemeFromPptx(file.buf);
+        const base = getTemplate(fields.baseTemplateId) ?? getTemplate('business')!;
+        const name = (fields.name || path.basename(file.name, ext)).slice(0, 40);
+        const id = fields.id || `custom-${Date.now().toString(36)}`;
+        return saveTemplate({
+          ...base,
+          id,
+          name,
+          category: '导入',
+          description: `从 ${file.name} 导入主题色与字体，版式风格基于「${base.name}」`,
+          tags: ['导入'],
+          theme: { name: th.name || name, colors: th.colors, fonts: th.fonts },
+          builtin: undefined,
+        });
+      }
+      return reply.code(400).send({ error: '仅支持 .json 模板包或 .pptx/.potx 文件' });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  // ---------------- Skills / 流程 / 场景 / 提示词 ----------------
+  app.get('/api/skills', async () => listSkills());
+  app.get('/api/skills/:id/doc', async (req, reply) => {
+    const d = skillDoc((req.params as { id: string }).id);
+    return d === null ? notFound(reply, 'Skill') : { doc: d };
+  });
+  app.get('/api/pipelines', async () => listPipelines());
+  app.put('/api/pipelines/:id', async (req, reply) => {
+    try {
+      return savePipeline({ ...(req.body as object), id: (req.params as { id: string }).id });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  app.get('/api/scenarios', async () => listScenarios());
+  app.post('/api/prompts/render', async (req, reply) => {
+    const b = z.object({ scenarioId: z.string(), values: z.record(z.string(), z.string()).default({}), target: z.enum(['platform', 'generic']).default('generic') }).parse(req.body);
+    try {
+      return { prompt: renderScenarioPrompt(b.scenarioId, b.values, b.target) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  // ---------------- 项目 ----------------
+  app.get('/api/projects', async () => Projects.list());
+  app.post('/api/projects', async (req, reply) => {
+    const body = (req.body ?? {}) as { brief?: unknown; title?: string; blank?: boolean; templateId?: string };
+    const id = newId('p').replace('p_', 'p');
+    if (body.blank) {
+      const t = getTemplate(body.templateId) ?? listTemplates()[0];
+      const title = body.title?.trim() || '未命名演示文稿';
+      Projects.create(id, title, null);
+      const deck = buildDeckFromOutline(t, { title, slides: [{ layout: 'cover', title, subtitle: '' }] }, id);
+      Projects.update(id, { deck, status: 'generated', templateId: t.id });
+      return Projects.get(id);
+    }
+    const parsed = BriefSchema.safeParse(body.brief);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? '参数错误' });
+    return Projects.create(id, parsed.data.topic, parsed.data as Brief);
+  });
+  app.get('/api/projects/:id', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    return { ...p, assets: Assets.list(id).map(({ text, ...a }) => ({ ...a, url: `/assets/${id}/${a.stored}`, chars: text?.length ?? 0 })) };
+  });
+  app.patch('/api/projects/:id', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = (req.body ?? {}) as { brief?: unknown; title?: string; deck?: Deck; outline?: Outline; baseUpdatedAt?: string };
+    // 乐观并发：防止两个标签页互相覆盖
+    if (b.baseUpdatedAt && b.baseUpdatedAt !== p.updatedAt) return reply.code(409).send({ error: '项目已在其他窗口被修改，请刷新后再编辑', updatedAt: p.updatedAt });
+    const patch: Parameters<typeof Projects.update>[1] = {};
+    if (b.brief) {
+      const r = BriefSchema.safeParse(b.brief);
+      if (!r.success) return reply.code(400).send({ error: r.error.issues[0]?.message });
+      patch.brief = r.data as Brief;
+      patch.templateId = r.data.templateId ?? null;
+      patch.pipelineId = r.data.pipelineId ?? null;
+    }
+    if (b.outline) {
+      const r = OutlineSchema.safeParse(b.outline);
+      if (!r.success) return reply.code(400).send({ error: '大纲格式错误：' + r.error.issues[0]?.message });
+      patch.outline = r.data as Outline;
+    }
+    if (b.deck) {
+      if (!b.deck.slides?.length || !b.deck.theme) return reply.code(400).send({ error: 'deck 格式错误' });
+      patch.deck = { ...b.deck, id };
+      patch.title = b.deck.title;
+    }
+    if (b.title) patch.title = b.title;
+    const updatedAt = Projects.update(id, patch);
+    return { ok: true, updatedAt };
+  });
+  app.delete('/api/projects/:id', async (req) => {
+    const id = (req.params as { id: string }).id;
+    Projects.delete(id);
+    fs.rmSync(path.join(ASSET_DIR, id), { recursive: true, force: true });
+    fs.rmSync(path.join(RENDER_DIR, id), { recursive: true, force: true });
+    return { ok: true };
+  });
+
+  // ---------------- 上传参考资料 / 素材 ----------------
+  app.post('/api/projects/:id/uploads', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!Projects.get(id)) return notFound(reply);
+    const out: unknown[] = [];
+    const dir = path.join(ASSET_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+    for await (const part of req.files()) {
+      const ext = path.extname(part.filename).toLowerCase();
+      if (!ALLOWED_EXT.has(ext)) {
+        out.push({ filename: part.filename, error: `不支持的文件类型 ${ext}` });
+        part.file.resume();
+        continue;
+      }
+      const buf = await part.toBuffer();
+      const aid = newId('a');
+      const stored = `${aid}${ext}`;
+      fs.writeFileSync(path.join(dir, stored), buf);
+      try {
+        const parsed = await parseReference(buf, part.filename, part.mimetype);
+        Assets.create({ id: aid, projectId: id, filename: part.filename, stored, mime: part.mimetype, kind: parsed.kind, size: buf.length, text: parsed.text, isReference: true });
+        out.push({ id: aid, filename: part.filename, kind: parsed.kind, chars: parsed.text.length, truncated: parsed.truncated, url: `/assets/${id}/${stored}` });
+      } catch (e) {
+        fs.rmSync(path.join(dir, stored), { force: true });
+        out.push({ filename: part.filename, error: (e as Error).message });
+      }
+    }
+    return out;
+  });
+  app.delete('/api/projects/:id/assets/:aid', async (req) => {
+    const { id, aid } = req.params as { id: string; aid: string };
+    const stored = Assets.delete(id, aid);
+    if (stored && SAFE.test(stored)) fs.rmSync(path.join(ASSET_DIR, id, stored), { force: true });
+    return { ok: true };
+  });
+
+  // ---------------- 生成（SSE 实时进度） ----------------
+  const running = new Set<string>();
+  async function runGen(phase: 'outline' | 'deck', id: string, reply: FastifyReply) {
+    const p = Projects.get(id);
+    if (!p?.brief) return reply.code(400).send({ error: '项目缺少需求信息' });
+    if (phase === 'deck' && !p.outline) return reply.code(400).send({ error: '请先生成并确认大纲' });
+    if (running.has(id)) return reply.code(409).send({ error: '该项目正在生成中' });
+    running.add(id);
+    const send = sse(reply);
+    const assets = Assets.list(id);
+    const st: GenState = {
+      projectId: id,
+      brief: p.brief,
+      refs: assets.filter((a) => a.isReference && a.text).map((a) => ({ name: a.filename, text: a.text! })),
+      images: assets.filter((a) => a.kind === 'image').map((a) => `/assets/${id}/${a.stored}`),
+      outline: phase === 'deck' ? structuredClone(p.outline!) : undefined,
+    };
+    const env: StageEnv = { emit: send, resolveAsset, saveRender };
+    const prevLog = phase === 'deck' ? p.genLog.filter((l) => ['understand', 'analyze_refs', 'outline'].includes(l.stage)) : [];
+    try {
+      const log = await runPhase(phase, st, p.brief.pipelineId, env);
+      const genLog: GenLogEntry[] = [...prevLog, ...log];
+      if (phase === 'outline') {
+        Projects.update(id, { outline: st.outline!, status: 'outlined', genLog, title: st.outline!.title });
+        send({ type: 'result', data: { outline: st.outline } });
+      } else {
+        const deck = { ...st.deck!, id };
+        deck.meta = { ...(deck.meta ?? {}), issues: st.issues, renders: st.renders, review: st.review };
+        Projects.update(id, { deck, status: 'generated', genLog, templateId: st.template?.id ?? null, title: deck.title });
+        Versions.create(id, '生成初稿', 'generate', deck);
+        send({ type: 'result', data: { deck, issues: st.issues, renders: st.renders } });
+      }
+    } catch (e) {
+      const log = (e as { log?: GenLogEntry[] }).log ?? [];
+      Projects.update(id, { genLog: [...prevLog, ...log] });
+      send({ type: 'error', message: (e as Error).message });
+    } finally {
+      running.delete(id);
+      reply.raw.end();
+    }
+  }
+  app.post('/api/projects/:id/generate/outline', async (req, reply) => runGen('outline', (req.params as { id: string }).id, reply));
+  app.post('/api/projects/:id/generate/deck', async (req, reply) => runGen('deck', (req.params as { id: string }).id, reply));
+
+  // ---------------- AI 局部修改 ----------------
+  app.post('/api/projects/:id/ai/edit', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z.object({ scope: ScopeSchema, instruction: z.string().min(1).max(2000), deck: z.any().optional() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message });
+    const deck = (b.data.deck as Deck) ?? p.deck;
+    if (!deck) return reply.code(400).send({ error: '项目还没有幻灯片' });
+    try {
+      const assets = Assets.list(id).filter((a) => a.kind === 'image').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      return await proposeEdit({ deck, scope: b.data.scope, instruction: b.data.instruction, assets });
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+  /** 整份套用模板：返回确定性 Patch（前端预览后应用，可撤销） */
+  app.post('/api/projects/:id/apply-template', async (req, reply) => {
+    const b = z.object({ templateId: z.string(), deck: z.any() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: '参数错误' });
+    if (!getTemplate(b.data.templateId)) return notFound(reply, '模板');
+    return { ops: applyTemplateOps(b.data.deck as Deck, b.data.templateId) };
+  });
+  /** 服务端应用 Patch（供脚本/测试使用；前端在本地应用以支持预览与撤销） */
+  app.post('/api/projects/:id/patch', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p?.deck) return notFound(reply);
+    const ops = (req.body as { ops: PatchOp[] }).ops ?? [];
+    const { deck, touched } = applyPatch(p.deck, ops);
+    const updatedAt = Projects.update(id, { deck });
+    return { deck, touched, updatedAt };
+  });
+
+  // ---------------- 检查 / 渲染 / 导出 ----------------
+  app.post('/api/projects/:id/check', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    const deck = ((req.body as { deck?: Deck })?.deck ?? p?.deck) as Deck | undefined;
+    if (!deck) return notFound(reply);
+    const issues = checkDeck(deck);
+    let renders: string[] | undefined;
+    let renderError: string | undefined;
+    if ((req.query as { render?: string }).render === '1') {
+      const buf = await exportPptx(deck, { resolveAsset });
+      const r = await renderPptxToPngs(buf, { dpi: 48 });
+      if (r.ok) renders = saveRender(id, r.pages);
+      else renderError = r.error;
+    }
+    return { issues, renders, renderError };
+  });
+  app.get('/api/projects/:id/export.pptx', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p?.deck) return notFound(reply);
+    const buf = await exportPptx(p.deck, { resolveAsset });
+    const name = `${(p.deck.title || 'presentation').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.pptx`;
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    reply.header('content-disposition', `attachment; filename="presentation.pptx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    return reply.send(buf);
+  });
+
+  // ---------------- 版本 ----------------
+  app.get('/api/projects/:id/versions', async (req) => Versions.list((req.params as { id: string }).id));
+  app.post('/api/projects/:id/versions', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p?.deck) return notFound(reply);
+    const { label, source } = z.object({ label: z.string().max(60).default('手动保存'), source: z.enum(['manual', 'ai']).default('manual') }).parse(req.body ?? {});
+    return { id: Versions.create(id, label || '手动保存', source, p.deck) };
+  });
+  app.get('/api/projects/:id/versions/:vid', async (req, reply) => {
+    const { id, vid } = req.params as { id: string; vid: string };
+    return Versions.get(id, Number(vid)) ?? notFound(reply, '版本');
+  });
+  app.post('/api/projects/:id/versions/:vid/restore', async (req, reply) => {
+    const { id, vid } = req.params as { id: string; vid: string };
+    const p = Projects.get(id);
+    const deck = Versions.get(id, Number(vid));
+    if (!p || !deck) return notFound(reply, '版本');
+    if (p.deck) Versions.create(id, '恢复前自动备份', 'restore', p.deck);
+    const updatedAt = Projects.update(id, { deck: { ...deck, id }, title: deck.title });
+    return { deck, updatedAt };
+  });
+
+  // 场景信息透出给新建向导
+  app.get('/api/scenarios/:id', async (req, reply) => getScenario((req.params as { id: string }).id) ?? notFound(reply, '场景'));
+  app.get('/api/pipelines/:id', async (req) => getPipeline((req.params as { id: string }).id));
+}

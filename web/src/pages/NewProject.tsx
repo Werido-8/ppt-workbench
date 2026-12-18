@@ -1,0 +1,447 @@
+/** 新建 PPT 向导：需求 → 模板/风格与流程 → 大纲（生成、确认、编辑）→ 生成 PPT（实时进度） */
+import { useEffect, useRef, useState } from 'react';
+import type { Deck, LayoutId, Outline, SlideContent } from '@pptw/core';
+import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
+import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
+import { SlideView } from '../render/SlideView';
+import { navigate, toastError, useAsync } from '../ui';
+
+function Timeline({ log }: { log: GenLogEntry[] }) {
+  return (
+    <div className="timeline">
+      {log.map((e, i) => (
+        <div className="tl-item" key={i}>
+          <span className={`tl-dot ${e.status}`}>{e.status === 'done' ? '✓' : e.status === 'error' ? '!' : i + 1}</span>
+          <div className="tl-body">
+            <div className="h">
+              <b>{e.label}</b>
+              <span className={`tag ${e.model === '离线规则模式' ? 'warn' : 'brand'}`}>{e.model}</span>
+              {e.skills?.map((s) => (
+                <span key={s} className="tag" title="本环节使用的 Skill">
+                  Skill: {s}
+                </span>
+              ))}
+              {e.ms !== undefined ? <span className="faint small">{(e.ms / 1000).toFixed(1)}s</span> : null}
+            </div>
+            {e.summary ? <div className={`small ${e.status === 'error' ? 'err' : 'muted'}`} style={{ marginTop: 3 }}>{e.summary}</div> : null}
+            {e.detail ? (
+              <details>
+                <summary>查看阶段结果</summary>
+                <pre className="code">{e.detail}</pre>
+              </details>
+            ) : null}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 合并 running/done 事件为每个阶段一条 */
+function upsert(log: GenLogEntry[], e: GenLogEntry): GenLogEntry[] {
+  const i = log.findIndex((x) => x.stage === e.stage && x.status === 'running');
+  if (i >= 0) {
+    const n = [...log];
+    n[i] = e;
+    return n;
+  }
+  return [...log, e];
+}
+
+// ---------- 大纲编辑 ----------
+const itemsToText = (items?: SlideContent['items']) => (items ?? []).map((i) => [i.title, i.body ?? '', i.value ?? ''].join('｜').replace(/｜+$/, '')).join('\n');
+const textToItems = (t: string) =>
+  t
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const [title, body, value] = l.split(/[｜|]/).map((x) => x.trim());
+      return { title, body: body || undefined, value: value || undefined };
+    });
+const USES_ITEMS: LayoutId[] = ['agenda', 'cards', 'process', 'kpi'];
+
+function OutlineEditor({ outline, onChange }: { outline: Outline; onChange: (o: Outline) => void }) {
+  const setSlide = (i: number, s: SlideContent) => onChange({ ...outline, slides: outline.slides.map((x, k) => (k === i ? s : x)) });
+  const move = (i: number, d: number) => {
+    const s = [...outline.slides];
+    const [x] = s.splice(i, 1);
+    s.splice(Math.max(0, Math.min(s.length, i + d)), 0, x);
+    onChange({ ...outline, slides: s });
+  };
+  return (
+    <div>
+      <div className="field">
+        <label>PPT 标题</label>
+        <input className="input" value={outline.title} onChange={(e) => onChange({ ...outline, title: e.target.value })} />
+      </div>
+      {outline.slides.map((s, i) => (
+        <div className="outline-item" key={i}>
+          <div className="no">{i + 1}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="row" style={{ marginBottom: 6 }}>
+              <select className="select" style={{ flex: 'none', width: 130 }} value={s.layout} onChange={(e) => setSlide(i, { ...s, layout: e.target.value as LayoutId })}>
+                {LAYOUT_IDS.map((l) => (
+                  <option key={l} value={l}>
+                    {LAYOUT_INFO[l].name}
+                  </option>
+                ))}
+              </select>
+              <input className="input" value={s.title} placeholder="页面标题" onChange={(e) => setSlide(i, { ...s, title: e.target.value })} />
+            </div>
+            {['cover', 'section', 'quote', 'closing', 'bullets', 'cards', 'process', 'kpi', 'two-column', 'table', 'image-text'].includes(s.layout) ? (
+              <input className="input" style={{ marginBottom: 6 }} value={s.subtitle ?? ''} placeholder="副标题 / 导语（可选）" onChange={(e) => setSlide(i, { ...s, subtitle: e.target.value || undefined })} />
+            ) : null}
+            {USES_ITEMS.includes(s.layout) ? (
+              <textarea className="textarea" rows={Math.max(3, s.items?.length ?? 3)} placeholder={s.layout === 'kpi' ? '每行一项：指标名｜说明｜数值（仅填真实数据）' : '每行一项：小标题｜说明'} value={itemsToText(s.items)} onChange={(e) => setSlide(i, { ...s, items: textToItems(e.target.value) })} />
+            ) : s.layout === 'two-column' ? (
+              <div className="row">
+                {(['left', 'right'] as const).map((k) => (
+                  <div key={k}>
+                    <input className="input" style={{ marginBottom: 4 }} placeholder={k === 'left' ? '左栏标题' : '右栏标题'} value={s[k]?.heading ?? ''} onChange={(e) => setSlide(i, { ...s, [k]: { heading: e.target.value, bullets: s[k]?.bullets ?? [] } })} />
+                    <textarea className="textarea" rows={3} placeholder="每行一个要点" value={(s[k]?.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, [k]: { heading: s[k]?.heading ?? '', bullets: e.target.value.split('\n') } })} />
+                  </div>
+                ))}
+              </div>
+            ) : s.layout === 'table' ? (
+              <textarea className="textarea" rows={4} placeholder="每行一行，单元格用 | 分隔，第一行为表头" value={(s.table ?? []).map((r) => r.join(' | ')).join('\n')} onChange={(e) => setSlide(i, { ...s, table: e.target.value.split('\n').filter(Boolean).map((r) => r.split(/[|｜]/).map((c) => c.trim())) })} />
+            ) : s.layout === 'cover' || s.layout === 'closing' ? (
+              <input className="input" placeholder={s.layout === 'cover' ? '汇报人 / 日期' : '联系方式（可选）'} value={s.meta ?? ''} onChange={(e) => setSlide(i, { ...s, meta: e.target.value || undefined })} />
+            ) : s.layout === 'section' ? null : (
+              <textarea className="textarea" rows={Math.max(3, s.bullets?.length ?? 3)} placeholder="每行一个要点" value={(s.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, bullets: e.target.value.split('\n') })} />
+            )}
+            {s.notes ? <div className="small faint" style={{ marginTop: 4 }}>讲稿：{s.notes}</div> : null}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <button className="btn sm ghost" title="上移" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+            <button className="btn sm ghost" title="下移" disabled={i === outline.slides.length - 1} onClick={() => move(i, 1)}>↓</button>
+            <button className="btn sm ghost" title="在下方插入" onClick={() => onChange({ ...outline, slides: [...outline.slides.slice(0, i + 1), { layout: 'bullets', title: '新页面', bullets: ['要点'] }, ...outline.slides.slice(i + 1)] })}>＋</button>
+            <button className="btn sm ghost danger" title="删除" disabled={outline.slides.length <= 1} onClick={() => onChange({ ...outline, slides: outline.slides.filter((_, k) => k !== i) })}>✕</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- 模板卡片 ----------
+function TemplatePick({ id, name, desc, active, recommended, onClick }: { id: string; name: string; desc: string; active: boolean; recommended: boolean; onClick: () => void }) {
+  const [deck, setDeck] = useState<Deck | null>(null);
+  useEffect(() => {
+    api.templatePreview(id).then(setDeck, () => undefined);
+  }, [id]);
+  return (
+    <div className={`tpl-card ${active ? 'active' : ''}`} onClick={onClick}>
+      {deck ? <SlideView deck={deck} slide={deck.slides[0]} index={0} width={260} /> : <div style={{ width: 260, height: 146, background: '#f2f4f7' }} />}
+      <div className="meta">
+        <b>{name}</b> {recommended ? <span className="tag brand">推荐</span> : null}
+        <div className="small muted" style={{ marginTop: 2 }}>{desc}</div>
+      </div>
+    </div>
+  );
+}
+
+export function NewProject({ projectId: initialId }: { projectId?: string }) {
+  const [pid, setPid] = useState<string | undefined>(initialId);
+  const [step, setStep] = useState(1);
+  const scenarios = useAsync(() => api.scenarios(), []);
+  const templates = useAsync(() => api.templates(), []);
+  const pipelines = useAsync(() => api.pipelines(), []);
+  const qs = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+  const [brief, setBrief] = useState<Brief>({ topic: '', scenario: qs.get('scenario') ?? 'project-report', pageCount: 10, templateId: null, pipelineId: 'standard' });
+  const [useTemplate, setUseTemplate] = useState(true);
+  const [files, setFiles] = useState<File[]>([]);
+  const [assets, setAssets] = useState<AssetInfo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [log, setLog] = useState<GenLogEntry[]>([]);
+  const [outline, setOutline] = useState<Outline | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [deckLog, setDeckLog] = useState<GenLogEntry[]>([]);
+  const [done, setDone] = useState<{ slides: number; issues: number } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const sc = scenarios.data?.find((s) => s.id === brief.scenario);
+
+  // 继续未完成的项目
+  useEffect(() => {
+    if (!initialId) return;
+    api.project(initialId).then((p) => {
+      if (p.deck) return navigate(`/p/${p.id}`);
+      if (p.brief) {
+        setBrief(p.brief);
+        setUseTemplate(!!p.brief.templateId);
+      }
+      setAssets(p.assets);
+      setLog(p.genLog);
+      if (p.outline) {
+        setOutline(p.outline);
+        setStep(3);
+      }
+    }, toastError);
+  }, [initialId]);
+
+  useEffect(() => {
+    if (sc && !initialId && brief.pageCount === 10) setBrief((b) => ({ ...b, pageCount: sc.defaultPages }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sc?.id]);
+
+  const set = (k: keyof Brief, v: unknown) => setBrief((b) => ({ ...b, [k]: v }));
+
+  const saveBrief = async (): Promise<string> => {
+    const b: Brief = { ...brief, templateId: useTemplate ? brief.templateId : null, styleDescription: useTemplate ? undefined : brief.styleDescription };
+    if (!pid) {
+      const p = await api.createProject(b);
+      setPid(p.id);
+      window.history.replaceState(null, '', `#/new/${p.id}`);
+      return p.id;
+    }
+    await api.updateProject(pid, { brief: b });
+    return pid;
+  };
+
+  const next1 = async () => {
+    if (!brief.topic.trim()) return setError('请输入 PPT 主题');
+    setError(null);
+    setBusy(true);
+    try {
+      const id = await saveBrief();
+      if (files.length) {
+        const r = await api.uploadFiles(id, files);
+        const errs = r.filter((x) => 'error' in x) as { filename: string; error: string }[];
+        if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
+        setFiles([]);
+      }
+      setAssets((await api.project(id)).assets);
+      if (!brief.templateId && sc?.recommendedTemplates[0]) set('templateId', sc.recommendedTemplates[0]);
+      setStep(2);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const genOutline = async () => {
+    if (useTemplate && !brief.templateId) return setError('请选择模板，或改为描述风格');
+    if (!useTemplate && !brief.styleDescription?.trim()) return setError('请描述期望的设计风格');
+    setError(null);
+    setBusy(true);
+    setStep(3);
+    setOutline(null);
+    setLog([]);
+    try {
+      const id = await saveBrief();
+      await stream(`/api/projects/${id}/generate/outline`, (e) => {
+        if (e.type === 'stage' && e.entry) setLog((l) => upsert(l, e.entry!));
+        if (e.type === 'result') setOutline((e.data as { outline: Outline }).outline);
+        if (e.type === 'error') setError(e.message ?? '生成失败');
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const genDeck = async () => {
+    if (!pid || !outline) return;
+    setBusy(true);
+    setError(null);
+    setStep(4);
+    setDeckLog([]);
+    try {
+      await api.updateProject(pid, { outline });
+      await stream(`/api/projects/${pid}/generate/deck`, (e) => {
+        if (e.type === 'stage' && e.entry) setDeckLog((l) => upsert(l, e.entry!));
+        if (e.type === 'result') {
+          const d = e.data as { deck: Deck; issues?: unknown[] };
+          setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
+        }
+        if (e.type === 'error') setError(e.message ?? '生成失败');
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pipeline = pipelines.data?.find((p) => p.id === brief.pipelineId);
+  const STEPS = ['填写需求', '模板与流程', '确认大纲', '生成 PPT'];
+
+  return (
+    <div className="container" style={{ maxWidth: 1080 }}>
+      <div className="page-title">
+        <h1>新建 AI 生成 PPT</h1>
+      </div>
+      <div className="steps">
+        {STEPS.map((s, i) => (
+          <div key={s} className={`st ${step === i + 1 ? 'on' : step > i + 1 ? 'done' : ''}`}>
+            <b>{step > i + 1 ? '✓' : i + 1}</b>
+            {s}
+          </div>
+        ))}
+      </div>
+      {error ? <div className="notice" style={{ marginBottom: 12 }}>{error}</div> : null}
+
+      {step === 1 ? (
+        <div className="card card-body">
+          <div className="field">
+            <label>使用场景</label>
+            <div className="chips">
+              {scenarios.data?.map((s) => (
+                <button key={s.id} className={`chip ${brief.scenario === s.id ? 'active' : ''}`} onClick={() => set('scenario', s.id)} title={s.description}>
+                  {s.name}
+                </button>
+              ))}
+            </div>
+            {sc ? <div className="small faint">推荐结构：{sc.structure.join(' → ')}</div> : null}
+          </div>
+          <div className="field">
+            <label>
+              PPT 主题<b>*</b>
+            </label>
+            <input className="input" value={brief.topic} placeholder="如：配电网智能运维平台一期建设汇报" onChange={(e) => set('topic', e.target.value)} />
+          </div>
+          <div className="row">
+            <div className="field">
+              <label>用途 / 目标</label>
+              <input className="input" value={brief.purpose ?? ''} placeholder="如：争取二期立项支持" onChange={(e) => set('purpose', e.target.value)} />
+            </div>
+            <div className="field">
+              <label>目标受众</label>
+              <input className="input" value={brief.audience ?? ''} placeholder="如：公司分管领导、业务部门负责人" onChange={(e) => set('audience', e.target.value)} />
+            </div>
+          </div>
+          <div className="row">
+            <div className="field">
+              <label>汇报人 / 单位</label>
+              <input className="input" value={brief.presenter ?? ''} onChange={(e) => set('presenter', e.target.value)} />
+            </div>
+            <div className="field">
+              <label>期望页数</label>
+              <input className="input" type="number" min={3} max={40} value={brief.pageCount ?? 10} onChange={(e) => set('pageCount', Number(e.target.value))} />
+            </div>
+          </div>
+          <div className="field">
+            <label>内容要求</label>
+            <textarea className="textarea" rows={5} value={brief.requirements ?? ''} placeholder="要讲什么、不讲什么、必须包含的数据或结论、领导的口头意见等" onChange={(e) => set('requirements', e.target.value)} />
+          </div>
+          <div className="field">
+            <label>参考资料（Word / PDF / PPT / Markdown / TXT / 图片，单个不超过 30MB）</label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button className="btn sm" onClick={() => fileRef.current?.click()}>选择文件</button>
+              <input ref={fileRef} type="file" hidden multiple accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*" onChange={(e) => setFiles((f) => [...f, ...Array.from(e.target.files ?? [])])} />
+              {files.map((f, i) => (
+                <span key={i} className="tag">
+                  {f.name}{' '}
+                  <a onClick={() => setFiles((x) => x.filter((_, k) => k !== i))} style={{ cursor: 'pointer', marginLeft: 4 }}>✕</a>
+                </span>
+              ))}
+              {assets.map((a) => (
+                <span key={a.id} className="tag ok" title={`已解析 ${a.chars} 字`}>
+                  {a.filename}（{a.kind === 'image' ? '图片素材' : `${a.chars} 字`}）
+                  <a style={{ cursor: 'pointer', marginLeft: 4 }} onClick={async () => { await api.deleteAsset(pid!, a.id); setAssets((x) => x.filter((y) => y.id !== a.id)); }}>✕</a>
+                </span>
+              ))}
+            </div>
+            <div className="small faint">资料会被解析为文字供大纲生成参考；上传的图片会依次放入图文页。资料只保存在本平台服务器。</div>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button className="btn" onClick={() => navigate('/')}>取消</button>
+            <button className="btn primary" disabled={busy} onClick={next1}>{busy ? '处理中…' : '下一步：选择模板'}</button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="card card-body">
+          <div className="seg" style={{ marginBottom: 16 }}>
+            <button className={useTemplate ? 'on' : ''} onClick={() => setUseTemplate(true)}>使用企业模板</button>
+            <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板，描述风格</button>
+          </div>
+          {useTemplate ? (
+            <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, 264px)' }}>
+              {templates.data?.map((t) => (
+                <TemplatePick key={t.id} id={t.id} name={t.name} desc={t.description} active={brief.templateId === t.id} recommended={!!sc?.recommendedTemplates.includes(t.id)} onClick={() => set('templateId', t.id)} />
+              ))}
+            </div>
+          ) : (
+            <div className="field">
+              <label>期望的设计风格</label>
+              <textarea className="textarea" rows={4} value={brief.styleDescription ?? ''} placeholder="如：深蓝色调、稳重大气，适合向国网领导汇报；或：简洁留白，黑白灰加一点橙色强调" onChange={(e) => set('styleDescription', e.target.value)} />
+              <div className="small faint">系统会选择最接近的基础版式，并按描述生成主题色{''}（未配置模型时按关键词匹配）。</div>
+            </div>
+          )}
+          <div className="field" style={{ marginTop: 18 }}>
+            <label>生成流程</label>
+            <select className="select" style={{ maxWidth: 360 }} value={brief.pipelineId} onChange={(e) => set('pipelineId', e.target.value)}>
+              {pipelines.data?.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            {pipeline ? (
+              <div className="chips" style={{ marginTop: 4 }}>
+                {pipeline.steps.map((s, i) => (
+                  <span key={i} className="tag" title={s.skills?.length ? `Skill：${s.skills.join('、')}` : ''}>
+                    {i + 1}. {({ understand: '需求理解', analyze_refs: '资料分析', outline: '大纲', style: '风格匹配', plan: '页面规划', generate: '生成', render_check: '渲染检查', fix: '质量修正', review: '设计评审' } as Record<string, string>)[s.stage]}
+                    {s.skills?.length ? ` · ${s.skills.length} Skill` : ''}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {pipeline ? <div className="small faint">{pipeline.description}</div> : null}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <button className="btn" onClick={() => setStep(1)}>上一步</button>
+            <button className="btn primary" disabled={busy} onClick={genOutline}>生成大纲</button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === 3 ? (
+        <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+          <div className="card card-body" style={{ width: 340, flex: 'none' }}>
+            <h3 style={{ marginTop: 0, fontSize: 15 }}>生成进度</h3>
+            {log.length ? <Timeline log={log} /> : <div className="muted small">{busy ? '启动中…' : '尚未生成'}</div>}
+          </div>
+          <div className="card card-body" style={{ flex: 1, minWidth: 0 }}>
+            {outline ? (
+              <>
+                <div className="notice info" style={{ marginBottom: 12 }}>请检查并修改大纲：可调整每页版式、标题与要点，增删和排序页面。确认后再生成完整 PPT。</div>
+                <OutlineEditor outline={outline} onChange={setOutline} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button className="btn" onClick={() => setStep(2)}>上一步</button>
+                    <button className="btn" disabled={busy} onClick={genOutline}>重新生成大纲</button>
+                  </div>
+                  <button className="btn primary" disabled={busy} onClick={genDeck}>确认大纲，生成 PPT</button>
+                </div>
+              </>
+            ) : (
+              <div className="empty">{busy ? '正在生成大纲…' : '大纲生成失败或未开始'}{!busy ? <div style={{ marginTop: 12 }}><button className="btn primary" onClick={genOutline}>生成大纲</button></div> : null}</div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {step === 4 ? (
+        <div className="card card-body">
+          <h3 style={{ marginTop: 0, fontSize: 15 }}>生成 PPT</h3>
+          <Timeline log={deckLog} />
+          {done ? (
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12 }}>
+              <span className="tag ok">已生成 {done.slides} 页</span>
+              {done.issues ? <span className="tag warn">渲染检查剩余 {done.issues} 个问题，可在工作台"检查"页查看</span> : null}
+              <button className="btn primary" onClick={() => navigate(`/p/${pid}`)}>打开工作台</button>
+            </div>
+          ) : !busy ? (
+            <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+              <button className="btn" onClick={() => setStep(3)}>返回大纲</button>
+              <button className="btn primary" onClick={genDeck}>重试</button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

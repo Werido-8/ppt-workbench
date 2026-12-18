@@ -1,0 +1,16 @@
+{
+  "providers": [
+    { "id": "deepseek", "name": "DeepSeek", "type": "openai", "baseUrl": "https://api.deepseek.com/v1", "apiKeyEnv": "DEEPSEEK_API_KEY", "models": ["deepseek-chat"], "jsonMode": true },
+    { "id": "qwen", "name": "通义千问（DashScope 兼容模式）", "type": "openai", "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1", "apiKeyEnv": "DASHSCOPE_API_KEY", "models": ["qwen-plus", "qwen-max"], "jsonMode": true },
+    { "id": "glm", "name": "智谱 GLM", "type": "openai", "baseUrl": "https://open.bigmodel.cn/api/paas/v4", "apiKeyEnv": "ZHIPU_API_KEY", "models": ["glm-4-plus"], "jsonMode": true },
+    { "id": "openai", "name": "OpenAI", "type": "openai", "baseUrl": "https://api.openai.com/v1", "apiKeyEnv": "OPENAI_API_KEY", "models": ["gpt-4.1"], "jsonMode": true },
+    { "id": "anthropic", "name": "Anthropic Claude", "type": "anthropic", "baseUrl": "https://api.anthropic.com", "apiKeyEnv": "PPTW_ANTHROPIC_API_KEY", "models": ["claude-sonnet-5-5", "claude-opus-5-5"] },
+    { "id": "ollama", "name": "本地 Ollama / vLLM（OpenAI 兼容）", "type": "openai", "baseUrl": "http://127.0.0.1:11434/v1", "apiKeyEnv": "PPTW_LOCAL_LLM_KEY", "models": ["qwen2.5:14b"], "jsonMode": true, "timeoutMs": 300000 }
+  ],
+  "routing": {
+    "default": "deepseek:deepseek-chat",
+    "outline": "deepseek:deepseek-chat",
+    "edit": "deepseek:deepseek-chat",
+    "review": "deepseek:deepseek-chat"
+  }
+}

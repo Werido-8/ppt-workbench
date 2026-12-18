@@ -1,0 +1,387 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Deck, Template } from '@pptw/core';
+import { SlideView } from '../render/SlideView';
+import { Modal, toast, toastError, useAsync, useWidth } from '../ui';
+import { api } from '../api';
+import type { Pipeline, Scenario } from '../api';
+import './pages.css';
+
+const COLOR_KEYS: [keyof Template['theme']['colors'], string][] = [
+  ['primary', '主色'],
+  ['secondary', '辅色'],
+  ['accent', '强调色'],
+  ['background', '背景'],
+  ['surface', '卡片底'],
+  ['text', '正文'],
+  ['textMuted', '次要文字'],
+  ['line', '线条'],
+];
+
+const normHex = (v: string) => v.replace('#', '').toUpperCase();
+const isHex = (v: string) => /^[0-9A-Fa-f]{6}$/.test(v);
+
+function Cover({ id, version }: { id: string; version: number }) {
+  const { data } = useAsync(() => api.templatePreview(id), [id, version]);
+  const [ref, w] = useWidth<HTMLDivElement>();
+  return (
+    <div className="cover" ref={ref}>
+      {data && data.slides[0] && w > 0 ? <SlideView deck={data} slide={data.slides[0]} index={0} width={w} /> : null}
+    </div>
+  );
+}
+
+export function Templates() {
+  const tpls = useAsync(() => api.templates(), []);
+  const scen = useAsync(() => api.scenarios(), []);
+  const pipes = useAsync(() => api.pipelines(), []);
+  const [cat, setCat] = useState('全部');
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  const list = tpls.data ?? [];
+  const cats = useMemo(() => ['全部', ...Array.from(new Set(list.map((t) => t.category)))], [list]);
+  const shown = list.filter((t) => cat === '全部' || t.category === cat);
+  const opened = list.find((t) => t.id === openId);
+
+  return (
+    <div className="container">
+      <div className="page-title">
+        <h1>企业模板中心</h1>
+        <span className="desc">模板 = 可复用的设计资产（主题色、字体、版式风格、母版），可编辑、版本化、导入导出</span>
+        <div className="actions">
+          <button className="btn primary" onClick={() => setImporting(true)}>导入模板</button>
+        </div>
+      </div>
+      <div className="chips" style={{ marginBottom: 16 }}>
+        {cats.map((c) => (
+          <button key={c} className={`chip ${cat === c ? 'active' : ''}`} onClick={() => setCat(c)}>
+            {c}
+            {c === '全部' ? ` ${list.length}` : ` ${list.filter((t) => t.category === c).length}`}
+          </button>
+        ))}
+      </div>
+      {tpls.error ? <div className="err">{tpls.error.message}</div> : null}
+      {tpls.loading && !tpls.data ? <div className="empty">加载中…</div> : null}
+      <div className="grid tpl-grid">
+        {shown.map((t) => (
+          <div key={t.id} className="tpl-item" onClick={() => setOpenId(t.id)} data-id={t.id}>
+            <Cover id={t.id} version={t.version} />
+            <div className="info">
+              <h3>
+                {t.name}
+                <span className={`tag ${t.builtin ? '' : 'brand'}`}>{t.builtin ? '内置' : '自定义'}</span>
+                {t.builtin && t.version > 1 ? <span className="tag warn">已修改</span> : null}
+                <span className="faint small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{t.version}</span>
+              </h3>
+              <p>{t.description}</p>
+              <div className="tags">
+                <span className="tag ok">{t.category}</span>
+                {t.tags.map((g) => (
+                  <span key={g} className="tag">{g}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      {!tpls.loading && shown.length === 0 ? <div className="empty">该分类下暂无模板</div> : null}
+      {opened ? (
+        <TemplateDetail
+          key={opened.id}
+          tpl={opened}
+          scenarios={scen.data ?? []}
+          pipelines={pipes.data ?? []}
+          onClose={() => setOpenId(null)}
+          onChanged={(id) => {
+            tpls.reload();
+            if (id === null) setOpenId(null);
+            else setOpenId(id);
+          }}
+        />
+      ) : null}
+      {importing ? (
+        <ImportModal
+          templates={list}
+          onClose={() => setImporting(false)}
+          onDone={(t) => {
+            setImporting(false);
+            tpls.reload();
+            setCat('全部');
+            setOpenId(t.id);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function Multi({ options, value, onChange }: { options: { id: string; name: string }[]; value: string[]; onChange: (v: string[]) => void }) {
+  const known = new Set(options.map((o) => o.id));
+  const all = [...options, ...value.filter((v) => !known.has(v)).map((v) => ({ id: v, name: v }))];
+  return (
+    <div className="multi">
+      {all.map((o) => (
+        <button key={o.id} type="button" className={`chip ${value.includes(o.id) ? 'active' : ''}`} onClick={() => onChange(value.includes(o.id) ? value.filter((x) => x !== o.id) : [...value, o.id])}>
+          {o.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl: Template; scenarios: Scenario[]; pipelines: Pipeline[]; onClose: () => void; onChanged: (id: string | null) => void }) {
+  const [t, setT] = useState<Template>(() => JSON.parse(JSON.stringify(tpl)));
+  const [deck, setDeck] = useState<Deck | null>(null);
+  const [rev, setRev] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [saveAs, setSaveAs] = useState(false);
+  const dirty = JSON.stringify(t) !== JSON.stringify(tpl);
+  const styleChanged = JSON.stringify(t.style) !== JSON.stringify(tpl.style);
+  const canDelete = true; // 内置模板：删除用户覆盖版本即恢复默认；无覆盖时服务端返回 not-found
+
+  useEffect(() => {
+    let alive = true;
+    api.templatePreview(tpl.id).then((d) => alive && setDeck(d), toastError);
+    return () => {
+      alive = false;
+    };
+  }, [tpl.id, tpl.version, rev]);
+
+  const footerIdx = t.master.elements.findIndex((e) => e.role === 'footer');
+  const footerText = footerIdx >= 0 ? ((t.master.elements[footerIdx] as { text?: string }).text ?? '') : '';
+  const set = (p: Partial<Template>) => setT((x) => ({ ...x, ...p }));
+  const setColor = (k: keyof Template['theme']['colors'], v: string) => setT((x) => ({ ...x, theme: { ...x.theme, colors: { ...x.theme.colors, [k]: normHex(v) } } }));
+  const setStyle = (p: Partial<Template['style']>) => setT((x) => ({ ...x, style: { ...x.style, ...p } }));
+  const setFooter = (text: string) =>
+    setT((x) => ({ ...x, master: { ...x.master, elements: x.master.elements.map((e, i) => (i === footerIdx ? ({ ...e, text } as typeof e) : e)) } }));
+
+  // 实时预览：主题 + 页脚即时生效；版式风格需保存后重新生成
+  const liveDeck = useMemo<Deck | null>(() => {
+    if (!deck) return null;
+    const master = deck.master ? { ...deck.master, elements: deck.master.elements.map((e) => (e.role === 'footer' ? ({ ...e, text: footerText } as typeof e) : e)) } : deck.master;
+    return { ...deck, theme: t.theme, master };
+  }, [deck, t.theme, footerText]);
+
+  const validate = (): boolean => {
+    if (!t.name.trim()) return toastError(new Error('请填写模板名称')), false;
+    for (const [k, label] of COLOR_KEYS) if (!isHex(t.theme.colors[k])) return toastError(new Error(`「${label}」不是有效的 6 位十六进制颜色`)), false;
+    return true;
+  };
+  const save = async () => {
+    if (!validate()) return;
+    setBusy(true);
+    try {
+      const saved = await api.saveTemplate(t);
+      toast(`已保存为 v${saved.version}`);
+      onChanged(saved.id);
+      setT(JSON.parse(JSON.stringify(saved)));
+      setRev((r) => r + 1);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    const msg = tpl.builtin ? `确认将「${tpl.name}」恢复为内置默认版本？你的修改将丢失。` : `确认删除自定义模板「${tpl.name}」？`;
+    if (!confirm(msg)) return;
+    try {
+      const r = await api.deleteTemplate(tpl.id);
+      if (r.result === 'not-found') {
+        toast('该内置模板没有被修改过，已是默认版本');
+        return;
+      }
+      toast(r.result === 'reverted' ? '已恢复默认' : '已删除');
+      onChanged(r.result === 'deleted' ? null : tpl.id);
+      if (r.result === 'reverted') onClose();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
+  return (
+    <>
+      <Modal
+        wide
+        onClose={onClose}
+        title={
+          <span>
+            {tpl.name} <span className="faint small" style={{ fontWeight: 400 }}>v{tpl.version} · {tpl.builtin ? '内置' : '自定义'}{tpl.updatedAt ? ` · 更新于 ${tpl.updatedAt.slice(0, 16).replace('T', ' ')}` : ''}</span>
+          </span>
+        }
+        footer={
+          <>
+            {canDelete ? (
+              <button className="btn danger" style={{ marginRight: 'auto' }} onClick={remove}>
+                {tpl.builtin ? '恢复默认' : '删除'}
+              </button>
+            ) : null}
+            <a className="btn" href={`/api/templates/${tpl.id}/export`} download>导出 JSON</a>
+            <button className="btn" onClick={() => setSaveAs(true)}>另存为新模板</button>
+            <button className="btn primary" disabled={!dirty || busy} onClick={save}>保存为新版本</button>
+          </>
+        }
+      >
+        <div className="tpl-detail">
+          <div className="form">
+            <h4>基本信息</h4>
+            <div className="field"><label>名称</label><input className="input" value={t.name} onChange={(e) => set({ name: e.target.value })} /></div>
+            <div className="row">
+              <div className="field"><label>分类</label><input className="input" value={t.category} list="tpl-cats" onChange={(e) => set({ category: e.target.value })} />
+                <datalist id="tpl-cats">{['行业', '风格', '场景', '导入', '自定义'].map((c) => <option key={c} value={c} />)}</datalist></div>
+              <div className="field"><label>标签（逗号分隔）</label><input className="input" value={t.tags.join(',')} onChange={(e) => set({ tags: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) })} /></div>
+            </div>
+            <div className="field"><label>描述</label><textarea className="textarea" style={{ minHeight: 54 }} value={t.description} onChange={(e) => set({ description: e.target.value })} /></div>
+            <div className="field"><label>适用场景</label><Multi options={scenarios.map((s) => ({ id: s.id, name: s.name }))} value={t.scenarios} onChange={(v) => set({ scenarios: v })} /></div>
+            <div className="field"><label>推荐生成流程</label><Multi options={pipelines.map((p) => ({ id: p.id, name: p.name }))} value={t.pipelines ?? []} onChange={(v) => set({ pipelines: v })} /></div>
+
+            <h4>主题色</h4>
+            <div className="color-grid">
+              {COLOR_KEYS.map(([k, label]) => (
+                <div key={k} className="color-item">
+                  <span>{label}</span>
+                  <input type="color" value={`#${isHex(t.theme.colors[k]) ? t.theme.colors[k] : '000000'}`} onChange={(e) => setColor(k, e.target.value)} aria-label={label} />
+                  <input className="input" value={t.theme.colors[k]} maxLength={7} onChange={(e) => setColor(k, e.target.value)} style={isHex(t.theme.colors[k]) ? undefined : { borderColor: 'var(--danger)' }} />
+                </div>
+              ))}
+            </div>
+
+            <h4>字体</h4>
+            <div className="row">
+              <div className="field"><label>标题字体</label><input className="input" value={t.theme.fonts.heading} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, heading: e.target.value } } })} /></div>
+              <div className="field"><label>正文字体</label><input className="input" value={t.theme.fonts.body} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, body: e.target.value } } })} /></div>
+            </div>
+
+            <h4>版式风格</h4>
+            <div className="row">
+              <div className="field"><label>标题强调</label>
+                <select className="select" value={t.style.titleAccent} onChange={(e) => setStyle({ titleAccent: e.target.value as Template['style']['titleAccent'] })}>
+                  <option value="bar">竖条</option><option value="slant">斜切块</option><option value="dot">圆点</option><option value="none">无</option>
+                </select></div>
+              <div className="field"><label>标题颜色</label>
+                <select className="select" value={t.style.titleColor} onChange={(e) => setStyle({ titleColor: e.target.value as Template['style']['titleColor'] })}>
+                  <option value="text">正文色</option><option value="primary">主色</option>
+                </select></div>
+            </div>
+            <div className="row">
+              <div className="field"><label>封面样式</label>
+                <select className="select" value={t.style.coverStyle} onChange={(e) => setStyle({ coverStyle: e.target.value as Template['style']['coverStyle'] })}>
+                  <option value="split">左右分栏</option><option value="band">横幅</option><option value="minimal">极简</option><option value="full">整页铺色</option>
+                </select></div>
+              <div className="field"><label>章节页样式</label>
+                <select className="select" value={t.style.sectionStyle} onChange={(e) => setStyle({ sectionStyle: e.target.value as Template['style']['sectionStyle'] })}>
+                  <option value="primary">主色底</option><option value="tint">浅色底</option><option value="minimal">极简</option>
+                </select></div>
+            </div>
+            <div className="row">
+              <div className="field"><label>卡片样式</label>
+                <select className="select" value={t.style.cardStyle} onChange={(e) => setStyle({ cardStyle: e.target.value as Template['style']['cardStyle'] })}>
+                  <option value="filled">填充</option><option value="outline">描边</option>
+                </select></div>
+              <div className="field"><label>卡片圆角（0–40px）</label>
+                <input className="input" type="number" min={0} max={40} value={t.style.cardRadius} onChange={(e) => setStyle({ cardRadius: Math.max(0, Math.min(40, Number(e.target.value) || 0)) })} /></div>
+            </div>
+
+            <h4>母版页脚</h4>
+            {footerIdx >= 0 ? (
+              <div className="field"><label>页脚文字（母版 footer 元素）</label><input className="input" value={footerText} onChange={(e) => setFooter(e.target.value)} /></div>
+            ) : (
+              <div className="muted small">该模板母版中没有页脚元素。</div>
+            )}
+          </div>
+
+          <div className="previews">
+            <div className="small muted" style={{ marginBottom: 8 }}>
+              预览（{liveDeck?.slides.length ?? 0} 页示例内容）：主题色、字体、页脚修改会即时反映；
+              {styleChanged ? <b style={{ color: 'var(--warn)' }}> 版式风格已修改，保存后才会重新生成预览。</b> : '版式风格（封面/卡片/标题样式）保存后重新生成预览。'}
+            </div>
+            <div className="thumb-grid">
+              {liveDeck ? liveDeck.slides.map((s, i) => (
+                <div key={s.id} className="th"><SlideView deck={liveDeck} slide={s} index={i} width={240} /></div>
+              )) : <div className="muted">加载预览…</div>}
+            </div>
+          </div>
+        </div>
+      </Modal>
+      {saveAs ? (
+        <SaveAsModal
+          base={t}
+          onClose={() => setSaveAs(false)}
+          onDone={(n) => {
+            setSaveAs(false);
+            onChanged(n.id);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function SaveAsModal({ base, onClose, onDone }: { base: Template; onClose: () => void; onDone: (t: Template) => void }) {
+  const [id, setId] = useState(`${base.id}-copy`);
+  const [name, setName] = useState(`${base.name}（副本）`);
+  const [busy, setBusy] = useState(false);
+  const ok = /^[a-z0-9][a-z0-9-_]{1,40}$/i.test(id);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const { builtin: _b, updatedAt: _u, ...rest } = base;
+      const n = await api.saveTemplate({ ...rest, id, name, version: 0 } as Template);
+      toast(`已创建模板「${n.name}」`);
+      onDone(n);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="另存为新模板" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={!ok || !name.trim() || busy} onClick={go}>创建</button></>}>
+      <div className="field"><label>模板 ID（英文/数字/短横线）</label><input className="input" value={id} onChange={(e) => setId(e.target.value)} />{!ok ? <span className="err">ID 仅限字母、数字、-、_，2 位以上</span> : null}</div>
+      <div className="field"><label>模板名称</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></div>
+      <div className="muted small">以当前编辑中的内容创建为自定义模板（不含内置标记）；若 ID 已存在将覆盖该自定义模板并升版本。</div>
+    </Modal>
+  );
+}
+
+function ImportModal({ templates, onClose, onDone }: { templates: Template[]; onClose: () => void; onDone: (t: Template) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [name, setName] = useState('');
+  const [base, setBase] = useState('business');
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const isPptx = !!file && /\.(pptx|potx)$/i.test(file.name);
+  const go = async () => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const t = await api.importTemplate(file, isPptx ? { name, baseTemplateId: base } : {});
+      toast(`已导入模板「${t.name}」`);
+      onDone(t);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="导入模板" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={!file || busy} onClick={go}>{busy ? '导入中…' : '导入'}</button></>}>
+      <div className="notice info" style={{ marginBottom: 14, lineHeight: 1.7 }}>
+        <b>.json 模板包</b>：由「导出 JSON」得到，完整还原模板（同 ID 会升版本覆盖）。<br />
+        <b>.pptx / .potx</b>：仅提取其中的<b>主题色与字体</b>，套用到所选「基础模板」的版式风格上生成新模板。
+        <b>母版版式、占位符、背景图与装饰形状不会被转换</b>（当前 MVP 限制）。
+      </div>
+      <div className="field">
+        <label>选择文件</label>
+        <input ref={input} type="file" accept=".json,.pptx,.potx" onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[^.]+$/, '')); }} />
+      </div>
+      {isPptx ? (
+        <div className="row">
+          <div className="field"><label>新模板名称</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div className="field"><label>基础模板（决定版式风格）</label>
+            <select className="select" value={base} onChange={(e) => setBase(e.target.value)}>{templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
+        </div>
+      ) : null}
+    </Modal>
+  );
+}

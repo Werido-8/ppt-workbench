@@ -1,0 +1,68 @@
+[
+  {
+    "id": "project-report", "name": "项目汇报", "description": "项目进展、阶段成果、问题与下一步",
+    "defaultPages": 10, "recommendedTemplates": ["power-energy", "tech-solution", "business"],
+    "structure": ["封面", "目录", "项目背景与目标", "总体进展（里程碑）", "阶段成果", "关键数据（仅真实数据）", "问题与风险", "下一步计划", "需协调事项", "结束页"],
+    "tone": "客观、简洁，结论先行；进展用事实和里程碑说话，不夸大。",
+    "fields": [
+      { "key": "project", "label": "项目名称", "required": true },
+      { "key": "period", "label": "汇报周期", "placeholder": "如 2026 年第四季度" },
+      { "key": "progress", "label": "主要进展/成果", "multiline": true },
+      { "key": "issues", "label": "问题与需协调事项", "multiline": true }
+    ]
+  },
+  {
+    "id": "presales", "name": "售前方案", "description": "面向客户的解决方案介绍与价值论证",
+    "defaultPages": 12, "recommendedTemplates": ["tech-solution", "power-energy", "tech-product"],
+    "structure": ["封面", "客户现状与挑战", "建设目标", "总体方案", "核心能力（3-5 项）", "技术架构", "实施路径", "典型案例（如有真实案例）", "价值与收益", "服务与保障", "结束页"],
+    "tone": "从客户业务问题出发，价值具体可衡量；不承诺做不到的效果，案例只写真实的。",
+    "fields": [
+      { "key": "customer", "label": "客户/行业", "required": true },
+      { "key": "pain", "label": "客户痛点", "multiline": true },
+      { "key": "solution", "label": "我方方案要点", "multiline": true }
+    ]
+  },
+  {
+    "id": "product-intro", "name": "产品介绍", "description": "产品定位、功能亮点、应用场景",
+    "defaultPages": 10, "recommendedTemplates": ["tech-product", "minimal"],
+    "structure": ["封面", "用户痛点", "产品定位（一句话）", "核心功能", "使用流程", "应用场景", "差异化优势", "客户价值", "结束页"],
+    "tone": "简洁有力，一页一个信息点；功能描述落到用户收益。",
+    "fields": [
+      { "key": "product", "label": "产品名称", "required": true },
+      { "key": "users", "label": "目标用户" },
+      { "key": "features", "label": "核心功能", "multiline": true }
+    ]
+  },
+  {
+    "id": "tech-solution", "name": "技术方案", "description": "技术选型、架构设计、实施计划",
+    "defaultPages": 12, "recommendedTemplates": ["tech-solution", "power-energy"],
+    "structure": ["封面", "背景与需求", "设计目标与约束", "总体架构", "关键技术方案", "方案对比与选型理由", "数据与安全", "实施计划", "风险与应对", "结束页"],
+    "tone": "严谨准确，术语首次出现时解释；区分已验证与待验证内容。",
+    "fields": [
+      { "key": "system", "label": "系统/方案名称", "required": true },
+      { "key": "constraints", "label": "约束条件", "multiline": true },
+      { "key": "stack", "label": "已有技术栈/资源", "multiline": true }
+    ]
+  },
+  {
+    "id": "work-summary", "name": "工作总结", "description": "年度/季度/月度工作总结与计划",
+    "defaultPages": 8, "recommendedTemplates": ["business", "minimal"],
+    "structure": ["封面", "目录", "工作概览", "重点工作与成果", "不足与反思", "下阶段计划", "结束页"],
+    "tone": "实事求是，成果有依据，问题不回避，计划可执行。",
+    "fields": [
+      { "key": "period", "label": "总结周期", "required": true },
+      { "key": "achievements", "label": "主要成果", "multiline": true },
+      { "key": "plans", "label": "下阶段计划", "multiline": true }
+    ]
+  },
+  {
+    "id": "customer-comm", "name": "客户交流", "description": "拜访交流、合作探讨的引子材料",
+    "defaultPages": 6, "recommendedTemplates": ["business", "minimal", "power-energy"],
+    "structure": ["封面", "关于我们（简要）", "我们理解的客户关注点", "可以合作的方向", "下一步建议", "结束页"],
+    "tone": "以交流为目的，篇幅短，留出讨论空间；不做硬性推销。",
+    "fields": [
+      { "key": "customer", "label": "交流对象", "required": true },
+      { "key": "topics", "label": "希望交流的话题", "multiline": true }
+    ]
+  }
+]

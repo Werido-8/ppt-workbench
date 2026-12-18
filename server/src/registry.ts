@@ -1,0 +1,181 @@
+/**
+ * 设计资产与能力注册表：模板、Skills、生成流程、场景提示词。
+ * 内置资产在 server/data（随代码版本管理），用户导入/修改的资产在 storage（运行时）。
+ * 同 id 时用户资产覆盖内置资产。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { LAYOUT_IDS, type Template } from '@pptw/core';
+import { DATA_DIR, USER_PIPELINE_DIR, USER_TEMPLATE_DIR } from './config';
+
+const readJsonDir = <T>(dir: string): T[] =>
+  fs.existsSync(dir)
+    ? fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as T)
+    : [];
+
+// ---------------- 模板 ----------------
+const hex = z.string().regex(/^#?[0-9a-fA-F]{6}$/).transform((s) => s.replace('#', '').toUpperCase());
+export const ThemeSchema = z.object({
+  name: z.string().min(1),
+  colors: z.object({ primary: hex, secondary: hex, accent: hex, background: hex, surface: hex, text: hex, textMuted: hex, line: hex }),
+  fonts: z.object({ heading: z.string().min(1), body: z.string().min(1) }),
+});
+export const StyleSchema = z.object({
+  titleAccent: z.enum(['bar', 'slant', 'dot', 'none']),
+  titleColor: z.enum(['text', 'primary']),
+  coverStyle: z.enum(['split', 'band', 'minimal', 'full']),
+  cardStyle: z.enum(['filled', 'outline']),
+  cardRadius: z.number().min(0).max(40),
+  sectionStyle: z.enum(['primary', 'tint', 'minimal']),
+});
+export const TemplateSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, 'id 只能包含小写字母、数字和连字符'),
+  name: z.string().min(1).max(40),
+  category: z.string().default('自定义'),
+  description: z.string().default(''),
+  scenarios: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  theme: ThemeSchema,
+  style: StyleSchema,
+  master: z.object({ elements: z.array(z.any()).default([]), slideNumber: z.any().nullable().optional() }),
+  coverDecorations: z.array(z.any()).optional(),
+  layouts: z.array(z.enum(LAYOUT_IDS)).optional(),
+  pipelines: z.array(z.string()).optional(),
+  footerText: z.string().optional(),
+  version: z.number().int().default(1),
+  builtin: z.boolean().optional(),
+  updatedAt: z.string().optional(),
+});
+
+export function listTemplates(): Template[] {
+  const map = new Map<string, Template>();
+  for (const t of readJsonDir<Template>(path.join(DATA_DIR, 'templates'))) map.set(t.id, { ...t, builtin: true });
+  for (const t of readJsonDir<Template>(USER_TEMPLATE_DIR)) map.set(t.id, { ...t, builtin: map.get(t.id)?.builtin ?? false });
+  return [...map.values()];
+}
+
+export function getTemplate(id: string | null | undefined): Template | null {
+  if (!id) return null;
+  return listTemplates().find((t) => t.id === id) ?? null;
+}
+
+export function saveTemplate(input: unknown): Template {
+  const t = TemplateSchema.parse(input) as Template;
+  const prev = getTemplate(t.id);
+  t.version = (prev?.version ?? 0) + 1;
+  t.updatedAt = new Date().toISOString();
+  delete t.builtin;
+  fs.writeFileSync(path.join(USER_TEMPLATE_DIR, `${t.id}.json`), JSON.stringify(t, null, 2));
+  return getTemplate(t.id)!;
+}
+
+export function deleteUserTemplate(id: string): 'deleted' | 'reverted' | 'not-found' {
+  const f = path.join(USER_TEMPLATE_DIR, `${id}.json`);
+  if (!fs.existsSync(f)) return 'not-found';
+  fs.unlinkSync(f);
+  return getTemplate(id) ? 'reverted' : 'deleted';
+}
+
+// ---------------- Skills ----------------
+export interface SkillInfo {
+  id: string;
+  name: string;
+  source: 'workspace' | 'builtin' | 'custom';
+  mode: 'instructions' | 'checker';
+  stages: string[];
+  description: string;
+  maxChars?: number;
+  file?: string;
+}
+
+const SKILL_DIR = path.join(DATA_DIR, 'skills');
+export function listSkills(): SkillInfo[] {
+  if (!fs.existsSync(SKILL_DIR)) return [];
+  return fs
+    .readdirSync(SKILL_DIR)
+    .filter((d) => fs.existsSync(path.join(SKILL_DIR, d, 'skill.json')))
+    .map((d) => JSON.parse(fs.readFileSync(path.join(SKILL_DIR, d, 'skill.json'), 'utf8')) as SkillInfo);
+}
+
+/** 取 Skill 的指令正文（去掉 frontmatter），用于注入对应环节的提示词 */
+export function skillInstructions(id: string): string {
+  const info = listSkills().find((s) => s.id === id);
+  if (!info || info.mode !== 'instructions') return '';
+  const main = fs.readFileSync(path.join(SKILL_DIR, id, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, '');
+  let text = main;
+  if (info.file) text = fs.readFileSync(path.join(SKILL_DIR, id, info.file), 'utf8');
+  const max = info.maxChars ?? 3000;
+  return text.length > max ? text.slice(0, max) + '\n…（已截断）' : text;
+}
+
+export function skillDoc(id: string): string | null {
+  const f = path.join(SKILL_DIR, id, 'SKILL.md');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
+}
+
+// ---------------- 生成流程 ----------------
+export const STAGES = ['understand', 'analyze_refs', 'outline', 'style', 'plan', 'generate', 'render_check', 'fix', 'review'] as const;
+export type Stage = (typeof STAGES)[number];
+export const STAGE_LABEL: Record<Stage, string> = {
+  understand: '需求理解',
+  analyze_refs: '参考资料分析',
+  outline: '内容大纲',
+  style: '模板/风格匹配',
+  plan: '页面规划',
+  generate: 'PPT 生成',
+  render_check: '渲染检查',
+  fix: '质量修正',
+  review: '设计评审',
+};
+export const PHASE_A: Stage[] = ['understand', 'analyze_refs', 'outline'];
+
+export const PipelineSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/),
+  name: z.string().min(1),
+  description: z.string().default(''),
+  steps: z
+    .array(z.object({ stage: z.enum(STAGES), skills: z.array(z.string()).optional(), model: z.string().optional() }))
+    .min(1)
+    .refine((s) => s.some((x) => x.stage === 'outline') && s.some((x) => x.stage === 'generate'), '流程必须包含 outline 与 generate'),
+});
+export type Pipeline = z.infer<typeof PipelineSchema> & { builtin?: boolean };
+
+export function listPipelines(): Pipeline[] {
+  const map = new Map<string, Pipeline>();
+  for (const p of readJsonDir<Pipeline>(path.join(DATA_DIR, 'pipelines'))) map.set(p.id, { ...p, builtin: true });
+  for (const p of readJsonDir<Pipeline>(USER_PIPELINE_DIR)) map.set(p.id, { ...p, builtin: map.has(p.id) });
+  return [...map.values()];
+}
+export function getPipeline(id?: string | null): Pipeline {
+  const all = listPipelines();
+  return all.find((p) => p.id === id) ?? all.find((p) => p.id === 'standard') ?? all[0];
+}
+export function savePipeline(input: unknown): Pipeline {
+  const p = PipelineSchema.parse(input);
+  const known = new Set(listSkills().map((s) => s.id));
+  for (const s of p.steps) for (const k of s.skills ?? []) if (!known.has(k)) throw new Error(`未知 Skill：${k}`);
+  fs.writeFileSync(path.join(USER_PIPELINE_DIR, `${p.id}.json`), JSON.stringify(p, null, 2));
+  return getPipeline(p.id);
+}
+
+// ---------------- 场景 ----------------
+export interface Scenario {
+  id: string;
+  name: string;
+  description: string;
+  defaultPages: number;
+  recommendedTemplates: string[];
+  structure: string[];
+  tone: string;
+  fields: { key: string; label: string; required?: boolean; placeholder?: string; multiline?: boolean }[];
+}
+export function listScenarios(): Scenario[] {
+  return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scenarios.json'), 'utf8'));
+}
+export function getScenario(id?: string | null): Scenario | null {
+  return listScenarios().find((s) => s.id === id) ?? null;
+}

@@ -1,0 +1,1 @@
+{ "id": "render-check", "name": "确定性渲染检查", "source": "builtin", "mode": "checker", "stages": ["render_check"], "description": "溢出、孤字换行、越界、重叠、小字号、低对比度、残留占位文字检查（规则源自 slide-design-review 与 reference-driven-pptx）。" }

@@ -1,0 +1,190 @@
+/** 后端 API 封装 */
+import type { Deck, EditScope, Issue, Outline, PatchOp, Template } from '@pptw/core';
+
+export interface Brief {
+  topic: string;
+  scenario?: string;
+  purpose?: string;
+  audience?: string;
+  requirements?: string;
+  pageCount?: number;
+  templateId?: string | null;
+  styleDescription?: string;
+  pipelineId?: string;
+  presenter?: string;
+}
+
+export interface GenLogEntry {
+  stage: string;
+  label: string;
+  status: 'running' | 'done' | 'skipped' | 'error';
+  summary?: string;
+  detail?: string;
+  model?: string;
+  skills?: string[];
+  ms?: number;
+  at: string;
+}
+
+export interface AssetInfo {
+  id: string;
+  filename: string;
+  kind: string;
+  size: number;
+  url: string;
+  chars: number;
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  status: string;
+  brief: Brief | null;
+  outline: Outline | null;
+  deck: Deck | null;
+  genLog: GenLogEntry[];
+  templateId: string | null;
+  pipelineId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  assets: AssetInfo[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  status: string;
+  templateId: string | null;
+  slides: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Scenario {
+  id: string;
+  name: string;
+  description: string;
+  defaultPages: number;
+  recommendedTemplates: string[];
+  structure: string[];
+  tone: string;
+  fields: { key: string; label: string; required?: boolean; placeholder?: string; multiline?: boolean }[];
+}
+
+export interface Pipeline {
+  id: string;
+  name: string;
+  description: string;
+  steps: { stage: string; skills?: string[]; model?: string }[];
+  builtin?: boolean;
+}
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  source: 'workspace' | 'builtin' | 'custom';
+  mode: 'instructions' | 'checker';
+  stages: string[];
+  description: string;
+}
+
+export interface AppConfig {
+  providers: { id: string; name: string; type: string; baseUrl: string; models: string[]; apiKeyEnv: string | null; configured: boolean }[];
+  activeModel: string | null;
+  offline: boolean;
+  libreoffice: boolean;
+  maxUploadMb: number;
+  stages: Record<string, string>;
+}
+
+export interface EditProposal {
+  summary: string;
+  ops: PatchOp[];
+  rejected: { op: string; reason: string }[];
+  mode: 'llm' | 'offline';
+  model?: string;
+  touched: string[];
+}
+
+function headers(json = true): HeadersInit {
+  const h: Record<string, string> = {};
+  if (json) h['content-type'] = 'application/json';
+  const tok = localStorage.getItem('pptw-token');
+  if (tok) h['x-access-token'] = tok;
+  return h;
+}
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, { method, headers: headers(body !== undefined), body: body !== undefined ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? `请求失败（${res.status}）`), { status: res.status, data });
+  return data as T;
+}
+
+async function upload<T>(url: string, files: File[], fields: Record<string, string> = {}): Promise<T> {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  for (const f of files) fd.append('file', f, f.name);
+  const res = await fetch(url, { method: 'POST', headers: headers(false), body: fd });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error ?? '上传失败');
+  return data as T;
+}
+
+/** POST + SSE 流式读取生成进度 */
+export async function stream(url: string, onEvent: (e: { type: string; entry?: GenLogEntry; data?: unknown; message?: string }) => void): Promise<void> {
+  const res = await fetch(url, { method: 'POST', headers: headers(false) });
+  if (!res.ok || !res.body) {
+    const t = await res.text();
+    throw new Error((t && JSON.parse(t).error) || `请求失败（${res.status}）`);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (line) onEvent(JSON.parse(line.slice(6)));
+    }
+  }
+}
+
+export const api = {
+  config: () => req<AppConfig>('GET', '/api/config'),
+  testModel: (ref: string) => req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { ref }),
+  templates: () => req<Template[]>('GET', '/api/templates'),
+  template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
+  templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),
+  saveTemplate: (t: Template) => req<Template>('PUT', `/api/templates/${t.id}`, t),
+  deleteTemplate: (id: string) => req<{ result: string }>('DELETE', `/api/templates/${id}`),
+  importTemplate: (file: File, fields: Record<string, string>) => upload<Template>('/api/templates/import', [file], fields),
+  skills: () => req<SkillInfo[]>('GET', '/api/skills'),
+  skillDoc: (id: string) => req<{ doc: string }>('GET', `/api/skills/${id}/doc`),
+  pipelines: () => req<Pipeline[]>('GET', '/api/pipelines'),
+  savePipeline: (p: Pipeline) => req<Pipeline>('PUT', `/api/pipelines/${p.id}`, p),
+  scenarios: () => req<Scenario[]>('GET', '/api/scenarios'),
+  renderPrompt: (scenarioId: string, values: Record<string, string>, target: 'platform' | 'generic') => req<{ prompt: string }>('POST', '/api/prompts/render', { scenarioId, values, target }),
+  projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
+  project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
+  createProject: (brief: Brief) => req<Project>('POST', '/api/projects', { brief }),
+  createBlank: (title: string, templateId: string) => req<Project>('POST', '/api/projects', { blank: true, title, templateId }),
+  updateProject: (id: string, body: { brief?: Brief; outline?: Outline; deck?: Deck; title?: string; baseUpdatedAt?: string }) => req<{ ok: boolean; updatedAt: string }>('PATCH', `/api/projects/${id}`, body),
+  deleteProject: (id: string) => req('DELETE', `/api/projects/${id}`),
+  uploadFiles: (id: string, files: File[]) => upload<({ id: string; filename: string; kind: string; chars: number; url: string } | { filename: string; error: string })[]>(`/api/projects/${id}/uploads`, files),
+  deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),
+  aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck) => req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck }),
+  applyTemplate: (id: string, templateId: string, deck: Deck) => req<{ ops: PatchOp[] }>('POST', `/api/projects/${id}/apply-template`, { templateId, deck }),
+  check: (id: string, deck: Deck, render = false) => req<{ issues: Issue[]; renders?: string[]; renderError?: string }>('POST', `/api/projects/${id}/check${render ? '?render=1' : ''}`, { deck }),
+  versions: (id: string) => req<{ id: number; label: string; source: string; slides: number; createdAt: string }[]>('GET', `/api/projects/${id}/versions`),
+  saveVersion: (id: string, label: string, source: 'manual' | 'ai' = 'manual') => req<{ id: number }>('POST', `/api/projects/${id}/versions`, { label, source }),
+  version: (id: string, vid: number) => req<Deck>('GET', `/api/projects/${id}/versions/${vid}`),
+  restoreVersion: (id: string, vid: number) => req<{ deck: Deck; updatedAt: string }>('POST', `/api/projects/${id}/versions/${vid}/restore`),
+  exportUrl: (id: string) => `/api/projects/${id}/export.pptx${localStorage.getItem('pptw-token') ? `?token=${encodeURIComponent(localStorage.getItem('pptw-token')!)}` : ''}`,
+};

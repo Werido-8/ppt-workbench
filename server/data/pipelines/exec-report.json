@@ -1,0 +1,14 @@
+{
+  "id": "exec-report", "name": "管理层汇报流程", "description": "强调领导意图对齐、管理层通俗表达与准确性把关，并增加设计评审环节",
+  "steps": [
+    { "stage": "understand", "skills": ["leader-intent-to-brief"] },
+    { "stage": "analyze_refs" },
+    { "stage": "outline", "skills": ["exec-accurate-tech-writing", "leader-intent-to-brief"] },
+    { "stage": "style" },
+    { "stage": "plan", "skills": ["reference-driven-pptx"] },
+    { "stage": "generate" },
+    { "stage": "render_check", "skills": ["render-check", "libreoffice-render"] },
+    { "stage": "fix", "skills": ["exec-accurate-tech-writing", "slide-design-review"] },
+    { "stage": "review", "skills": ["slide-design-review"] }
+  ]
+}

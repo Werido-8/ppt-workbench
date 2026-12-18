@@ -1,0 +1,25 @@
+{
+  "name": "@pptw/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/index.ts",
+    "start": "NODE_ENV=production tsx src/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@fastify/multipart": "^9.0.3",
+    "@fastify/static": "^8.2.0",
+    "@pptw/core": "workspace:*",
+    "fastify": "^5.4.0",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.10.0",
+    "pptxgenjs": "4.0.1",
+    "tsx": "^4.20.3",
+    "unpdf": "^1.1.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": { "@types/node": "^22.15.0", "typescript": "~5.9.3", "vitest": "^3.2.4" }
+}

@@ -1,0 +1,1 @@
+{ "id": "libreoffice-render", "name": "LibreOffice 渲染 QA", "source": "builtin", "mode": "checker", "stages": ["render_check"], "description": "把导出的 PPTX 用 LibreOffice 渲染为 PNG，核对页数并生成可查看的渲染图（方法来自 reference-driven-pptx 的 qa_render）。" }

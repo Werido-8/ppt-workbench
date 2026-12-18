@@ -1,0 +1,93 @@
+{
+  "id": "minimal",
+  "name": "简约现代",
+  "category": "风格",
+  "description": "黑白灰 + 一处橙色强调，留白充足，适合观点表达与内部分享。",
+  "scenarios": [
+    "work-summary",
+    "customer-comm",
+    "product-intro"
+  ],
+  "tags": [
+    "简约",
+    "留白",
+    "现代"
+  ],
+  "theme": {
+    "name": "简约现代",
+    "colors": {
+      "primary": "111827",
+      "secondary": "6B7280",
+      "accent": "E4572E",
+      "background": "FFFFFF",
+      "surface": "F5F5F4",
+      "text": "1C1917",
+      "textMuted": "6B7280",
+      "line": "E7E5E4"
+    },
+    "fonts": {
+      "heading": "Microsoft YaHei",
+      "body": "Microsoft YaHei"
+    }
+  },
+  "style": {
+    "titleAccent": "none",
+    "titleColor": "text",
+    "coverStyle": "minimal",
+    "cardStyle": "outline",
+    "cardRadius": 4,
+    "sectionStyle": "minimal"
+  },
+  "master": {
+    "elements": [
+      {
+        "id": "m_line",
+        "type": "shape",
+        "shape": "rect",
+        "role": "decoration",
+        "name": "页脚线",
+        "x": 64,
+        "y": 676,
+        "w": 1152,
+        "h": 1,
+        "fill": "theme:line",
+        "stroke": null
+      },
+      {
+        "id": "m_footer",
+        "type": "text",
+        "role": "footer",
+        "name": "页脚文字",
+        "x": 64,
+        "y": 684,
+        "w": 700,
+        "h": 22,
+        "text": "",
+        "style": {
+          "fontSize": 10,
+          "color": "theme:textMuted",
+          "valign": "middle"
+        }
+      }
+    ],
+    "slideNumber": {
+      "x": 1116,
+      "y": 684,
+      "w": 100,
+      "h": 22,
+      "style": {
+        "fontSize": 10,
+        "color": "theme:textMuted",
+        "align": "right",
+        "valign": "middle"
+      }
+    }
+  },
+  "pipelines": [
+    "fast",
+    "standard"
+  ],
+  "version": 1,
+  "builtin": true,
+  "updatedAt": "2026-12-18"
+}

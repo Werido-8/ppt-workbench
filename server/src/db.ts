@@ -1,0 +1,206 @@
+/** 存储：Node 内置 SQLite（无原生依赖），单文件便于备份 */
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import type { Deck, Outline } from '@pptw/core';
+import { STORAGE_DIR } from './config';
+
+const db = new DatabaseSync(path.join(STORAGE_DIR, 'pptw.sqlite'));
+db.exec(`
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',        -- draft | outlined | generated
+  brief_json TEXT,
+  outline_json TEXT,
+  deck_json TEXT,
+  gen_log_json TEXT,
+  template_id TEXT,
+  pipeline_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'manual',       -- manual | generate | ai | restore
+  deck_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id);
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  stored TEXT NOT NULL,
+  mime TEXT,
+  kind TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  text TEXT,
+  is_reference INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id);
+`);
+
+const now = () => new Date().toISOString();
+const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
+
+export interface Brief {
+  topic: string;
+  scenario?: string;
+  purpose?: string;
+  audience?: string;
+  requirements?: string;
+  pageCount?: number;
+  templateId?: string | null;
+  styleDescription?: string;
+  pipelineId?: string;
+  presenter?: string;
+}
+
+export interface GenLogEntry {
+  stage: string;
+  label: string;
+  status: 'running' | 'done' | 'skipped' | 'error';
+  summary?: string;
+  detail?: string;
+  model?: string;
+  skills?: string[];
+  ms?: number;
+  at: string;
+}
+
+export interface ProjectRow {
+  id: string;
+  title: string;
+  status: string;
+  brief: Brief | null;
+  outline: Outline | null;
+  deck: Deck | null;
+  genLog: GenLogEntry[];
+  templateId: string | null;
+  pipelineId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function rowToProject(r: Record<string, unknown>): ProjectRow {
+  return {
+    id: r.id as string,
+    title: r.title as string,
+    status: r.status as string,
+    brief: j<Brief>(r.brief_json),
+    outline: j<Outline>(r.outline_json),
+    deck: j<Deck>(r.deck_json),
+    genLog: j<GenLogEntry[]>(r.gen_log_json) ?? [],
+    templateId: (r.template_id as string) ?? null,
+    pipelineId: (r.pipeline_id as string) ?? null,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+export const Projects = {
+  list() {
+    return db
+      .prepare(`SELECT id, title, status, template_id, created_at, updated_at, json_array_length(json_extract(deck_json,'$.slides')) AS slides FROM projects ORDER BY updated_at DESC`)
+      .all()
+      .map((r) => ({ id: r.id, title: r.title, status: r.status, templateId: r.template_id, slides: r.slides ?? 0, createdAt: r.created_at, updatedAt: r.updated_at }));
+  },
+  get(id: string): ProjectRow | null {
+    const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
+    return r ? rowToProject(r as Record<string, unknown>) : null;
+  },
+  create(id: string, title: string, brief: Brief | null) {
+    const t = now();
+    db.prepare('INSERT INTO projects (id, title, status, brief_json, created_at, updated_at, template_id, pipeline_id) VALUES (?,?,?,?,?,?,?,?)').run(
+      id, title, 'draft', brief ? JSON.stringify(brief) : null, t, t, brief?.templateId ?? null, brief?.pipelineId ?? null,
+    );
+    return this.get(id)!;
+  },
+  update(id: string, patch: Partial<{ title: string; status: string; brief: Brief; outline: Outline | null; deck: Deck; genLog: GenLogEntry[]; templateId: string | null; pipelineId: string | null }>) {
+    const sets: string[] = [];
+    const vals: (string | null)[] = [];
+    const map: Record<string, [string, (v: unknown) => string | null]> = {
+      title: ['title', (v) => v as string],
+      status: ['status', (v) => v as string],
+      brief: ['brief_json', (v) => JSON.stringify(v)],
+      outline: ['outline_json', (v) => (v ? JSON.stringify(v) : null)],
+      deck: ['deck_json', (v) => JSON.stringify(v)],
+      genLog: ['gen_log_json', (v) => JSON.stringify(v)],
+      templateId: ['template_id', (v) => (v as string) ?? null],
+      pipelineId: ['pipeline_id', (v) => (v as string) ?? null],
+    };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || !map[k]) continue;
+      sets.push(`${map[k][0]} = ?`);
+      vals.push(map[k][1](v));
+    }
+    const t = now();
+    sets.push('updated_at = ?');
+    vals.push(t);
+    db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    return t;
+  },
+  delete(id: string) {
+    db.prepare('DELETE FROM versions WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM assets WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+  },
+};
+
+export const Versions = {
+  list(projectId: string) {
+    return db
+      .prepare(`SELECT id, label, source, created_at, json_array_length(json_extract(deck_json,'$.slides')) AS slides FROM versions WHERE project_id = ? ORDER BY id DESC`)
+      .all(projectId)
+      .map((r) => ({ id: r.id as number, label: r.label as string, source: r.source as string, slides: r.slides as number, createdAt: r.created_at as string }));
+  },
+  create(projectId: string, label: string, source: string, deck: Deck) {
+    const r = db.prepare('INSERT INTO versions (project_id, label, source, deck_json, created_at) VALUES (?,?,?,?,?)').run(projectId, label, source, JSON.stringify(deck), now());
+    // 每个项目最多保留 50 个版本
+    db.prepare('DELETE FROM versions WHERE project_id = ? AND id NOT IN (SELECT id FROM versions WHERE project_id = ? ORDER BY id DESC LIMIT 50)').run(projectId, projectId);
+    return Number(r.lastInsertRowid);
+  },
+  get(projectId: string, id: number): Deck | null {
+    const r = db.prepare('SELECT deck_json FROM versions WHERE project_id = ? AND id = ?').get(projectId, id);
+    return r ? j<Deck>(r.deck_json) : null;
+  },
+};
+
+export interface AssetRow {
+  id: string;
+  projectId: string;
+  filename: string;
+  stored: string;
+  mime: string | null;
+  kind: string;
+  size: number;
+  text: string | null;
+  isReference: boolean;
+  createdAt: string;
+}
+
+export const Assets = {
+  list(projectId: string): AssetRow[] {
+    return db
+      .prepare('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at')
+      .all(projectId)
+      .map((r) => ({
+        id: r.id as string, projectId: r.project_id as string, filename: r.filename as string, stored: r.stored as string, mime: r.mime as string,
+        kind: r.kind as string, size: r.size as number, text: r.text as string, isReference: !!r.is_reference, createdAt: r.created_at as string,
+      }));
+  },
+  create(a: Omit<AssetRow, 'createdAt'>) {
+    db.prepare('INSERT INTO assets (id, project_id, filename, stored, mime, kind, size, text, is_reference, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+      a.id, a.projectId, a.filename, a.stored, a.mime, a.kind, a.size, a.text, a.isReference ? 1 : 0, now(),
+    );
+  },
+  delete(projectId: string, id: string) {
+    const r = db.prepare('SELECT stored FROM assets WHERE project_id = ? AND id = ?').get(projectId, id);
+    db.prepare('DELETE FROM assets WHERE project_id = ? AND id = ?').run(projectId, id);
+    return (r?.stored as string) ?? null;
+  },
+};
