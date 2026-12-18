@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Deck, ShapeElement, Slide, SlideElement, TableElement, TextElement, TextStyle, Theme } from '@pptw/core';
 import { pxToIn, resolveColor, resolveFont } from '@pptw/core';
+import { imageSize } from './imageSize';
 
 const SHAPE_MAP: Record<ShapeElement['shape'], string> = {
   rect: 'rect',
@@ -89,24 +90,40 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
       break;
     }
     case 'image': {
+      // 与网页 object-fit 一致：contain = 等比完整显示（居中留白），cover = 等比填满（裁剪溢出部分）
       const src = el.src;
-      const base = { ...geom(el), objectName, altText: el.alt };
-      const sizing = el.fit === 'stretch' ? undefined : { type: el.fit === 'contain' ? ('contain' as const) : ('cover' as const), w: pxToIn(el.w), h: pxToIn(el.h) };
+      let data: Buffer | null = null;
+      let mime = 'image/png';
       if (src.startsWith('data:')) {
-        slide.addImage({ ...base, data: src, sizing });
+        const m = src.match(/^data:(image\/[a-z+]+);base64,(.*)$/);
+        if (!m) break;
+        mime = m[1];
+        data = Buffer.from(m[2], 'base64');
       } else {
         const p = opts.resolveAsset(src);
         if (!p) break;
         try {
-          await fs.access(p);
+          data = await fs.readFile(p);
         } catch {
           break;
         }
-        if (path.extname(p).toLowerCase() === '.svg') {
-          // SVG：以 data URI 嵌入（PowerPoint 365 原生支持）
-          const b64 = (await fs.readFile(p)).toString('base64');
-          slide.addImage({ ...base, data: `data:image/svg+xml;base64,${b64}` });
-        } else slide.addImage({ ...base, path: p, sizing });
+        const ext = path.extname(p).toLowerCase().slice(1);
+        mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+      }
+      const dataUri = `data:${mime};base64,${data.toString('base64')}`;
+      const nat = mime === 'image/svg+xml' ? null : imageSize(data);
+      const base = { objectName, altText: el.alt, rotate: el.rotation || undefined };
+      if (!nat || el.fit === 'stretch') {
+        slide.addImage({ ...base, data: dataUri, x: pxToIn(el.x), y: pxToIn(el.y), w: pxToIn(el.w), h: pxToIn(el.h) });
+      } else if (el.fit === 'contain') {
+        const r = Math.min(el.w / nat.w, el.h / nat.h);
+        const w = nat.w * r;
+        const h = nat.h * r;
+        slide.addImage({ ...base, data: dataUri, x: pxToIn(el.x + (el.w - w) / 2), y: pxToIn(el.y + (el.h - h) / 2), w: pxToIn(w), h: pxToIn(h) });
+      } else {
+        // cover：pptxgenjs 以 w/h 作为图片原始尺寸、sizing.w/h 作为目标框，计算 srcRect 裁剪
+        const r = Math.max(el.w / nat.w, el.h / nat.h);
+        slide.addImage({ ...base, data: dataUri, x: pxToIn(el.x), y: pxToIn(el.y), w: pxToIn(nat.w * r), h: pxToIn(nat.h * r), sizing: { type: 'cover', w: pxToIn(el.w), h: pxToIn(el.h) } });
       }
       break;
     }
@@ -168,7 +185,8 @@ export async function exportPptx(deck: Deck, opts: ExportOptions): Promise<Buffe
       masterObjects.push({ text: { text: e.text, options: { ...geom(e), ...textOpts(e.style, theme, e.role) } } } as never);
     } else if (e.type === 'image') {
       const p = e.src.startsWith('data:') ? null : opts.resolveAsset(e.src);
-      masterObjects.push({ image: { ...geom(e), ...(e.src.startsWith('data:') ? { data: e.src } : { path: p ?? '' }) } } as never);
+      if (!e.src.startsWith('data:') && !p) continue; // 无法解析的母版图片直接跳过，避免导出失败
+      masterObjects.push({ image: { ...geom(e), ...(e.src.startsWith('data:') ? { data: e.src } : { path: p! }) } } as never);
     }
   }
   const sn = deck.master?.slideNumber;

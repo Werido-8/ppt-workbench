@@ -1,5 +1,6 @@
 // 从 pptx 的 theme XML 中提取配色/字体/页面尺寸
 import JSZip from 'jszip';
+import { assertZipSafe } from '../refs/zipGuard';
 import type { ThemeColors, ThemeFonts } from '@pptw/core';
 
 const DEFAULT_FONT = 'Microsoft YaHei';
@@ -49,7 +50,7 @@ export async function extractThemeFromPptx(buf: Buffer): Promise<{
   name: string; colors: ThemeColors; fonts: ThemeFonts; slideSize?: { cx: number; cy: number };
 }> {
   let zip: JSZip;
-  try { zip = await JSZip.loadAsync(buf); } catch (e) { throw new Error(`无法解析模板: ${(e as Error).message}`); }
+  try { assertZipSafe(buf); zip = await JSZip.loadAsync(buf); } catch (e) { throw new Error(`无法解析模板: ${(e as Error).message}`); }
   const themePath = await findThemePath(zip);
   if (!themePath) throw new Error('无法解析模板: 未找到主题文件');
   const xml = await zip.file(themePath)!.async('string');

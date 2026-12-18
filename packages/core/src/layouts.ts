@@ -19,6 +19,7 @@ function text(role: TextElement['role'], x: number, y: number, w: number, h: num
   return {
     id: newId('e'),
     type: 'text',
+    source: 'layout',
     role,
     name,
     x: Math.round(x),
@@ -36,6 +37,7 @@ function shape(kind: ShapeElement['shape'], x: number, y: number, w: number, h: 
   return {
     id: newId('e'),
     type: 'shape',
+    source: 'layout',
     shape: kind,
     role: 'decoration',
     x: Math.round(x),
@@ -133,7 +135,7 @@ function cover(t: Template, c: SlideContent, deckTitle: string): Slide {
       if (c.meta) els.push(text('caption', M + 30, 600, 900, 40, c.meta, { fontSize: 14, color: 'theme:textMuted', name: '汇报信息' }));
     }
   }
-  for (const d of t.coverDecorations ?? []) els.push({ ...structuredClone(d), id: newId('e') });
+  for (const d of t.coverDecorations ?? []) els.push({ ...structuredClone(d), id: newId('e'), source: 'layout' });
   return { id: newId('s'), layout: 'cover', showMaster: false, background: bg ? { color: bg } : undefined, elements: els };
 }
 
@@ -286,7 +288,7 @@ function imageText(t: Template, c: SlideContent): Slide {
   const h = BOTTOM - top - 10;
   const imgW = 560;
   if (c.image?.src) {
-    els.push({ id: newId('e'), type: 'image', role: 'image', name: '配图', x: M, y: top + 10, w: imgW, h, src: c.image.src, fit: 'cover', alt: c.image.caption });
+    els.push({ id: newId('e'), type: 'image', source: 'layout', role: 'image', name: '配图', x: M, y: top + 10, w: imgW, h, src: c.image.src, fit: 'cover', alt: c.image.caption });
   } else {
     els.push(shape(t.style.cardRadius ? 'roundRect' : 'rect', M, top + 10, imgW, h, {
       role: 'image',
@@ -314,6 +316,7 @@ function table(t: Template, c: SlideContent): Slide {
   els.push({
     id: newId('e'),
     type: 'table',
+    source: 'layout',
     role: 'body',
     name: '表格',
     x: M,
@@ -395,7 +398,9 @@ export function buildDeckFromOutline(t: Template, outline: Outline, id: string):
 
 /** 套用新模板：保留每页内容，按新模板重新排版（整份"统一设计规范"） */
 export function contentFromSlide(s: Slide): SlideContent | null {
-  const byRole = (r: string) => s.elements.filter((e) => e.role === r) as TextElement[];
+  // 只从版式生成的元素中提取内容；用户自行添加的元素由 userElements() 原样保留
+  const pool = s.elements.some((e) => e.source === 'layout') ? s.elements.filter((e) => e.source === 'layout') : s.elements;
+  const byRole = (r: string) => pool.filter((e) => e.role === r) as TextElement[];
   const title = byRole('title')[0]?.text ?? '';
   const subtitle = byRole('subtitle')[0]?.text;
   const layout = (s.layout as LayoutId) ?? 'bullets';
@@ -410,10 +415,10 @@ export function contentFromSlide(s: Slide): SlideContent | null {
     c.left = { heading: itemTitles[0] ?? '', bullets: (itemBodies[0] ?? '').split('\n') };
     c.right = { heading: itemTitles[1] ?? '', bullets: (itemBodies[1] ?? '').split('\n') };
   } else if (layout === 'cards' || layout === 'process' || layout === 'agenda') c.items = itemTitles.map((tt, i) => ({ title: tt, body: itemBodies[i] }));
-  else if (layout === 'table') c.table = (s.elements.find((e) => e.type === 'table') as { rows: string[][] } | undefined)?.rows;
+  else if (layout === 'table') c.table = (pool.find((e) => e.type === 'table') as { rows: string[][] } | undefined)?.rows;
   else if (layout === 'cover' || layout === 'closing') c.meta = byRole('caption')[0]?.text;
   if (bodies) c.bullets = bodies.split('\n');
-  const img = s.elements.find((e) => e.type === 'image') as { src: string } | undefined;
+  const img = pool.find((e) => e.type === 'image') as { src: string } | undefined;
   if (img) c.image = { src: img.src };
   c.notes = s.notes;
   return c;
@@ -422,4 +427,10 @@ export function contentFromSlide(s: Slide): SlideContent | null {
 export function measureOverflow(el: TextElement): { overflow: boolean; ratio: number; orphanLines: number } {
   const m = measureText(el.text, el.w, { fontSize: el.style.fontSize, lineHeight: el.style.lineHeight ?? 1.2, bold: el.style.bold, bullets: el.bullets, paraSpace: el.style.paraSpace });
   return { overflow: m.heightPx > el.h * 1.02, ratio: m.heightPx / el.h, orphanLines: m.orphanLines };
+}
+
+/** 用户自行添加的元素（重新排版/套用模板时原样保留，叠加在新版式之上） */
+export function userElements(s: Slide): SlideElement[] {
+  if (!s.elements.some((e) => e.source === 'layout')) return [];
+  return s.elements.filter((e) => e.source !== 'layout');
 }

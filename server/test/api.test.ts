@@ -97,11 +97,15 @@ describe('模型链路（模拟模型）', () => {
 
   it('页面级修改：relayout_slide 由版式引擎排版，保留页面 id', async () => {
     const s = deck.slides[2];
-    const r = await app.inject({ method: 'POST', url: `/api/projects/${pid}/ai/edit`, payload: { scope: { type: 'slide', slideId: s.id }, instruction: '改成流程', deck } });
+    // 用户手动加的文本框（无 source:'layout'）在重新排版后必须保留
+    const userBox = { id: 'el_user_note', type: 'text', x: 900, y: 640, w: 300, h: 40, text: '手动备注', style: { fontSize: 12, color: 'theme:text' } };
+    const d2 = { ...deck, slides: deck.slides.map((x: any, i: number) => (i === 2 ? { ...x, elements: [...x.elements, userBox] } : x)) };
+    const r = await app.inject({ method: 'POST', url: `/api/projects/${pid}/ai/edit`, payload: { scope: { type: 'slide', slideId: s.id }, instruction: '改成流程', deck: d2 } });
     const p = r.json();
     expect(p.ops[0].op).toBe('replace_slide');
     expect(p.ops[0].slideId).toBe(s.id);
     expect(p.ops[0].slide.layout).toBe('process');
+    expect(p.ops[0].slide.elements.find((e: any) => e.id === 'el_user_note')?.text).toBe('手动备注');
   });
 
   it('整份修改：主题色', async () => {

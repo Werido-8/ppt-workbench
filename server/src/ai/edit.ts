@@ -6,13 +6,14 @@
  *  3. 页面重排由版式引擎计算几何，模型只给内容。
  */
 import type { Deck, EditScope, PatchOp, Slide, SlideContent, SlideElement, Template, TextElement } from '@pptw/core';
-import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow } from '@pptw/core';
+import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow, newId, userElements, validateElement } from '@pptw/core';
 import { chatJson, getLlm, type ChatMessage } from '../llm';
 import { getTemplate, listTemplates } from '../registry';
 import { CONTENT_RULES, LAYOUT_GUIDE, SLIDE_SCHEMA, skillBlock } from '../gen/prompts';
 import { offlineEdit } from './offlineEdit';
 
 export interface EditRequest {
+  projectId?: string;
   deck: Deck;
   scope: EditScope;
   instruction: string;
@@ -111,7 +112,8 @@ export function expandOps(deck: Deck, ops: AiOp[]): PatchOp[] {
       const t: Template = { ...template, theme: deck.theme };
       const sectionIndex = deck.slides.slice(0, deck.slides.indexOf(s) + 1).filter((x) => x.layout === 'section').length || 1;
       const ns = layoutSlide(t, content, { deckTitle: deck.title, sectionIndex });
-      out.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, notes: content.notes ?? s.notes } });
+      // 用户自行添加的元素原样保留（叠加在新版式之上）
+      out.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, elements: [...ns.elements, ...userElements(s)], notes: content.notes ?? s.notes } });
     } else if (o.op === 'insert_slide') {
       if (!o.content) continue;
       const content = { ...o.content, layout: (LAYOUT_IDS as readonly string[]).includes(o.content.layout) ? o.content.layout : 'bullets' } as SlideContent;
@@ -120,6 +122,15 @@ export function expandOps(deck: Deck, ops: AiOp[]): PatchOp[] {
     } else if (o.op === 'apply_template') {
       out.push(...applyTemplateOps(deck, o.templateId));
     } else out.push(o as PatchOp);
+  }
+  // 在展开阶段就为新对象分配确定的 id：服务端校验、前端预览、最终应用三处 id 一致
+  for (const o of out) {
+    if (o.op === 'add_element' && o.element) o.element = { ...o.element, id: newId('e') };
+    if (o.op === 'add_slide' && o.slide) o.slide = { ...o.slide, id: newId('s'), elements: (o.slide.elements ?? []).map((e) => ({ ...e, id: newId('e') })) };
+    if (o.op === 'replace_slide' && o.slide) {
+      const seen = new Set<string>();
+      o.slide = { ...o.slide, elements: (o.slide.elements ?? []).map((e) => (e.id && !seen.has(e.id) ? (seen.add(e.id), e) : { ...e, id: newId('e') })) };
+    }
   }
   return out;
 }
@@ -138,8 +149,8 @@ export function applyTemplateOps(deck: Deck, templateId: string): PatchOp[] {
     if (!c) continue;
     if (c.layout === 'section') sec++;
     const ns = layoutSlide(t, c, { deckTitle: deck.title, sectionIndex: sec || 1 });
-    // 保留用户插入的图片
-    ops.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id } });
+    // 用户自行添加的文本框、图片等原样保留
+    ops.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, elements: [...ns.elements, ...userElements(s)], notes: s.notes } });
   }
   return ops;
 }
@@ -201,6 +212,24 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
   const expanded = expandOps(deck, aiOps.filter((o) => !(scope.type !== 'deck' && (o.op === 'apply_template' || o.op === 'insert_slide'))));
   const violations = checkScope(deck, scope, expanded);
   const badIdx = new Set(violations.map((v) => v.index));
+  // 结构校验：逐个试应用，产生非法元素（类型错误、外部图片地址等）的操作被拒绝
+  let probe = deck;
+  expanded.forEach((o, i) => {
+    if (badIdx.has(i)) return;
+    let res;
+    try {
+      res = applyPatch(probe, [o]);
+    } catch (e) {
+      violations.push({ index: i, op: o.op, reason: `无法应用：${(e as Error).message}` });
+      badIdx.add(i);
+      return;
+    }
+    const errs = res.deck.slides.flatMap((sl) => sl.elements.filter((el) => res.touched.includes(el.id) || res.touched.includes(sl.id)).flatMap((el) => validateElement(el, req.projectId)));
+    if (errs.length) {
+      violations.push({ index: i, op: o.op, reason: `结构不合法：${errs.slice(0, 2).join('；')}` });
+      badIdx.add(i);
+    } else probe = res.deck;
+  });
   let ops = expanded.filter((_, i) => !badIdx.has(i));
   // 同一操作可能有多条违规原因，合并为一条
   const byIdx = new Map<number, { op: string; reason: string }>();

@@ -63,6 +63,8 @@ export interface BaseElement {
   h: number;
   rotation?: number;
   locked?: boolean;
+  /** 'layout' = 由版式引擎生成（重新排版时会被重建）；缺省 = 用户添加（重新排版时原样保留） */
+  source?: 'layout';
 }
 
 export interface TextStyle {

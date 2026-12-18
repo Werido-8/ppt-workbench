@@ -1,6 +1,7 @@
 // 参考资料解析：docx / pdf / pptx / 文本 / 图片 → 纯文本
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
+import { assertZipSafe } from './zipGuard';
 import { extractText, getDocumentProxy } from 'unpdf';
 
 export interface ParsedRef {
@@ -43,6 +44,7 @@ function fail(filename: string, e: unknown): Error {
 }
 
 async function parseDocx(buf: Buffer): Promise<string> {
+  assertZipSafe(buf);
   const { value: html } = await mammoth.convertToHtml({ buffer: buf });
   const out = html
     .replace(/<h([1-3])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, n: string, t: string) => `\n${'#'.repeat(+n)} ${t}\n`)
@@ -73,6 +75,7 @@ function paragraphsOf(xml: string): string[] {
 }
 
 async function parsePptx(buf: Buffer): Promise<{ text: string; slides: number }> {
+  assertZipSafe(buf);
   const zip = await JSZip.loadAsync(buf);
   const num = (n: string) => parseInt(/(\d+)\.xml$/.exec(n)![1], 10);
   const slideNames = Object.keys(zip.files)

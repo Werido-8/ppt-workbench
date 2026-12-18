@@ -73,7 +73,9 @@ export function saveTemplate(input: unknown): Template {
   return getTemplate(t.id)!;
 }
 
+const SAFE_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
 export function deleteUserTemplate(id: string): 'deleted' | 'reverted' | 'not-found' {
+  if (!SAFE_ID.test(id)) return 'not-found';
   const f = path.join(USER_TEMPLATE_DIR, `${id}.json`);
   if (!fs.existsSync(f)) return 'not-found';
   fs.unlinkSync(f);
@@ -113,6 +115,7 @@ export function skillInstructions(id: string): string {
 }
 
 export function skillDoc(id: string): string | null {
+  if (!listSkills().some((s) => s.id === id)) return null;
   const f = path.join(SKILL_DIR, id, 'SKILL.md');
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
 }

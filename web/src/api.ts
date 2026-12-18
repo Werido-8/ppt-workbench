@@ -106,6 +106,22 @@ export interface EditProposal {
   touched: string[];
 }
 
+/** 访问令牌：存 localStorage（API 头）+ 同站 Cookie（素材图片、导出下载无法带自定义头） */
+export function setAccessToken(tok: string | null) {
+  if (tok) {
+    localStorage.setItem('pptw-token', tok);
+    document.cookie = `pptw_token=${encodeURIComponent(tok)}; path=/; SameSite=Strict`;
+  } else {
+    localStorage.removeItem('pptw-token');
+    document.cookie = 'pptw_token=; path=/; max-age=0; SameSite=Strict';
+  }
+}
+// 启动时同步 Cookie（兼容旧版本只存了 localStorage 的情况）
+if (typeof document !== 'undefined' && localStorage.getItem('pptw-token') && !document.cookie.includes('pptw_token=')) setAccessToken(localStorage.getItem('pptw-token'));
+function needToken(status: number) {
+  if (status === 401) window.dispatchEvent(new Event('pptw:need-token'));
+}
+
 function headers(json = true): HeadersInit {
   const h: Record<string, string> = {};
   if (json) h['content-type'] = 'application/json';
@@ -118,6 +134,7 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, { method, headers: headers(body !== undefined), body: body !== undefined ? JSON.stringify(body) : undefined });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
+  needToken(res.status);
   if (!res.ok) throw Object.assign(new Error(data?.error ?? `请求失败（${res.status}）`), { status: res.status, data });
   return data as T;
 }
@@ -186,5 +203,5 @@ export const api = {
   saveVersion: (id: string, label: string, source: 'manual' | 'ai' = 'manual') => req<{ id: number }>('POST', `/api/projects/${id}/versions`, { label, source }),
   version: (id: string, vid: number) => req<Deck>('GET', `/api/projects/${id}/versions/${vid}`),
   restoreVersion: (id: string, vid: number) => req<{ deck: Deck; updatedAt: string }>('POST', `/api/projects/${id}/versions/${vid}/restore`),
-  exportUrl: (id: string) => `/api/projects/${id}/export.pptx${localStorage.getItem('pptw-token') ? `?token=${encodeURIComponent(localStorage.getItem('pptw-token')!)}` : ''}`,
+  exportUrl: (id: string) => `/api/projects/${id}/export.pptx`,
 };

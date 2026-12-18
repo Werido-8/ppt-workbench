@@ -13,7 +13,7 @@ import { AiPanel } from './AiPanel';
 import { CheckPanel } from './CheckPanel';
 import { cloneElement, newImage, newShape, newTable, newText } from './factory';
 
-type SaveState = 'saved' | 'saving' | 'dirty' | 'error';
+type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'conflict';
 
 export function Workbench({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<Project | null>(null);
@@ -49,24 +49,45 @@ export function Workbench({ projectId }: { projectId: string }) {
     );
   }, [projectId]);
 
-  // 自动保存（防抖）
-  const flush = useCallback(async () => {
+  // 自动保存（防抖 + 串行）：同一时刻只有一个保存请求，避免并发请求互相触发 409
+  const saving = useRef<Promise<boolean> | null>(null);
+  const conflict = useRef(false);
+  const flush = useCallback(async (force = false): Promise<boolean> => {
+    if (conflict.current && !force) return false;
+    while (saving.current) await saving.current;
     const d = useEditor.getState().deck;
-    if (!d) return;
-    setSave('saving');
+    if (!d) return false;
+    const run = (async () => {
+      setSave('saving');
+      try {
+        const r = await api.updateProject(projectId, { deck: d, baseUpdatedAt: force ? undefined : updatedAt.current });
+        updatedAt.current = r.updatedAt;
+        conflict.current = false;
+        // 保存期间又有新修改：保持“未保存”状态，由防抖再次触发
+        setSave(useEditor.getState().deck === d ? 'saved' : 'dirty');
+        return true;
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          conflict.current = true;
+          setSave('conflict');
+        } else {
+          setSave('error');
+          toastError(e);
+        }
+        return false;
+      }
+    })();
+    saving.current = run;
     try {
-      const r = await api.updateProject(projectId, { deck: d, baseUpdatedAt: updatedAt.current });
-      updatedAt.current = r.updatedAt;
-      setSave('saved');
-    } catch (e) {
-      setSave('error');
-      toastError(e);
+      return await run;
+    } finally {
+      saving.current = null;
     }
   }, [projectId]);
   useEffect(() => {
     if (!dirty) return;
     setSave('dirty');
-    const t = setTimeout(flush, 900);
+    const t = setTimeout(() => flush(), 900);
     return () => clearTimeout(t);
   }, [dirty, flush]);
   useEffect(() => {
@@ -85,8 +106,7 @@ export function Workbench({ projectId }: { projectId: string }) {
       if (p.scope.type === 'deck') {
         // 整份修改前留一个版本，便于整体回退
         try {
-          await flush();
-          await api.saveVersion(projectId, `AI 整体修改前：${p.instruction.slice(0, 30)}`, 'ai');
+          if (await flush()) await api.saveVersion(projectId, `AI 整体修改前：${p.instruction.slice(0, 30)}`, 'ai');
         } catch {
           /* 版本记录失败不阻塞 */
         }
@@ -120,14 +140,16 @@ export function Workbench({ projectId }: { projectId: string }) {
       }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        flush();
+        void flush();
         return;
       }
       if (st.proposal || !slide) return;
       const sel = slide.elements.filter((x) => st.selected.includes(x.id));
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
         e.preventDefault();
-        st.apply(sel.map((x) => ({ op: 'remove_element', slideId: slide.id, elementId: x.id })), '删除元素');
+        const del = sel.filter((x) => !x.locked);
+        if (del.length < sel.length) toast('已锁定的元素不会被删除');
+        if (del.length) st.apply(del.map((x) => ({ op: 'remove_element', slideId: slide.id, elementId: x.id })), '删除元素');
       } else if (e.key.startsWith('Arrow') && sel.length) {
         e.preventDefault();
         const d = e.shiftKey ? 10 : 1;
@@ -167,7 +189,11 @@ export function Workbench({ projectId }: { projectId: string }) {
   };
 
   const exportPptx = async () => {
-    await flush();
+    // 先保存再导出：保存失败时中止，避免导出旧内容
+    if (!(await flush())) {
+      toast(conflict.current ? '项目在其他窗口被修改，请先处理冲突再导出' : '保存失败，已取消导出');
+      return;
+    }
     const a = document.createElement('a');
     a.href = api.exportUrl(projectId);
     a.download = `${useEditor.getState().deck?.title ?? 'presentation'}.pptx`;
@@ -189,7 +215,14 @@ export function Workbench({ projectId }: { projectId: string }) {
           onBlur={(e) => e.target.value.trim() && e.target.value !== deck.title && state.apply([{ op: 'update_deck', set: { title: e.target.value.trim() } }], '修改标题')}
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
         />
-        <span className={`small ${save === 'error' ? 'err' : 'faint'}`}>{{ saved: '已保存', saving: '保存中…', dirty: '有未保存修改', error: '保存失败' }[save]}</span>
+        <span className={`small ${save === 'error' || save === 'conflict' ? 'err' : 'faint'}`}>{{ saved: '已保存', saving: '保存中…', dirty: '有未保存修改', error: '保存失败', conflict: '保存冲突' }[save]}</span>
+        {save === 'conflict' && (
+          <span className="conflict-bar small">
+            项目已在其他窗口被修改
+            <button className="btn sm" onClick={() => location.reload()}>载入最新版</button>
+            <button className="btn sm danger" onClick={() => void flush(true)}>用当前内容覆盖</button>
+          </span>
+        )}
         <span className="spacer" style={{ flex: 1 }} />
         <button className="btn sm ghost" disabled={!past.length || !!proposal} onClick={state.undo} title={past.length ? `撤销：${past[past.length - 1].label}（Ctrl+Z）` : '撤销'}>
           ↶ 撤销
@@ -300,7 +333,7 @@ export function Workbench({ projectId }: { projectId: string }) {
   );
 }
 
-function Versions({ projectId, onClose, flush, onRestored }: { projectId: string; onClose: () => void; flush: () => Promise<void>; onRestored: (d: import('@pptw/core').Deck, updatedAt: string) => void }) {
+function Versions({ projectId, onClose, flush, onRestored }: { projectId: string; onClose: () => void; flush: () => Promise<boolean>; onRestored: (d: import('@pptw/core').Deck, updatedAt: string) => void }) {
   const list = useAsync(() => api.versions(projectId), [projectId]);
   const [label, setLabel] = useState('');
   const [preview, setPreview] = useState<{ id: number; deck: import('@pptw/core').Deck } | null>(null);
@@ -313,7 +346,7 @@ function Versions({ projectId, onClose, flush, onRestored }: { projectId: string
           className="btn primary"
           style={{ flex: 'none' }}
           onClick={async () => {
-            await flush();
+            if (!(await flush())) return toast('当前修改未能保存，已取消创建版本');
             await api.saveVersion(projectId, label || '手动保存');
             setLabel('');
             list.reload();

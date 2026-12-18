@@ -134,7 +134,7 @@ function ElementProps({ el, slideId, deck }: { el: SlideElement; slideId: string
             </div>
             <div className="prop-row">
               <label>底色</label>
-              <ColorPicker value={(el as TextElement).fill} deck={deck} allowNone onChange={(v) => set({ fill: v ?? undefined })} />
+              <ColorPicker value={(el as TextElement).fill} deck={deck} allowNone onChange={(v) => set({ fill: v ?? null })} />
             </div>
           </div>
           <TextStyleEditor style={(el as TextElement).style} deck={deck} onChange={(s) => set({ style: s })} />

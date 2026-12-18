@@ -1,7 +1,7 @@
 /** AI 助手：自动识别当前操作对象（元素 / 页面 / 整份），生成可预览的增量修改 */
 import { useEffect, useRef, useState } from 'react';
 import type { EditScope } from '@pptw/core';
-import { applyPatch } from '@pptw/core';
+import { applyPatch, checkScope } from '@pptw/core';
 import { api } from '../api';
 import { toast, toastError } from '../ui';
 import { currentSlide, useEditor } from './store';
@@ -62,6 +62,9 @@ export function AiPanel({ offline }: { offline: boolean }) {
       const meta = `${r.mode === 'offline' ? '离线规则模式（非 AI）' : `模型 ${r.model}`} · ${r.ops.length} 项修改${r.rejected.length ? ` · 拒绝 ${r.rejected.length} 项越界操作` : ''}`;
       const rej = r.rejected.length ? `\n已拒绝：${r.rejected.map((x) => x.reason).join('；')}` : '';
       setMsgs((m) => [...m, { role: 'ai', text: r.summary + rej, meta }]);
+      // 前端二次校验：越界操作不进入预览（服务端已校验，这里防御被篡改或版本不一致的响应）
+      const bad = new Set(checkScope(deck, scope, r.ops).map((v) => v.index));
+      if (bad.size) r.ops = r.ops.filter((_, i) => !bad.has(i));
       if (r.ops.length) {
         const pv = applyPatch(deck, r.ops);
         useEditor.getState().setProposal({ ...r, instruction: text, scope, previewDeck: pv.deck, touched: [...new Set([...r.touched, ...pv.touched])] });

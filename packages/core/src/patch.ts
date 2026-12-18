@@ -29,16 +29,22 @@ export interface ScopeViolation {
   reason: string;
 }
 
+const SLIDE_SET_KEYS = new Set(['background', 'notes', 'layout', 'showMaster']);
 const SLIDE_OPS = new Set(['update_element', 'add_element', 'remove_element', 'update_slide', 'replace_slide']);
 const FORBIDDEN_SET_KEYS = new Set(['id', 'type']);
 
-/** 校验操作是否越出用户选定的修改范围（服务端与前端都执行） */
+/** 校验操作是否越出用户选定的修改范围（服务端执行；前端应用 AI 预览前再执行一次） */
 export function checkScope(deck: Deck, scope: EditScope, ops: PatchOp[]): ScopeViolation[] {
   const v: ScopeViolation[] = [];
   ops.forEach((o, index) => {
     const bad = (reason: string) => v.push({ index, op: o.op, reason });
     if (o.op === 'update_element' && Object.keys(o.set ?? {}).some((k) => FORBIDDEN_SET_KEYS.has(k))) {
       bad('不允许修改元素 id 或类型');
+    }
+    if (o.op === 'update_slide' && Object.keys(o.set ?? {}).some((k) => !SLIDE_SET_KEYS.has(k))) bad('update_slide 只能修改背景、备注、版式、母版显示');
+    if ((o.op === 'update_element' || o.op === 'remove_element') && scope.type !== 'deck') {
+      const el = deck.slides.find((x) => x.id === o.slideId)?.elements.find((e) => e.id === o.elementId);
+      if (el?.locked) bad(`元素「${el.name ?? el.id}」已锁定`);
     }
     if (scope.type === 'deck') return;
     if (scope.type === 'slide') {
@@ -72,6 +78,10 @@ function deepMerge<T>(base: T, patch: Record<string, unknown>): T {
   for (const [k, val] of Object.entries(patch)) {
     if (FORBIDDEN_SET_KEYS.has(k)) continue;
     if (val === undefined) continue;
+    if (val === null) {
+      delete out[k]; // null 表示清除该属性（如无填充、无边框）
+      continue;
+    }
     if (isPlainObject(val) && isPlainObject(out[k])) out[k] = deepMerge(out[k], val);
     else out[k] = val;
   }
@@ -152,7 +162,11 @@ export function applyPatch(input: Deck, ops: PatchOp[]): ApplyResult {
       case 'update_slide': {
         const s = slideOf(o.slideId);
         if (!s) break;
-        Object.assign(s, deepMerge(s, o.set ?? {}));
+        const set = o.set ?? {};
+        if ('background' in set) s.background = set.background && (set.background.color || set.background.image) ? { ...set.background } : undefined;
+        if (typeof set.notes === 'string') s.notes = set.notes;
+        if (typeof set.layout === 'string') s.layout = set.layout;
+        if (typeof set.showMaster === 'boolean') s.showMaster = set.showMaster;
         touched.push(s.id);
         break;
       }

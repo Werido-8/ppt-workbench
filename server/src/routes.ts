@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import type { Deck, EditScope, Outline, PatchOp } from '@pptw/core';
-import { applyPatch, buildDeckFromOutline, checkDeck, newId } from '@pptw/core';
+import type { Deck, EditScope, Outline } from '@pptw/core';
+import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
 import { getLlm, getLlmByRef, providerStatus } from './llm';
@@ -42,7 +42,7 @@ function saveRender(projectId: string, pages: Buffer[]): string[] {
   });
 }
 
-const ALLOWED_EXT = new Set(['.docx', '.pdf', '.pptx', '.md', '.markdown', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
+const ALLOWED_EXT = new Set(['.docx', '.pdf', '.pptx', '.md', '.markdown', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 const BriefSchema = z.object({
   topic: z.string().min(1, '请输入 PPT 主题').max(200),
@@ -109,7 +109,11 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: (e as Error).message });
     }
   });
-  app.delete('/api/templates/:id', async (req) => ({ result: deleteUserTemplate((req.params as { id: string }).id) }));
+  app.delete('/api/templates/:id', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) return reply.code(400).send({ error: '模板 id 非法' });
+    return { result: deleteUserTemplate(id) };
+  });
   app.get('/api/templates/:id/export', async (req, reply) => {
     const t = getTemplate((req.params as { id: string }).id);
     if (!t) return notFound(reply, '模板');
@@ -219,7 +223,8 @@ export async function registerRoutes(app: FastifyInstance) {
       patch.outline = r.data as Outline;
     }
     if (b.deck) {
-      if (!b.deck.slides?.length || !b.deck.theme) return reply.code(400).send({ error: 'deck 格式错误' });
+      const errs = validateDeck(b.deck, id);
+      if (errs.length) return reply.code(400).send({ error: 'deck 格式错误：' + errs.slice(0, 3).join('；') });
       patch.deck = { ...b.deck, id };
       patch.title = b.deck.title;
     }
@@ -326,7 +331,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!deck) return reply.code(400).send({ error: '项目还没有幻灯片' });
     try {
       const assets = Assets.list(id).filter((a) => a.kind === 'image').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
-      return await proposeEdit({ deck, scope: b.data.scope, instruction: b.data.instruction, assets });
+      return await proposeEdit({ deck, scope: b.data.scope, instruction: b.data.instruction, assets, projectId: id });
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }
@@ -338,17 +343,6 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!getTemplate(b.data.templateId)) return notFound(reply, '模板');
     return { ops: applyTemplateOps(b.data.deck as Deck, b.data.templateId) };
   });
-  /** 服务端应用 Patch（供脚本/测试使用；前端在本地应用以支持预览与撤销） */
-  app.post('/api/projects/:id/patch', async (req, reply) => {
-    const id = (req.params as { id: string }).id;
-    const p = Projects.get(id);
-    if (!p?.deck) return notFound(reply);
-    const ops = (req.body as { ops: PatchOp[] }).ops ?? [];
-    const { deck, touched } = applyPatch(p.deck, ops);
-    const updatedAt = Projects.update(id, { deck });
-    return { deck, touched, updatedAt };
-  });
-
   // ---------------- 检查 / 渲染 / 导出 ----------------
   app.post('/api/projects/:id/check', async (req, reply) => {
     const id = (req.params as { id: string }).id;
