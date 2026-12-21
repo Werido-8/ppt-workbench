@@ -1,9 +1,7 @@
 /**
- * 模型适配层：配置驱动，支持
- *  - OpenAI 兼容接口（OpenAI / DeepSeek / 通义千问 DashScope / 智谱 GLM / Moonshot / Ollama / vLLM 等）
- *  - Anthropic Messages API
- * 按任务路由（outline / edit / review / default）。密钥仅从服务端环境变量读取。
- * 没有任何可用模型时返回 null，由各环节走"离线规则模式"（界面会明确标注，不冒充 AI）。
+ * 模型适配层：完全由页面配置与持久化（storage/models.json），不内置预设供应商，无离线模式开关。
+ * 支持 OpenAI 兼容接口（硅基流动 / DeepSeek / 通义千问 / 智谱 / OpenAI / Ollama 等）与 Anthropic Messages API。
+ * API 密钥仅保存在服务端配置或环境变量中，绝不明文下发至浏览器。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +14,12 @@ export interface ProviderConfig {
   name?: string;
   type: 'openai' | 'anthropic';
   baseUrl: string;
-  apiKeyEnv?: string | null; // 为空表示无需密钥（如本地 Ollama）
+  /** 服务端存储的 API 密钥（由页面配置写入 storage/models.json，返回前端时严格脱敏） */
+  apiKey?: string | null;
+  /** 可选环境变量名（优先读取 apiKey，其次读取该环境变量） */
+  apiKeyEnv?: string | null;
+  /** 是否为免密本地接口（如本机 Ollama / vLLM） */
+  noAuth?: boolean;
   models: string[];
   jsonMode?: boolean; // 是否支持 response_format: json_object
   timeoutMs?: number;
@@ -41,37 +44,178 @@ export interface ChatOpts {
 }
 
 export interface LlmClient {
-  label: string; // "deepseek:deepseek-chat"
+  label: string; // "siliconflow:Qwen/Qwen2.5-72B-Instruct"
   chat(messages: ChatMessage[], opts?: ChatOpts): Promise<string>;
 }
 
-let cached: { mtime: number; cfg: ModelConfig } | null = null;
+let cached: { file: string; mtime: number; cfg: ModelConfig } | null = null;
+
+function emptyConfig(): ModelConfig {
+  return { providers: [], routing: {} };
+}
+
 export function loadModelConfig(): ModelConfig {
-  if (!fs.existsSync(MODEL_CONFIG_FILE)) throw new Error(`模型配置文件不存在：${path.basename(MODEL_CONFIG_FILE)}（检查 PPTW_MODEL_CONFIG）`);
+  if (!fs.existsSync(MODEL_CONFIG_FILE)) {
+    if (process.env.PPTW_MODEL_CONFIG) {
+      throw new Error(`模型配置文件不存在：${path.basename(MODEL_CONFIG_FILE)}（检查 PPTW_MODEL_CONFIG）`);
+    }
+    return emptyConfig();
+  }
   const st = fs.statSync(MODEL_CONFIG_FILE);
-  if (!cached || cached.mtime !== st.mtimeMs) {
-    cached = { mtime: st.mtimeMs, cfg: JSON.parse(fs.readFileSync(MODEL_CONFIG_FILE, 'utf8')) as ModelConfig };
+  if (!cached || cached.file !== MODEL_CONFIG_FILE || cached.mtime !== st.mtimeMs) {
+    const raw = JSON.parse(fs.readFileSync(MODEL_CONFIG_FILE, 'utf8')) as Partial<ModelConfig>;
+    cached = {
+      file: MODEL_CONFIG_FILE,
+      mtime: st.mtimeMs,
+      cfg: {
+        providers: Array.isArray(raw.providers) ? raw.providers : [],
+        routing: raw.routing && typeof raw.routing === 'object' ? raw.routing : {},
+      },
+    };
   }
   return cached.cfg;
 }
 
+function saveModelConfig(cfg: ModelConfig): void {
+  fs.mkdirSync(path.dirname(MODEL_CONFIG_FILE), { recursive: true });
+  fs.writeFileSync(MODEL_CONFIG_FILE, JSON.stringify(cfg, null, 2));
+  const st = fs.statSync(MODEL_CONFIG_FILE);
+  cached = { file: MODEL_CONFIG_FILE, mtime: st.mtimeMs, cfg };
+}
+
+function maskKey(raw: string): string {
+  const s = raw.trim();
+  if (s.length <= 8) return '••••';
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
 function keyFor(p: ProviderConfig): string | null {
-  if (!p.apiKeyEnv) return '';
-  const k = process.env[p.apiKeyEnv];
-  return k && k.trim() ? k.trim() : null;
+  if (p.apiKey && p.apiKey.trim()) return p.apiKey.trim();
+  if (p.apiKeyEnv) {
+    const k = process.env[p.apiKeyEnv];
+    if (k && k.trim()) return k.trim();
+  }
+  if (p.noAuth) return '';
+  return null;
+}
+
+export function getRouting(): Partial<Record<Task, string>> {
+  return { ...loadModelConfig().routing };
 }
 
 export function providerStatus() {
   const cfg = loadModelConfig();
-  return cfg.providers.map((p) => ({
-    id: p.id,
-    name: p.name ?? p.id,
-    type: p.type,
-    baseUrl: p.baseUrl,
-    models: p.models,
-    apiKeyEnv: p.apiKeyEnv ?? null,
-    configured: keyFor(p) !== null,
-  }));
+  return cfg.providers.map((p) => {
+    const stored = p.apiKey?.trim() || '';
+    const envVal = p.apiKeyEnv ? process.env[p.apiKeyEnv]?.trim() || '' : '';
+    const configured = Boolean(stored || envVal || p.noAuth);
+    const keyPreview = stored ? maskKey(stored) : envVal ? `ENV:${p.apiKeyEnv}` : p.noAuth ? '本地免密' : null;
+    return {
+      id: p.id,
+      name: p.name ?? p.id,
+      type: p.type,
+      baseUrl: p.baseUrl,
+      models: p.models,
+      apiKeyEnv: p.apiKeyEnv ?? null,
+      noAuth: !!p.noAuth,
+      jsonMode: p.jsonMode !== false,
+      hasKey: Boolean(stored || envVal),
+      keyPreview,
+      configured,
+    };
+  });
+}
+
+export interface SaveProviderInput {
+  id: string;
+  name?: string;
+  type: 'openai' | 'anthropic';
+  baseUrl: string;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+  apiKeyEnv?: string | null;
+  noAuth?: boolean;
+  models: string[];
+  jsonMode?: boolean;
+  timeoutMs?: number;
+  setAsDefault?: boolean;
+}
+
+export function saveProvider(input: SaveProviderInput): ReturnType<typeof providerStatus>[number] {
+  const cfg = structuredClone(loadModelConfig());
+  const id = input.id.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9-_]{1,40}$/.test(id)) {
+    throw new Error('供应商 ID 只能包含字母、数字、- 和 _，且至少 2 位');
+  }
+  const models = input.models.map((m) => m.trim()).filter(Boolean);
+  if (!models.length) throw new Error('至少填写一个模型 ID');
+  const baseUrl = input.baseUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
+
+  const idx = cfg.providers.findIndex((p) => p.id === id);
+  const prev = idx >= 0 ? cfg.providers[idx] : undefined;
+
+  let nextApiKey: string | undefined = prev?.apiKey?.trim() || undefined;
+  if (input.clearApiKey) nextApiKey = undefined;
+  else if (typeof input.apiKey === 'string' && input.apiKey.trim()) nextApiKey = input.apiKey.trim();
+
+  const next: ProviderConfig = {
+    id,
+    name: input.name?.trim() || id,
+    type: input.type,
+    baseUrl,
+    models,
+    jsonMode: input.jsonMode ?? true,
+    ...(nextApiKey ? { apiKey: nextApiKey } : {}),
+    ...(input.apiKeyEnv?.trim() ? { apiKeyEnv: input.apiKeyEnv.trim() } : {}),
+    ...(input.noAuth ? { noAuth: true } : {}),
+    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+  };
+
+  if (idx >= 0) cfg.providers[idx] = next;
+  else cfg.providers.push(next);
+
+  const firstRef = `${next.id}:${next.models[0]}`;
+  if (input.setAsDefault || !cfg.routing.default) {
+    if (keyFor(next) !== null) cfg.routing.default = firstRef;
+  } else if (cfg.routing.default?.startsWith(`${next.id}:`)) {
+    const [, ...rest] = cfg.routing.default.split(':');
+    const curModel = rest.join(':');
+    if (!next.models.includes(curModel)) cfg.routing.default = firstRef;
+  }
+
+  saveModelConfig(cfg);
+  return providerStatus().find((p) => p.id === id)!;
+}
+
+export function deleteProvider(id: string): boolean {
+  const cfg = structuredClone(loadModelConfig());
+  const before = cfg.providers.length;
+  cfg.providers = cfg.providers.filter((p) => p.id !== id);
+  if (cfg.providers.length === before) return false;
+
+  for (const [task, ref] of Object.entries(cfg.routing)) {
+    if (typeof ref === 'string' && ref.startsWith(`${id}:`)) {
+      delete cfg.routing[task as Task];
+    }
+  }
+  if (!cfg.routing.default) {
+    const firstValid = cfg.providers.find((p) => keyFor(p) !== null && p.models.length > 0);
+    if (firstValid) cfg.routing.default = `${firstValid.id}:${firstValid.models[0]}`;
+  }
+  saveModelConfig(cfg);
+  return true;
+}
+
+export function saveRouting(routing: Partial<Record<Task, string | null>>): Partial<Record<Task, string>> {
+  const cfg = structuredClone(loadModelConfig());
+  const next: Partial<Record<Task, string>> = {};
+  for (const [k, v] of Object.entries(routing)) {
+    if (typeof v === 'string' && v.trim()) next[k as Task] = v.trim();
+  }
+  cfg.routing = next;
+  saveModelConfig(cfg);
+  return { ...cfg.routing };
 }
 
 async function fetchJson(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal) {
@@ -132,9 +276,8 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
   };
 }
 
-/** 按任务取模型；返回 null 表示无可用模型（离线模式） */
+/** 按任务取当前默认/路由模型；未配置任何可用供应商时返回 null */
 export function getLlm(task: Task = 'default'): LlmClient | null {
-  if (process.env.PPTW_OFFLINE === '1') return null;
   const cfg = loadModelConfig();
   const candidates = [cfg.routing[task], cfg.routing.default].filter(Boolean) as string[];
   for (const ref of candidates) {
@@ -146,10 +289,9 @@ export function getLlm(task: Task = 'default'): LlmClient | null {
     if (key === null) continue;
     return makeClient(p, model || p.models[0], key);
   }
-  // 路由未命中时，取第一个已配置密钥的供应商
   for (const p of cfg.providers) {
     const key = keyFor(p);
-    if (key !== null && p.apiKeyEnv) return makeClient(p, p.models[0], key);
+    if (key !== null && p.models.length > 0) return makeClient(p, p.models[0], key);
   }
   return null;
 }
@@ -162,6 +304,24 @@ export function getLlmByRef(ref: string): LlmClient | null {
   const key = keyFor(p);
   if (key === null) return null;
   return makeClient(p, rest.join(':') || p.models[0], key);
+}
+
+export function makeDraftClient(draft: { id?: string; type: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string; apiKeyEnv?: string; noAuth?: boolean; model: string; jsonMode?: boolean }): LlmClient | null {
+  const cfg = loadModelConfig();
+  const existing = draft.id ? cfg.providers.find((p) => p.id === draft.id) : undefined;
+  const p: ProviderConfig = {
+    id: draft.id || 'draft',
+    type: draft.type,
+    baseUrl: draft.baseUrl.trim(),
+    apiKey: draft.apiKey?.trim() || existing?.apiKey,
+    apiKeyEnv: draft.apiKeyEnv?.trim() || existing?.apiKeyEnv,
+    noAuth: draft.noAuth,
+    models: [draft.model.trim()],
+    jsonMode: draft.jsonMode ?? true,
+  };
+  const key = keyFor(p);
+  if (key === null || !p.baseUrl || !p.models[0]) return null;
+  return makeClient(p, p.models[0], key);
 }
 
 /** 从模型输出中提取 JSON（兼容 ```json 代码块与前后多余文字） */

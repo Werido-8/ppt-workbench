@@ -304,7 +304,7 @@ export async function runPhase(phase: 'outline' | 'deck', st: GenState, pipeline
   for (const step of steps) {
     const task = step.stage === 'outline' ? 'outline' : step.stage === 'review' ? 'review' : step.stage === 'style' ? 'style' : 'default';
     const llm = step.model ? (await import('../llm')).getLlmByRef(step.model) ?? getLlm(task) : getLlm(task);
-    const entry: GenLogEntry = { stage: step.stage, label: STAGE_LABEL[step.stage], status: 'running', skills: step.skills, model: llm?.label ?? '离线规则模式', at: new Date().toISOString() };
+    const entry: GenLogEntry = { stage: step.stage, label: STAGE_LABEL[step.stage], status: 'running', skills: step.skills, model: llm?.label ?? '本地规则兜底', at: new Date().toISOString() };
     env.emit({ type: 'stage', entry: { ...entry } });
     const t0 = Date.now();
     try {

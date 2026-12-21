@@ -6,7 +6,7 @@ import type { Deck, EditScope, Outline } from '@pptw/core';
 import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
-import { getLlm, getLlmByRef, providerStatus } from './llm';
+import { deleteProvider, getLlm, getLlmByRef, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
 import {
   deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
@@ -79,12 +79,73 @@ export async function registerRoutes(app: FastifyInstance) {
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/config', async () => {
     const llm = getLlm('default');
-    return { providers: providerStatus(), activeModel: llm?.label ?? null, offline: !llm, libreoffice: await isLibreOfficeAvailable(), maxUploadMb: MAX_UPLOAD_MB, stages: { ...STAGE_LABEL, edit: 'AI 局部修改' } };
+    return {
+      providers: providerStatus(),
+      routing: getRouting(),
+      activeModel: llm?.label ?? null,
+      libreoffice: await isLibreOfficeAvailable(),
+      maxUploadMb: MAX_UPLOAD_MB,
+      stages: { ...STAGE_LABEL, edit: 'AI 局部修改' },
+    };
   });
+
+  app.post('/api/models/providers', async (req, reply) => {
+    const Body = z.object({
+      id: z.string().min(2).max(42),
+      name: z.string().max(60).optional(),
+      type: z.enum(['openai', 'anthropic']),
+      baseUrl: z.string().min(4),
+      apiKey: z.string().nullable().optional(),
+      clearApiKey: z.boolean().optional(),
+      apiKeyEnv: z.string().nullable().optional(),
+      noAuth: z.boolean().optional(),
+      models: z.array(z.string().min(1)).min(1),
+      jsonMode: z.boolean().optional(),
+      timeoutMs: z.number().int().min(5000).max(600000).optional(),
+      setAsDefault: z.boolean().optional(),
+    });
+    try {
+      const provider = saveProvider(Body.parse(req.body));
+      const llm = getLlm('default');
+      return { ok: true, provider, activeModel: llm?.label ?? null, routing: getRouting() };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.delete('/api/models/providers/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!deleteProvider(id)) return notFound(reply, '模型供应商');
+    const llm = getLlm('default');
+    return { ok: true, activeModel: llm?.label ?? null, routing: getRouting() };
+  });
+
+  app.put('/api/models/routing', async (req) => {
+    const Body = z.object({ routing: z.record(z.string(), z.string().nullable()) });
+    const routing = saveRouting(Body.parse(req.body).routing);
+    const llm = getLlm('default');
+    return { ok: true, routing, activeModel: llm?.label ?? null };
+  });
+
   app.post('/api/models/test', async (req, reply) => {
-    const { ref } = z.object({ ref: z.string() }).parse(req.body);
-    const llm = getLlmByRef(ref);
-    if (!llm) return reply.code(400).send({ error: '该模型未配置密钥（请在服务端环境变量中设置）' });
+    const Body = z.object({
+      ref: z.string().optional(),
+      draft: z
+        .object({
+          id: z.string().optional(),
+          type: z.enum(['openai', 'anthropic']),
+          baseUrl: z.string().min(4),
+          apiKey: z.string().optional(),
+          apiKeyEnv: z.string().optional(),
+          noAuth: z.boolean().optional(),
+          model: z.string().min(1),
+          jsonMode: z.boolean().optional(),
+        })
+        .optional(),
+    });
+    const parsed = Body.parse(req.body);
+    const llm = parsed.draft ? makeDraftClient(parsed.draft) : parsed.ref ? getLlmByRef(parsed.ref) : null;
+    if (!llm) return reply.code(400).send({ error: '该模型未配置有效密钥' });
     const t0 = Date.now();
     try {
       const out = await llm.chat([{ role: 'user', content: '只回复两个字：正常' }], { maxTokens: 20, temperature: 0 });

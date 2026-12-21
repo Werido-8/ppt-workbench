@@ -25,6 +25,4 @@ export const MAX_UPLOAD_MB = Number(process.env.PPTW_MAX_UPLOAD_MB || 30);
 
 export const MODEL_CONFIG_FILE = process.env.PPTW_MODEL_CONFIG
   ? path.resolve(process.env.PPTW_MODEL_CONFIG)
-  : fs.existsSync(path.join(ROOT, 'config/models.json'))
-  ? path.join(ROOT, 'config/models.json')
-  : path.join(ROOT, 'config/models.example.json');
+  : path.join(STORAGE_DIR, 'models.json');
