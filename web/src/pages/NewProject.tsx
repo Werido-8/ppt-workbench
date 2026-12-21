@@ -184,10 +184,25 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       topic: draft.topic ?? '',
       scenario: draft.scenario ?? qs.get('scenario') ?? 'project-report',
       pageCount: draft.pageCount ?? 10,
-      templateId: draft.templateId ?? null,
+      templateId: draft.templateId ?? qs.get('template') ?? null,
       pipelineId: draft.pipelineId ?? 'standard',
     };
   });
+  useEffect(() => {
+    const tId = qs.get('template');
+    if (!initialId && tId && templates.data) {
+      const matched = templates.data.find((t) => t.id === tId);
+      if (matched) {
+        setBrief((b) => ({
+          ...b,
+          templateId: matched.id,
+          pipelineId: matched.pipelines?.[0] ?? b.pipelineId,
+          scenario: matched.scenarios?.[0] ?? b.scenario,
+        }));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialId, templates.data]);
   useEffect(() => {
     if (initialId) return;
     try {
@@ -365,6 +380,19 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
       {step === 1 ? (
         <div className="card card-body">
+          {brief.templateId ? (
+            <div className="row" style={{ alignItems: 'center', marginBottom: 14, padding: '8px 12px', borderRadius: 10, background: 'var(--accent-soft)', border: '1px solid var(--accent-glow)', flexWrap: 'wrap' }}>
+              <span style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text)' }}>
+                <Icon name="layout" size={14} />
+                已选定模板：<b>{templates.data?.find((t) => t.id === brief.templateId)?.name ?? brief.templateId}</b>
+              </span>
+              <span className="spacer" />
+              <button type="button" className="btn ghost sm" style={{ flex: 'none' }} onClick={() => set('templateId', null)}>
+                <Icon name="x" size={12} />
+                取消绑定
+              </button>
+            </div>
+          ) : null}
           <div className="field">
             <label><Icon name="compass" size={13} />使用场景</label>
             <div className="chips">

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
-import { Modal, toast, toastError, useAsync, useWidth } from '../ui';
+import { Modal, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 import { api } from '../api';
 import type { Pipeline, Scenario } from '../api';
 import './pages.css';
@@ -77,7 +77,71 @@ export function Templates() {
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [openId, setOpenId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [blankTpl, setBlankTpl] = useState<Template | null>(null);
+  const [blankTitle, setBlankTitle] = useState('');
+  const [blankBusy, setBlankBusy] = useState(false);
+  const [ctx, setCtx] = useState<{ tpl: Template; x: number; y: number } | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!ctx) return;
+    const close = () => setCtx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtx(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctx]);
+
+  const startAiWithTemplate = (tpl: Template) => {
+    setCtx(null);
+    setOpenId(null);
+    navigate(`/new?template=${encodeURIComponent(tpl.id)}`);
+  };
+
+  const openBlankModal = (tpl: Template) => {
+    setCtx(null);
+    setOpenId(null);
+    setBlankTitle('');
+    setBlankTpl(tpl);
+  };
+
+  const createBlankWithTemplate = async () => {
+    if (!blankTpl || blankBusy) return;
+    setBlankBusy(true);
+    try {
+      const p = await api.createBlank(blankTitle.trim() || `${blankTpl.name}`, blankTpl.id);
+      setBlankTpl(null);
+      navigate(`/p/${p.id}`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBlankBusy(false);
+    }
+  };
+
+  const removeFromList = async (tpl: Template) => {
+    setCtx(null);
+    const msg = tpl.builtin ? `确认将「${tpl.name}」恢复为内置默认版本？` : `确认删除自定义模板「${tpl.name}」？`;
+    if (!window.confirm(msg)) return;
+    try {
+      const r = await api.deleteTemplate(tpl.id);
+      if (r.result === 'not-found') {
+        toast('该内置模板已是默认版本');
+        return;
+      }
+      toast(r.result === 'reverted' ? '已恢复默认' : '已删除');
+      tpls.reload();
+    } catch (e) {
+      toastError(e);
+    }
+  };
 
   const list = tpls.data ?? [];
   const cats = useMemo(() => ['全部', ...Array.from(new Set(list.map((t) => t.category)))], [list]);
@@ -155,7 +219,19 @@ export function Templates() {
       {tpls.loading && !tpls.data ? <div className="empty">加载中…</div> : null}
       <div className="grid tpl-grid">
         {visibleItems.map((t) => (
-          <div key={t.id} className="tpl-item" onClick={() => setOpenId(t.id)} data-id={t.id}>
+          <div
+            key={t.id}
+            className={`tpl-item ${ctx?.tpl.id === t.id ? 'ctx-open' : ''}`}
+            onClick={() => setOpenId(t.id)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const x = Math.min(e.clientX, window.innerWidth - 230);
+              const y = Math.min(e.clientY, window.innerHeight - 220);
+              setCtx({ tpl: t, x: Math.max(8, x), y: Math.max(8, y) });
+            }}
+            data-id={t.id}
+          >
             <Cover id={t.id} version={t.version} />
             <div className="info">
               <h3>
@@ -208,12 +284,83 @@ export function Templates() {
           scenarios={scen.data ?? []}
           pipelines={pipes.data ?? []}
           onClose={() => setOpenId(null)}
+          onUseAi={() => startAiWithTemplate(opened)}
+          onUseBlank={() => openBlankModal(opened)}
           onChanged={(id) => {
             tpls.reload();
             if (id === null) setOpenId(null);
             else setOpenId(id);
           }}
         />
+      ) : null}
+      {ctx ? (
+        <div
+          className="tpl-ctx-menu"
+          style={{ left: ctx.x, top: ctx.y }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="tpl-ctx-head">{ctx.tpl.name}</div>
+          <button type="button" className="tpl-ctx-item primary" onClick={() => startAiWithTemplate(ctx.tpl)}>
+            <Icon name="sparkles" size={14} />
+            用此模板 AI 生成 PPT
+          </button>
+          <button type="button" className="tpl-ctx-item" onClick={() => openBlankModal(ctx.tpl)}>
+            <Icon name="slides" size={14} />
+            用此模板新建空白 PPT
+          </button>
+          <button type="button" className="tpl-ctx-item" onClick={() => { setOpenId(ctx.tpl.id); setCtx(null); }}>
+            <Icon name="layout" size={14} />
+            查看模板详情与素材
+          </button>
+          {ctx.tpl.kind === 'native-pptx' ? (
+            <a className="tpl-ctx-item" href={api.templateSourceUrl(ctx.tpl.id)} download onClick={() => setCtx(null)}>
+              <Icon name="download" size={14} />
+              下载原 PPTX 底包
+            </a>
+          ) : null}
+          {!ctx.tpl.builtin ? (
+            <>
+              <div className="tpl-ctx-sep" />
+              <button type="button" className="tpl-ctx-item danger" onClick={() => removeFromList(ctx.tpl)}>
+                <Icon name="trash" size={14} />
+                删除模板
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {blankTpl ? (
+        <Modal
+          title="基于模板新建空白演示"
+          icon="slides"
+          onClose={() => setBlankTpl(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setBlankTpl(null)}><Icon name="x" size={13} />取消</button>
+              <button type="button" className="btn primary" disabled={blankBusy} onClick={createBlankWithTemplate}><Icon name="check" size={13} />{blankBusy ? '创建中…' : '创建并进入工作台'}</button>
+            </>
+          }
+        >
+          <div className="field">
+            <label><Icon name="layout" size={13} />使用模板</label>
+            <div className="input" style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--panel-muted)' }}>
+              <span className="tag brand">{blankTpl.kind === 'native-pptx' ? '原生 PPTX' : '模板'}</span>
+              <span>{blankTpl.name}</span>
+            </div>
+          </div>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label><Icon name="type" size={13} />演示标题</label>
+            <input
+              className="input"
+              autoFocus
+              placeholder={`未命名（默认：${blankTpl.name}）`}
+              value={blankTitle}
+              onChange={(e) => setBlankTitle(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && createBlankWithTemplate()}
+            />
+          </div>
+        </Modal>
       ) : null}
       {importing ? (
         <ImportModal
@@ -245,7 +392,23 @@ function Multi({ options, value, onChange }: { options: { id: string; name: stri
   );
 }
 
-function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl: Template; scenarios: Scenario[]; pipelines: Pipeline[]; onClose: () => void; onChanged: (id: string | null) => void }) {
+function TemplateDetail({
+  tpl,
+  scenarios,
+  pipelines,
+  onClose,
+  onUseAi,
+  onUseBlank,
+  onChanged,
+}: {
+  tpl: Template;
+  scenarios: Scenario[];
+  pipelines: Pipeline[];
+  onClose: () => void;
+  onUseAi: () => void;
+  onUseBlank: () => void;
+  onChanged: (id: string | null) => void;
+}) {
   const [t, setT] = useState<Template>(() => JSON.parse(JSON.stringify(tpl)));
   const [deck, setDeck] = useState<Deck | null>(null);
   const [rev, setRev] = useState(0);
@@ -344,7 +507,9 @@ function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl
                 <button className="btn" onClick={() => setSaveAs(true)}><Icon name="copy" size={13} />另存为新模板</button>
               </>
             )}
-            <button className="btn primary" disabled={!dirty || busy} onClick={save}><Icon name="save" size={13} />{isNative ? '保存基本信息' : '保存为新版本'}</button>
+            <button type="button" className="btn" onClick={onUseBlank}><Icon name="slides" size={13} />新建空白</button>
+            <button type="button" className="btn primary" onClick={onUseAi}><Icon name="sparkles" size={13} />用此模板 AI 生成</button>
+            <button className="btn" disabled={!dirty || busy} onClick={save}><Icon name="save" size={13} />{isNative ? '保存基本信息' : '保存为新版本'}</button>
           </>
         }
       >
