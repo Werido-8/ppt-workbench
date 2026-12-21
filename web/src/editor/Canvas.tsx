@@ -34,7 +34,58 @@ export function Canvas({ onAiElement }: { onAiElement?: () => void }) {
   const [ref, size] = useSize<HTMLDivElement>();
   const [editing, setEditing] = useState<string | null>(null);
   const [guides, setGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
+  const editingRef = useRef<string | null>(null);
+  editingRef.current = editing;
   const slide = deck ? currentSlide({ deck, slideId }) : null;
+
+  // 画布鼠标滚轮上下翻页（类似 WPS / PowerPoint：缩放溢出时先滚到底/顶再翻页，带防抖避免触控板连跳）
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let lastFlip = 0;
+    let accum = 0;
+    let resetTimer: ReturnType<typeof setTimeout> | null = null;
+    const onWheel = (e: WheelEvent) => {
+      if (editingRef.current || e.ctrlKey || e.metaKey) return;
+      if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.4) return;
+
+      const canScrollDown = e.deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 3;
+      const canScrollUp = e.deltaY < 0 && el.scrollTop > 3;
+      if (el.scrollHeight > el.clientHeight + 4 && (canScrollDown || canScrollUp)) return;
+
+      e.preventDefault();
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        accum = 0;
+      }, 180);
+
+      accum += e.deltaY;
+      if (Math.abs(accum) < 28) return;
+      const now = Date.now();
+      if (now - lastFlip < 220) {
+        accum = 0;
+        return;
+      }
+
+      const st = useEditor.getState();
+      const d = st.proposal?.previewDeck ?? st.deck;
+      if (!d || d.slides.length <= 1) return;
+      const curIdx = Math.max(0, d.slides.findIndex((s) => s.id === st.slideId));
+      const dir = accum > 0 ? 1 : -1;
+      const nextIdx = Math.max(0, Math.min(d.slides.length - 1, curIdx + dir));
+      accum = 0;
+      lastFlip = now;
+      if (nextIdx !== curIdx) {
+        st.selectSlide(d.slides[nextIdx].id);
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (resetTimer) clearTimeout(resetTimer);
+    };
+  }, [ref]);
+
   if (!deck || !slide) return <div className="stage" ref={ref} />;
   const index = deck.slides.indexOf(slide);
   const fitWidth = Math.max(200, Math.min(size.w - 64, ((size.h - 48) * SLIDE_W) / SLIDE_H));

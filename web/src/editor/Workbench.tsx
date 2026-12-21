@@ -249,6 +249,11 @@ export function Workbench({ projectId }: { projectId: string }) {
         const c = st.clipboard.map((x) => cloneElement(x));
         st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '粘贴元素');
         st.select(c.map((x) => x.id));
+      } else if (e.key === 'PageDown' || e.key === 'PageUp') {
+        e.preventDefault();
+        const cur = st.deck!.slides.findIndex((s) => s.id === slide.id);
+        const next = Math.max(0, Math.min(st.deck!.slides.length - 1, cur + (e.key === 'PageDown' ? 1 : -1)));
+        if (next !== cur) st.selectSlide(st.deck!.slides[next].id);
       } else if (e.key === 'Escape') st.select([]);
       else if (e.key === 'F5') {
         e.preventDefault();

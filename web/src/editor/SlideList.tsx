@@ -37,6 +37,10 @@ export function SlideList({ template, issueSlides, onPresentSlide, onAiSlide }: 
   useEffect(() => {
     if (hasNative) setAddTab('native');
   }, [hasNative]);
+  useEffect(() => {
+    const active = document.querySelector('.wb-left .thumb.active');
+    if (active) active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [slideId]);
   if (!deck) return null;
   const readOnly = !!proposal;
 
