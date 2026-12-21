@@ -13,12 +13,53 @@ process.env.LOG_LEVEL = 'silent';
 let app: FastifyInstance;
 let mockServer: http.Server;
 let mockBaseUrl = '';
+let mockRootUrl = '';
 
 beforeAll(async () => {
   mockServer = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
+      if (req.url === '/v1/models' && req.method === 'GET') {
+        if (req.headers.authorization !== 'Bearer sk-silicon-secret-987654') {
+          res.writeHead(401);
+          return res.end('{"error":"invalid api key"}');
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(
+          JSON.stringify({
+            data: [
+              { id: 'Qwen/Qwen2.5-72B-Instruct' },
+              { id: 'deepseek-ai/DeepSeek-V3' },
+              { id: 'Pro/deepseek-ai/DeepSeek-R1' },
+            ],
+          }),
+        );
+      }
+      if ((req.url === '/v1beta/models' || req.url?.startsWith('/v1beta/models?')) && req.method === 'GET') {
+        if (req.headers['x-goog-api-key'] !== 'AIza-gemini-test-key') {
+          res.writeHead(401);
+          return res.end('{"error":{"message":"invalid gemini key"}}');
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(
+          JSON.stringify({
+            models: [
+              { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+              { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/text-embedding-004', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+            ],
+          }),
+        );
+      }
+      if (req.url === '/v1beta/models/gemini-2.5-flash:generateContent' && req.method === 'POST') {
+        if (req.headers['x-goog-api-key'] !== 'AIza-gemini-test-key') {
+          res.writeHead(401);
+          return res.end('{"error":"invalid gemini key"}');
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '正常' }] } }] }));
+      }
       if (req.url !== '/v1/chat/completions') {
         res.writeHead(404);
         return res.end('{}');
@@ -34,7 +75,10 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => {
     mockServer.listen(0, '127.0.0.1', () => {
       const addr = mockServer.address();
-      if (addr && typeof addr === 'object') mockBaseUrl = `http://127.0.0.1:${addr.port}/v1`;
+      if (addr && typeof addr === 'object') {
+        mockRootUrl = `http://127.0.0.1:${addr.port}`;
+        mockBaseUrl = `${mockRootUrl}/v1`;
+      }
       resolve();
     });
   });
@@ -128,5 +172,72 @@ describe('自定义模型供应商与页面级配置（无内置预设、生产�
     const after = (await app.inject({ method: 'GET', url: '/api/config' })).json();
     expect(after.providers).toEqual([]);
     expect(after.activeModel).toBeNull();
+  });
+
+  it('支持根据 Key 拉取 OpenAI 兼容模型列表，以及原生 Gemini 协议拉取与连通测试', async () => {
+    // 1. OpenAI 兼容接口根据 Key 刷新模型列表
+    const discOpenai = await app.inject({
+      method: 'POST',
+      url: '/api/models/discover',
+      payload: {
+        type: 'openai',
+        baseUrl: mockBaseUrl,
+        apiKey: 'sk-silicon-secret-987654',
+      },
+    });
+    expect(discOpenai.statusCode).toBe(200);
+    const list1 = discOpenai.json().models as { id: string }[];
+    expect(list1.map((m) => m.id)).toContain('Pro/deepseek-ai/DeepSeek-R1');
+
+    // 2. Gemini 原生 v1beta 接口拉取模型（应过滤仅 embedding 模型并去掉 models/ 前缀）
+    const geminiBase = `${mockRootUrl}/v1beta`;
+    const discGemini = await app.inject({
+      method: 'POST',
+      url: '/api/models/discover',
+      payload: {
+        type: 'gemini',
+        baseUrl: geminiBase,
+        apiKey: 'AIza-gemini-test-key',
+      },
+    });
+    expect(discGemini.statusCode).toBe(200);
+    const gemIds = (discGemini.json().models as { id: string }[]).map((m) => m.id);
+    expect(gemIds).toContain('gemini-2.5-flash');
+    expect(gemIds).toContain('gemini-2.5-pro');
+    expect(gemIds).not.toContain('text-embedding-004');
+
+    // 3. 保存 Gemini 供应商、不传 apiKey 复用已存密钥再次刷新、并测试 generateContent 连通
+    const saveGem = await app.inject({
+      method: 'POST',
+      url: '/api/models/providers',
+      payload: {
+        id: 'gemini',
+        name: 'Google Gemini',
+        type: 'gemini',
+        baseUrl: geminiBase,
+        apiKey: 'AIza-gemini-test-key',
+        models: ['gemini-2.5-flash'],
+        jsonMode: true,
+        setAsDefault: true,
+      },
+    });
+    expect(saveGem.statusCode).toBe(200);
+
+    const discSaved = await app.inject({
+      method: 'POST',
+      url: '/api/models/discover',
+      payload: { id: 'gemini', type: 'gemini', baseUrl: geminiBase },
+    });
+    expect(discSaved.statusCode).toBe(200);
+    expect((discSaved.json().models as { id: string }[]).map((m) => m.id)).toContain('gemini-2.5-flash');
+
+    const pingGem = await app.inject({
+      method: 'POST',
+      url: '/api/models/test',
+      payload: { ref: 'gemini:gemini-2.5-flash' },
+    });
+    expect(pingGem.statusCode).toBe(200);
+    expect(pingGem.json().ok).toBe(true);
+    expect(pingGem.json().reply).toBe('正常');
   });
 });

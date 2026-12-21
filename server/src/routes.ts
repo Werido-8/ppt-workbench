@@ -6,7 +6,7 @@ import type { Deck, EditScope, Outline } from '@pptw/core';
 import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
-import { deleteProvider, getLlm, getLlmByRef, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
+import { deleteProvider, discoverModels, getLlm, getLlmByRef, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
 import {
   deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
@@ -93,7 +93,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const Body = z.object({
       id: z.string().min(2).max(42),
       name: z.string().max(60).optional(),
-      type: z.enum(['openai', 'anthropic']),
+      type: z.enum(['openai', 'anthropic', 'gemini']),
       baseUrl: z.string().min(4),
       apiKey: z.string().nullable().optional(),
       clearApiKey: z.boolean().optional(),
@@ -133,7 +133,7 @@ export async function registerRoutes(app: FastifyInstance) {
       draft: z
         .object({
           id: z.string().optional(),
-          type: z.enum(['openai', 'anthropic']),
+          type: z.enum(['openai', 'anthropic', 'gemini']),
           baseUrl: z.string().min(4),
           apiKey: z.string().optional(),
           apiKeyEnv: z.string().optional(),
@@ -152,6 +152,25 @@ export async function registerRoutes(app: FastifyInstance) {
       return { ok: true, reply: out.slice(0, 50), ms: Date.now() - t0 };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/models/discover', async (req, reply) => {
+    const Body = z.object({
+      id: z.string().optional(),
+      type: z.enum(['openai', 'anthropic', 'gemini']),
+      baseUrl: z.string().min(4),
+      apiKey: z.string().nullable().optional(),
+      apiKeyEnv: z.string().nullable().optional(),
+      noAuth: z.boolean().optional(),
+    });
+    try {
+      const parsed = Body.parse(req.body);
+      const models = await discoverModels(parsed);
+      return { ok: true, models };
+    } catch (e) {
+      const msg = (e as Error).message;
+      return reply.code(msg.includes('接口返回') ? 502 : 400).send({ error: msg });
     }
   });
 

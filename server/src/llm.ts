@@ -12,7 +12,7 @@ export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'sty
 export interface ProviderConfig {
   id: string;
   name?: string;
-  type: 'openai' | 'anthropic';
+  type: 'openai' | 'anthropic' | 'gemini';
   baseUrl: string;
   /** 服务端存储的 API 密钥（由页面配置写入 storage/models.json，返回前端时严格脱敏） */
   apiKey?: string | null;
@@ -129,7 +129,7 @@ export function providerStatus() {
 export interface SaveProviderInput {
   id: string;
   name?: string;
-  type: 'openai' | 'anthropic';
+  type: 'openai' | 'anthropic' | 'gemini';
   baseUrl: string;
   apiKey?: string | null;
   clearApiKey?: boolean;
@@ -147,8 +147,8 @@ export function saveProvider(input: SaveProviderInput): ReturnType<typeof provid
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-_]{1,40}$/.test(id)) {
     throw new Error('供应商 ID 只能包含字母、数字、- 和 _，且至少 2 位');
   }
-  const models = input.models.map((m) => m.trim()).filter(Boolean);
-  if (!models.length) throw new Error('至少填写一个模型 ID');
+  const models = Array.from(new Set(input.models.map((m) => m.trim()).filter(Boolean)));
+  if (!models.length) throw new Error('至少选择或填写一个模型 ID');
   const baseUrl = input.baseUrl.trim().replace(/\/+$/, '');
   if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
 
@@ -236,6 +236,40 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
   const label = `${p.id}:${model}`;
   const timeout = p.timeoutMs ?? 120_000;
   const base = p.baseUrl.replace(/\/+$/, '');
+  if (p.type === 'gemini') {
+    return {
+      label,
+      async chat(messages, o = {}) {
+        const sysText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+        const contents = messages
+          .filter((m) => m.role !== 'system')
+          .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+        const generationConfig: Record<string, unknown> = {
+          temperature: o.temperature ?? 0.4,
+          maxOutputTokens: o.maxTokens ?? 8000,
+        };
+        if (o.json && p.jsonMode !== false) generationConfig.responseMimeType = 'application/json';
+        const body: Record<string, unknown> = { contents, generationConfig };
+        if (sysText.trim()) body.systemInstruction = { parts: [{ text: sysText }] };
+        const cleanModel = model.replace(/^models\//, '');
+        const data = await fetchJson(
+          `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(key ? { 'x-goog-api-key': key } : {}),
+              ...(p.headers ?? {}),
+            },
+            body: JSON.stringify(body),
+          },
+          timeout,
+          o.signal,
+        );
+        return (data.candidates?.[0]?.content?.parts ?? []).map((pt: { text?: string }) => pt.text ?? '').join('');
+      },
+    };
+  }
   if (p.type === 'anthropic') {
     return {
       label,
@@ -306,7 +340,79 @@ export function getLlmByRef(ref: string): LlmClient | null {
   return makeClient(p, rest.join(':') || p.models[0], key);
 }
 
-export function makeDraftClient(draft: { id?: string; type: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string; apiKeyEnv?: string; noAuth?: boolean; model: string; jsonMode?: boolean }): LlmClient | null {
+export interface DiscoveredModel {
+  id: string;
+  label?: string;
+}
+
+export async function discoverModels(input: {
+  id?: string;
+  type: 'openai' | 'anthropic' | 'gemini';
+  baseUrl: string;
+  apiKey?: string | null;
+  apiKeyEnv?: string | null;
+  noAuth?: boolean;
+}): Promise<DiscoveredModel[]> {
+  const base = input.baseUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(base)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
+  const cfg = loadModelConfig();
+  const existing = input.id ? cfg.providers.find((p) => p.id === input.id) : undefined;
+  const probe: ProviderConfig = {
+    id: input.id || 'discover',
+    type: input.type,
+    baseUrl: base,
+    apiKey: input.apiKey?.trim() || existing?.apiKey,
+    apiKeyEnv: input.apiKeyEnv?.trim() || existing?.apiKeyEnv,
+    noAuth: input.noAuth,
+    models: [],
+  };
+  const key = keyFor(probe);
+  if (key === null) throw new Error('请先填写 API 密钥或勾选免密本地接口');
+
+  const out: DiscoveredModel[] = [];
+  if (input.type === 'gemini') {
+    const data = await fetchJson(
+      `${base}/models?pageSize=100`,
+      { method: 'GET', headers: key ? { 'x-goog-api-key': key } : {} },
+      25_000,
+    );
+    const arr = Array.isArray(data?.models) ? data.models : [];
+    for (const m of arr) {
+      const methods = Array.isArray(m?.supportedGenerationMethods) ? (m.supportedGenerationMethods as string[]) : null;
+      if (methods && !methods.includes('generateContent')) continue;
+      const id = String(m?.name ?? '').replace(/^models\//, '').trim();
+      if (!id) continue;
+      out.push({ id, ...(m?.displayName ? { label: String(m.displayName) } : {}) });
+    }
+  } else if (input.type === 'anthropic') {
+    const data = await fetchJson(
+      `${base}/v1/models`,
+      { method: 'GET', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } },
+      25_000,
+    );
+    const arr = Array.isArray(data?.data) ? data.data : [];
+    for (const m of arr) {
+      const id = String(m?.id ?? '').trim();
+      if (id) out.push({ id, ...(m?.display_name ? { label: String(m.display_name) } : {}) });
+    }
+  } else {
+    const data = await fetchJson(
+      `${base}/models`,
+      { method: 'GET', headers: key ? { authorization: `Bearer ${key}` } : {} },
+      25_000,
+    );
+    const arr = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+    for (const m of arr) {
+      const id = String(m?.id ?? m?.name ?? '').replace(/^models\//, '').trim();
+      if (id) out.push({ id });
+    }
+  }
+
+  const seen = new Set<string>();
+  return out.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+}
+
+export function makeDraftClient(draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string; apiKeyEnv?: string; noAuth?: boolean; model: string; jsonMode?: boolean }): LlmClient | null {
   const cfg = loadModelConfig();
   const existing = draft.id ? cfg.providers.find((p) => p.id === draft.id) : undefined;
   const p: ProviderConfig = {

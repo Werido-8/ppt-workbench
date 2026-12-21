@@ -91,7 +91,7 @@ export interface SkillInfo {
 export interface ProviderInfo {
   id: string;
   name: string;
-  type: 'openai' | 'anthropic';
+  type: 'openai' | 'anthropic' | 'gemini';
   baseUrl: string;
   models: string[];
   apiKeyEnv: string | null;
@@ -105,7 +105,7 @@ export interface ProviderInfo {
 export interface SaveProviderInput {
   id: string;
   name?: string;
-  type: 'openai' | 'anthropic';
+  type: 'openai' | 'anthropic' | 'gemini';
   baseUrl: string;
   apiKey?: string | null;
   clearApiKey?: boolean;
@@ -207,8 +207,10 @@ export const api = {
   deleteProvider: (id: string) => req<{ ok: boolean; activeModel: string | null; routing: Record<string, string> }>('DELETE', `/api/models/providers/${encodeURIComponent(id)}`),
   saveRouting: (routing: Record<string, string | null>) => req<{ ok: boolean; routing: Record<string, string>; activeModel: string | null }>('PUT', '/api/models/routing', { routing }),
   testModel: (ref: string) => req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { ref }),
-  testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean }) =>
+  testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean }) =>
     req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { draft }),
+  discoverModels: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean }) =>
+    req<{ ok: boolean; models: { id: string; label?: string }[] }>('POST', '/api/models/discover', draft),
   templates: () => req<Template[]>('GET', '/api/templates'),
   template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
   templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),

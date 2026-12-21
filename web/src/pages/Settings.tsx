@@ -13,7 +13,7 @@ interface EndpointTemplate {
   label: string;
   id: string;
   name: string;
-  type: 'openai' | 'anthropic';
+  type: 'openai' | 'anthropic' | 'gemini';
   baseUrl: string;
   models: string[];
   noAuth?: boolean;
@@ -81,6 +81,16 @@ const ENDPOINT_TEMPLATES: EndpointTemplate[] = [
     baseUrl: 'https://api.anthropic.com',
     models: ['claude-sonnet-4-5'],
     jsonMode: false,
+  },
+  {
+    key: 'gemini',
+    label: 'Gemini',
+    id: 'gemini',
+    name: 'Google Gemini',
+    type: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    jsonMode: true,
   },
   {
     key: 'ollama',
@@ -191,7 +201,7 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
         <button type="button" className="provider-empty-card" onClick={() => setModal({ mode: 'add' })}>
           <span className="provider-empty-ico"><Icon name="plus" size={20} /></span>
           <span className="provider-empty-title">添加模型供应商</span>
-          <span className="provider-empty-tags">硅基流动 · DeepSeek · 通义千问 · OpenAI · Claude · Ollama</span>
+          <span className="provider-empty-tags">硅基流动 · DeepSeek · Gemini · 通义千问 · OpenAI · Claude · Ollama</span>
         </button>
       ) : (
         <div className="card" style={{ overflow: 'auto' }}>
@@ -309,7 +319,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
   const [presetKey, setPresetKey] = useState('custom');
   const [id, setId] = useState(initial?.id ?? '');
   const [name, setName] = useState(initial?.name ?? '');
-  const [type, setType] = useState<'openai' | 'anthropic'>(initial?.type ?? 'openai');
+  const [type, setType] = useState<'openai' | 'anthropic' | 'gemini'>(initial?.type ?? 'openai');
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -317,6 +327,9 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
   const [noAuth, setNoAuth] = useState(initial?.noAuth ?? false);
   const [jsonMode, setJsonMode] = useState(initial?.jsonMode ?? true);
   const [modelsText, setModelsText] = useState(initial?.models.join('\n') ?? '');
+  const [discovered, setDiscovered] = useState<{ id: string; label?: string }[]>([]);
+  const [modelFilter, setModelFilter] = useState('');
+  const [discovering, setDiscovering] = useState(false);
   const [setAsDefault, setSetAsDefault] = useState(!isEdit);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -327,6 +340,8 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
     setPresetKey(tpl.key);
     setErr('');
     setTestRes(null);
+    setDiscovered([]);
+    setModelFilter('');
     if (tpl.key === 'custom') return;
     if (!isEdit) setId(tpl.id);
     setName(tpl.name);
@@ -338,9 +353,60 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
   };
 
   const parsedModels = useMemo(
-    () => modelsText.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean),
+    () => Array.from(new Set(modelsText.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean))),
     [modelsText],
   );
+
+  const selectedSet = useMemo(() => new Set(parsedModels), [parsedModels]);
+
+  const toggleModel = (modelId: string) => {
+    const next = selectedSet.has(modelId)
+      ? parsedModels.filter((m) => m !== modelId)
+      : [...parsedModels, modelId];
+    setModelsText(next.join('\n'));
+    setErr('');
+  };
+
+  const fetchModels = async () => {
+    if (!baseUrl.trim()) {
+      setErr('请先填写 Base URL');
+      return;
+    }
+    if (!noAuth && !apiKey.trim() && !(isEdit && initial?.hasKey && !clearKey)) {
+      setErr('请先填写 API 密钥或勾选免密本地接口');
+      return;
+    }
+    setDiscovering(true);
+    setErr('');
+    try {
+      const r = await api.discoverModels({
+        id: id.trim() || undefined,
+        type,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim() || undefined,
+        noAuth,
+      });
+      setDiscovered(r.models);
+      if (r.models.length === 0) {
+        toast('未返回可用模型，请手动输入模型 ID');
+      } else {
+        toast(`已拉取 ${r.models.length} 个可用模型，可勾选使用`);
+        if (parsedModels.length === 0) {
+          setModelsText(r.models.slice(0, 2).map((m) => m.id).join('\n'));
+        }
+      }
+    } catch (e) {
+      setErr((e as Error).message);
+      toastError(e);
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const visibleDiscovered = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    return q ? discovered.filter((m) => m.id.toLowerCase().includes(q) || m.label?.toLowerCase().includes(q)) : discovered;
+  }, [discovered, modelFilter]);
 
   const testDraft = async () => {
     if (!baseUrl.trim() || !parsedModels.length) {
@@ -466,8 +532,9 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         </div>
         <div className="field" style={{ width: 170 }}>
           <label><Icon name="sliders" size={13} />接口协议</label>
-          <select className="select" value={type} onChange={(e) => setType(e.target.value as 'openai' | 'anthropic')}>
+          <select className="select" value={type} onChange={(e) => setType(e.target.value as 'openai' | 'anthropic' | 'gemini')}>
             <option value="openai">OpenAI 兼容</option>
+            <option value="gemini">Google Gemini</option>
             <option value="anthropic">Anthropic</option>
           </select>
         </div>
@@ -477,7 +544,13 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         <label><Icon name="compass" size={13} />Base URL</label>
         <input
           className="input mono"
-          placeholder="https://api.siliconflow.cn/v1"
+          placeholder={
+            type === 'gemini'
+              ? 'https://generativelanguage.googleapis.com/v1beta'
+              : type === 'anthropic'
+                ? 'https://api.anthropic.com'
+                : 'https://api.siliconflow.cn/v1'
+          }
           value={baseUrl}
           onChange={(e) => { setBaseUrl(e.target.value); setErr(''); }}
         />
@@ -485,34 +558,85 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
 
       <div className="field">
         <label><Icon name="key" size={13} />API 密钥</label>
-        <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+        <div className="key-input-wrap">
           <input
             className="input mono"
-            style={{ flex: 1 }}
             type={showKey ? 'text' : 'password'}
             disabled={noAuth || clearKey}
-            placeholder={isEdit && initial?.hasKey ? `留空保持原密钥（${initial.keyPreview}）` : 'sk-...'}
+            placeholder={
+              isEdit && initial?.hasKey
+                ? `留空保持原密钥（${initial.keyPreview}）`
+                : type === 'gemini'
+                  ? 'AIza...'
+                  : 'sk-...'
+            }
             value={apiKey}
             onChange={(e) => { setApiKey(e.target.value); setErr(''); }}
           />
-          <button type="button" className="btn" onClick={() => setShowKey((s) => !s)} title={showKey ? '隐藏密钥' : '显示密钥'}>
+          <button type="button" className="btn key-toggle-btn" onClick={() => setShowKey((s) => !s)} title={showKey ? '隐藏密钥' : '显示密钥'}>
             <Icon name={showKey ? 'eyeOff' : 'eye'} size={14} />
           </button>
         </div>
       </div>
 
       <div className="field">
-        <label><Icon name="cpu" size={13} />模型 ID（逗号或换行分隔）</label>
+        <div className="model-field-head">
+          <label><Icon name="cpu" size={13} />模型配置（支持刷新勾选或手动填写）</label>
+          <button type="button" className="btn sm" disabled={discovering || busy} onClick={fetchModels}>
+            <Icon name="search" size={12} />
+            {discovering ? '拉取中…' : '根据 Key 刷新模型'}
+          </button>
+        </div>
+
+        {discovered.length > 0 ? (
+          <div className="model-picker">
+            <div className="model-picker-head">
+              <input
+                className="input"
+                placeholder="筛选模型 ID…"
+                value={modelFilter}
+                onChange={(e) => setModelFilter(e.target.value)}
+              />
+              <span className="faint small">已选 {parsedModels.length}/{discovered.length}</span>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setModelsText(Array.from(new Set([...parsedModels, ...visibleDiscovered.map((m) => m.id)])).join('\n'))}
+              >
+                全选
+              </button>
+              <button type="button" className="btn ghost sm" onClick={() => setModelsText('')}>
+                清空
+              </button>
+            </div>
+            <div className="model-picker-list">
+              {visibleDiscovered.map((m) => {
+                const checked = selectedSet.has(m.id);
+                return (
+                  <label key={m.id} className={`model-chk-item ${checked ? 'on' : ''}`} title={m.label ? `${m.id} (${m.label})` : m.id}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleModel(m.id)} />
+                    <span className="mono">{m.id}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <textarea
           className="textarea mono"
-          style={{ minHeight: 82 }}
-          placeholder={'Qwen/Qwen2.5-72B-Instruct\ndeepseek-ai/DeepSeek-V3'}
+          style={{ minHeight: 76 }}
+          placeholder={
+            type === 'gemini'
+              ? 'gemini-2.5-flash\ngemini-2.5-pro'
+              : 'Qwen/Qwen2.5-72B-Instruct\ndeepseek-ai/DeepSeek-V3'
+          }
           value={modelsText}
           onChange={(e) => { setModelsText(e.target.value); setErr(''); }}
         />
       </div>
 
-      <div className="row" style={{ gap: 16 }}>
+      <div className="chk-row">
         <label className="chk-label">
           <input type="checkbox" checked={jsonMode} onChange={(e) => setJsonMode(e.target.checked)} />
           <span>支持 JSON 模式</span>
