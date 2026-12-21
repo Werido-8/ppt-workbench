@@ -11,6 +11,7 @@ import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenari
 import { briefText, CONTENT_RULES, LAYOUT_GUIDE, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
 import { offlineBrief, offlineOutline, offlineRefSummary, offlineStyle } from './offline';
 import { fillNativeDeck, formatNativeCatalog } from './nativeFill';
+import { designDeckWithAi } from './aiSlideDesigner';
 import { exportDeckPptx } from '../export/pptx';
 import fs from 'node:fs';
 import { renderPptxToPngs } from '../render/libre';
@@ -219,19 +220,37 @@ const STAGES: Record<Stage, StageFn> = {
     return { summary: changes.length ? `页面规划完成，调整 ${changes.length} 处` : '页面规划完成，无需调整', detail: changes.join('\n') || undefined };
   },
 
-  async generate(st, _step, _env, llm) {
+  async generate(st, _step, env, llm) {
     const tpl = st.template!;
-    if (tpl.kind === 'native-pptx' && tpl.nativeSlides?.length) {
+    const mode = st.brief.designMode ?? 'ai-freeform';
+    if (mode === 'template-fill' && tpl.kind === 'native-pptx' && tpl.nativeSlides?.length) {
       st.deck = await fillNativeDeck(tpl, st.outline!, {
         projectId: st.projectId,
         llm,
         refs: st.refs,
         images: st.images ?? [],
       });
-      st.deck.meta = { ...(st.deck.meta ?? {}), templateName: tpl.name, generatedAt: new Date().toISOString() };
-      return { summary: `已基于原生 PPTX 模板「${tpl.name}」复用生成 ${st.deck.slides.length} 页（保留原底包视觉特效）` };
+      st.deck.meta = { ...(st.deck.meta ?? {}), templateName: tpl.name, designMode: 'template-fill', generatedAt: new Date().toISOString() };
+      return { summary: `已按原模板逐槽复用生成 ${st.deck.slides.length} 页（保留原底包视觉特效）` };
     }
-    // 把用户上传的图片依次放入图文页（没有图片则保留可替换的占位框）
+    if (llm) {
+      const { deck, generatedImages, fallbackSlides } = await designDeckWithAi(tpl, st.outline!, {
+        projectId: st.projectId,
+        llm,
+        refs: st.refs,
+        images: st.images ?? [],
+        signal: env.signal,
+        onProgress: (msg) => env.emit({ type: 'chunk', stage: 'generate', kind: 'thought', text: `${msg}\n` }),
+      });
+      st.deck = deck;
+      const totalEls = deck.slides.reduce((n, s) => n + s.elements.length, 0);
+      const imgTip = generatedImages > 0 ? `，自动生成 ${generatedImages} 张定制配图` : '';
+      const fbTip = fallbackSlides.length > 0 ? `（第 ${fallbackSlides.join('、')} 页使用兜底版式）` : '';
+      return {
+        summary: `AI 自由设计完成 ${deck.slides.length} 页（共 ${totalEls} 个可编辑元素${imgTip}）${fbTip}`,
+      };
+    }
+    // 离线无模型时使用确定性版式引擎
     const imgs = [...(st.images ?? [])];
     for (const s of st.outline!.slides) if (s.layout === 'image-text' && !s.image?.src && imgs.length) s.image = { ...(s.image ?? {}), src: imgs.shift() };
     st.deck = buildDeckFromOutline(tpl, st.outline!, st.projectId);

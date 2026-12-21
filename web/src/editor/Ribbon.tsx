@@ -15,7 +15,7 @@ import { currentSlide, extractFormatBrush, selectedElements, useEditor } from '.
 import { cloneElement, newChart, newImage, newNativeSlide, newShape, newSlide, newTable, newText } from './factory';
 
 export type RibbonTab = 'home' | 'insert' | 'design' | 'transition' | 'review';
-type OpenMenu = null | 'newSlide' | 'shapes' | 'arrange' | 'textColor' | 'lineHeight' | 'tableGrid' | 'chart' | 'image' | 'bgColor';
+type OpenMenu = null | 'newSlide' | 'shapes' | 'arrange' | 'textColor' | 'lineHeight' | 'tableGrid' | 'chart' | 'image' | 'aiImage' | 'bgColor';
 
 const FONTS = [
   'Microsoft YaHei',
@@ -70,6 +70,8 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
   const [menu, setMenu] = useState<OpenMenu>(null);
   const [gridHover, setGridHover] = useState<[number, number]>([3, 3]);
   const [applyingTpl, setApplyingTpl] = useState(false);
+  const [aiImgPrompt, setAiImgPrompt] = useState('');
+  const [aiImgBusy, setAiImgBusy] = useState(false);
   const ribbonRef = useRef<HTMLDivElement>(null);
   const imgFileRef = useRef<HTMLInputElement>(null);
   const tpls = useAsync(() => api.templates(), []);
@@ -671,6 +673,51 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
                         </div>
                       </>
                     ) : null}
+                  </div>
+                ) : null}
+              </div>
+              <div className="rb-rel">
+                <button type="button" className="rb-btn" disabled={readOnly} onClick={() => setMenu(menu === 'aiImage' ? null : 'aiImage')} title="调用已配置的生图模型绘制配图素材">
+                  <Icon name="sparkles" size={13} />
+                  AI 生图 ▾
+                </button>
+                {menu === 'aiImage' ? (
+                  <div className="rb-pop" style={{ width: 290, padding: 10 }}>
+                    <div className="rb-pop-title" style={{ marginBottom: 6 }}>AI 生成配图素材</div>
+                    <textarea
+                      className="textarea"
+                      rows={3}
+                      placeholder="描述你想生成的插图画面，例如：现代化智能变电站数字化巡检 3D 科技插画，蓝白配色，简洁无文字"
+                      value={aiImgPrompt}
+                      disabled={aiImgBusy}
+                      onChange={(e) => setAiImgPrompt(e.target.value)}
+                      style={{ width: '100%', fontSize: 12, marginBottom: 8 }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                      <button type="button" className="btn sm" disabled={aiImgBusy} onClick={() => setMenu(null)}>取消</button>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={aiImgBusy || !aiImgPrompt.trim()}
+                        onClick={async () => {
+                          setAiImgBusy(true);
+                          try {
+                            const asset = await api.generateAiImage(projectId, aiImgPrompt.trim(), 640, 360);
+                            onInsert(newImage(asset.url, asset.width, asset.height, asset.filename));
+                            setAiImgPrompt('');
+                            setMenu(null);
+                            toast(`已生成并插入配图（${asset.model}）`);
+                          } catch (e) {
+                            toastError(e);
+                          } finally {
+                            setAiImgBusy(false);
+                          }
+                        }}
+                      >
+                        <Icon name="sparkles" size={12} />
+                        {aiImgBusy ? '绘制中…' : '生成并插入'}
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </div>

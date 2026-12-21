@@ -9,6 +9,7 @@ export interface Brief {
   requirements?: string;
   pageCount?: number;
   templateId?: string | null;
+  designMode?: 'ai-freeform' | 'template-fill';
   styleDescription?: string;
   pipelineId?: string;
   presenter?: string;
@@ -133,6 +134,7 @@ export interface AppConfig {
   routing: Record<string, string>;
   reasoningEffort: ReasoningEffort;
   activeModel: string | null;
+  imageModel?: string | null;
   libreoffice: boolean;
   maxUploadMb: number;
   stages: Record<string, string>;
@@ -267,6 +269,8 @@ export const api = {
   deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),
   aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck, attachments?: EditAttachment[]) =>
     req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck, attachments }),
+  generateAiImage: (id: string, prompt: string, width = 640, height = 360) =>
+    req<{ ok: boolean; id: string; url: string; filename: string; width: number; height: number; model: string }>('POST', `/api/projects/${id}/ai/image`, { prompt, width, height }),
   applyTemplate: (id: string, templateId: string, deck: Deck) => req<{ ops: PatchOp[] }>('POST', `/api/projects/${id}/apply-template`, { templateId, deck }),
   check: (id: string, deck: Deck, render = false, ai = false) => {
     const qs = new URLSearchParams();

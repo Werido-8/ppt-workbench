@@ -371,6 +371,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const scenarios = useAsync(() => api.scenarios(), []);
   const templates = useAsync(() => api.templates(), []);
   const pipelines = useAsync(() => api.pipelines(), []);
+  const appCfg = useAsync(() => api.config(), []);
   const qs = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
   const [brief, setBrief] = useState<Brief>(() => {
     let draft: Partial<Brief> = {};
@@ -391,6 +392,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       scenario: draft.scenario ?? qs.get('scenario') ?? 'project-report',
       pageCount: draft.pageCount ?? 10,
       templateId: draft.templateId ?? qs.get('template') ?? null,
+      designMode: draft.designMode ?? 'ai-freeform',
       pipelineId: draft.pipelineId ?? 'standard',
     };
   });
@@ -850,6 +852,52 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
       {step === 2 ? (
         <div className="card card-body">
+          <div className="field" style={{ marginBottom: 16 }}>
+            <label><Icon name="sparkles" size={13} />AI 视觉创作模式</label>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+              <button
+                type="button"
+                className={`card ${(brief.designMode ?? 'ai-freeform') === 'ai-freeform' ? 'active' : ''}`}
+                style={{
+                  textAlign: 'left',
+                  padding: '12px 14px',
+                  cursor: 'pointer',
+                  borderColor: (brief.designMode ?? 'ai-freeform') === 'ai-freeform' ? 'var(--accent)' : 'var(--line)',
+                  background: (brief.designMode ?? 'ai-freeform') === 'ai-freeform' ? 'var(--accent-soft)' : 'var(--bg-elev)',
+                }}
+                onClick={() => set('designMode', 'ai-freeform')}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <b className="small">AI 自由设计 + 自动生图</b>
+                  <span className="tag brand">推荐</span>
+                  {appCfg.data?.imageModel ? <span className="tag ok">已就绪配图</span> : null}
+                </div>
+                <div className="small muted" style={{ lineHeight: 1.5 }}>
+                  继承模板配色与字体基调，每页由 AI 按内容自由构图（卡片/架构/对比/原生图表 + 自动绘制插图），全画布可编辑、无空槽。
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`card ${brief.designMode === 'template-fill' ? 'active' : ''}`}
+                style={{
+                  textAlign: 'left',
+                  padding: '12px 14px',
+                  cursor: 'pointer',
+                  borderColor: brief.designMode === 'template-fill' ? 'var(--accent)' : 'var(--line)',
+                  background: brief.designMode === 'template-fill' ? 'var(--accent-soft)' : 'var(--bg-elev)',
+                }}
+                onClick={() => set('designMode', 'template-fill')}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <b className="small">原模板逐槽严格复用</b>
+                </div>
+                <div className="small muted" style={{ lineHeight: 1.5 }}>
+                  1:1 保留企业 .pptx 底包原有页面图形与装饰，仅向原模板槽位填入对应文案与数据。
+                </div>
+              </button>
+            </div>
+          </div>
+
           <div className="seg" style={{ marginBottom: 16 }}>
             <button className={useTemplate ? 'on' : ''} onClick={() => setUseTemplate(true)}>使用企业模板</button>
             <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板，描述风格</button>

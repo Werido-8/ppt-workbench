@@ -22,6 +22,7 @@ import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
+import { generateProjectImage, resolveImageModel } from './gen/imageGen';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -55,6 +56,7 @@ const BriefSchema = z.object({
   requirements: z.string().max(8000).optional(),
   pageCount: z.coerce.number().int().min(3).max(40).optional(),
   templateId: z.string().nullable().optional(),
+  designMode: z.enum(['ai-freeform', 'template-fill']).optional(),
   styleDescription: z.string().max(500).optional(),
   pipelineId: z.string().optional(),
   presenter: z.string().max(100).optional(),
@@ -81,11 +83,13 @@ export async function registerRoutes(app: FastifyInstance) {
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/config', async () => {
     const llm = getLlm('default');
+    const imgM = resolveImageModel();
     return {
       providers: providerStatus(),
       routing: getRouting(),
       reasoningEffort: getReasoningEffort(),
       activeModel: llm?.label ?? null,
+      imageModel: imgM ? `${imgM.provider.id}:${imgM.model}` : null,
       libreoffice: await isLibreOfficeAvailable(),
       maxUploadMb: MAX_UPLOAD_MB,
       stages: { ...STAGE_LABEL, edit: 'AI 局部修改' },
@@ -559,6 +563,37 @@ export async function registerRoutes(app: FastifyInstance) {
     } catch (e) {
       const msg = (e as Error).message;
       return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
+    }
+  });
+
+  // ---------------- 工作台 AI 生成配图素材 ----------------
+  app.post('/api/projects/:id/ai/image', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        prompt: z.string().min(2, '请输入画面描述').max(1000),
+        width: z.coerce.number().int().min(128).max(2048).optional(),
+        height: z.coerce.number().int().min(128).max(2048).optional(),
+      })
+      .safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    if (!resolveImageModel()) {
+      return reply.code(400).send({ error: '当前未检测到可用生图模型（如 gemini-3.1-flash-image / gemini-nano-banana-3），请在配置页勾选后重试' });
+    }
+    try {
+      const asset = await generateProjectImage({
+        projectId: id,
+        prompt: b.data.prompt,
+        width: b.data.width ?? 640,
+        height: b.data.height ?? 360,
+        theme: p.deck?.theme,
+      });
+      if (!asset) return reply.code(502).send({ error: '生图模型未返回有效图片' });
+      return { ok: true, ...asset };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
     }
   });
 

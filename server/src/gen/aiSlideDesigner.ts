@@ -1,0 +1,577 @@
+/**
+ * AI 自由视觉设计引擎（Web 端级视觉构图 + 100% 可编辑矢量画布）：
+ * - 不再把内容硬塞进模板的固定碎片槽位，而是按每页大纲内容与主题色板自主设计整页结构；
+ * - 支持卡片网格、分层架构、流程箭头、对比栏、大数字 KPI、原生可编辑图表 (column/line/pie)、表格与 AI 自动配图；
+ * - 内置严格元素归一化、防溢出字号微调、动态页码注入与失败显式降级。
+ */
+import type {
+  ChartElement,
+  Deck,
+  GradientFill,
+  ImageElement,
+  Outline,
+  ShadowSpec,
+  ShapeElement,
+  Slide,
+  SlideContent,
+  SlideElement,
+  TableElement,
+  Template,
+  TextElement,
+  Theme,
+} from '@pptw/core';
+import { SLIDE_H, SLIDE_W, fitFontSize, layoutSlide, measureOverflow, newId } from '@pptw/core';
+import { chatJson, type LlmClient } from '../llm';
+import { generateProjectImage, resolveImageModel } from './imageGen';
+
+interface RawImageSlot {
+  type: 'imageSlot';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  prompt: string;
+  cropShape?: 'rect' | 'roundRect' | 'ellipse';
+  name?: string;
+}
+
+interface DesignedSlideResponse {
+  background?: { color?: string; gradient?: GradientFill };
+  elements: Record<string, unknown>[];
+  notes?: string;
+}
+
+const VALID_SHAPES = new Set<ShapeElement['shape']>([
+  'rect',
+  'roundRect',
+  'ellipse',
+  'triangle',
+  'line',
+  'chevron',
+  'parallelogram',
+  'connector',
+]);
+
+const num = (v: unknown, fb: number, min: number, max: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+};
+
+const cleanHexOrTheme = (v: unknown, fb: string): string => {
+  if (typeof v !== 'string' || !v.trim()) return fb;
+  const s = v.trim();
+  if (s.startsWith('theme:')) return s;
+  const hex = s.replace(/^#/, '').toUpperCase();
+  return /^[0-9A-F]{6}$/.test(hex) ? hex : fb;
+};
+
+function normShadow(raw: unknown): ShadowSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  return {
+    color: cleanHexOrTheme(r.color, '0F172A'),
+    opacity: num(r.opacity, 0.1, 0.02, 0.5),
+    blur: num(r.blur, 12, 2, 32),
+    offsetX: num(r.offsetX, 0, -20, 20),
+    offsetY: num(r.offsetY, 4, -20, 20),
+  };
+}
+
+function normGradient(raw: unknown): GradientFill | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.stops) || r.stops.length < 2) return undefined;
+  const stops = r.stops
+    .map((st, idx) => {
+      if (!st || typeof st !== 'object') return null;
+      const o = st as Record<string, unknown>;
+      return {
+        pos: num(o.pos, idx === 0 ? 0 : 1, 0, 1),
+        color: cleanHexOrTheme(o.color, 'theme:primary'),
+        ...(o.opacity !== undefined ? { opacity: num(o.opacity, 1, 0, 1) } : {}),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x);
+  if (stops.length < 2) return undefined;
+  return { type: 'linear', angle: num(r.angle, 135, 0, 360), stops };
+}
+
+function normTextStyle(raw: unknown, fallbackSize = 14, fallbackColor = 'theme:text'): TextElement['style'] {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const align = s.align === 'center' || s.align === 'right' ? s.align : 'left';
+  const valign = s.valign === 'middle' || s.valign === 'bottom' ? s.valign : 'top';
+  return {
+    fontSize: num(s.fontSize, fallbackSize, 9, 64),
+    color: cleanHexOrTheme(s.color, fallbackColor),
+    ...(typeof s.fontFamily === 'string' && s.fontFamily.trim() ? { fontFamily: s.fontFamily.trim() } : {}),
+    ...(typeof s.bold === 'boolean' ? { bold: s.bold } : {}),
+    ...(typeof s.italic === 'boolean' ? { italic: s.italic } : {}),
+    ...(typeof s.underline === 'boolean' ? { underline: s.underline } : {}),
+    align,
+    valign,
+    lineHeight: num(s.lineHeight, 1.3, 1.0, 2.2),
+    ...(s.paraSpace !== undefined ? { paraSpace: num(s.paraSpace, 4, 0, 32) } : {}),
+  };
+}
+
+/** 归一化 AI 自由设计的单页元素，自动修复溢出字号、越界坐标并收集待生图槽位 */
+export function normalizeDesignedSlide(
+  raw: DesignedSlideResponse,
+  meta: { layout: SlideContent['layout']; slideIndex: number; totalSlides: number; deckTitle: string; notes?: string },
+): { slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] } {
+  const elements: SlideElement[] = [];
+  const imageSlots: { elementId: string; slot: RawImageSlot }[] = [];
+
+  for (const item of (Array.isArray(raw.elements) ? raw.elements : []).slice(0, 60)) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const type = String(r.type || '');
+    const x = num(r.x, 60, -20, SLIDE_W - 20);
+    const y = num(r.y, 120, -20, SLIDE_H - 16);
+    const w = num(r.w, 320, 4, SLIDE_W + 40);
+    const h = num(r.h, 60, 2, SLIDE_H + 40);
+    const id = newId('e');
+
+    if (type === 'text') {
+      const text = typeof r.text === 'string' ? r.text.replace(/\*\*/g, '').trim() : String(r.text ?? '').trim();
+      if (!text) continue;
+      const role = (typeof r.role === 'string' ? r.role : 'body') as SlideElement['role'];
+      const style = normTextStyle(r.style ?? r, role === 'title' ? 24 : 13, 'theme:text');
+      const el: TextElement = {
+        id,
+        type: 'text',
+        role,
+        name: typeof r.name === 'string' ? r.name : role === 'title' ? '标题' : '文本框',
+        x,
+        y,
+        w: Math.min(w, SLIDE_W - Math.max(0, x) + 20),
+        h: Math.min(h, SLIDE_H - Math.max(0, y) + 20),
+        text,
+        style,
+        ...(typeof r.bullets === 'boolean' ? { bullets: r.bullets } : {}),
+        ...(r.fill ? { fill: cleanHexOrTheme(r.fill, 'theme:surface') } : {}),
+      };
+      // 若文本明显溢出容器，自动微调字号避免裁切
+      const ov = measureOverflow(el);
+      if (ov.overflow && el.style.fontSize > 10) {
+        const fitted = fitFontSize(el.text, el.w, el.h, el.style.fontSize, 10, {
+          lineHeight: el.style.lineHeight,
+          bold: el.style.bold,
+          bullets: el.bullets,
+          paraSpace: el.style.paraSpace,
+        });
+        el.style.fontSize = fitted.fontSize;
+      }
+      elements.push(el);
+    } else if (type === 'shape') {
+      const shapeKind = VALID_SHAPES.has(r.shape as ShapeElement['shape']) ? (r.shape as ShapeElement['shape']) : 'roundRect';
+      const grad = normGradient(r.gradient);
+      const fill = grad ? null : r.fill === null ? null : cleanHexOrTheme(r.fill, 'theme:surface');
+      const strokeRaw = r.stroke && typeof r.stroke === 'object' ? (r.stroke as Record<string, unknown>) : null;
+      const stroke = strokeRaw
+        ? {
+            color: cleanHexOrTheme(strokeRaw.color, 'theme:line'),
+            width: num(strokeRaw.width, 1, 0.5, 8),
+            ...(strokeRaw.dash === 'dash' || strokeRaw.dash === 'dot' ? { dash: strokeRaw.dash as 'dash' | 'dot' } : {}),
+          }
+        : null;
+      const text = typeof r.text === 'string' ? r.text.replace(/\*\*/g, '').trim() : undefined;
+      const el: ShapeElement = {
+        id,
+        type: 'shape',
+        shape: shapeKind,
+        role: (typeof r.role === 'string' ? r.role : 'other') as SlideElement['role'],
+        name: typeof r.name === 'string' ? r.name : '形状',
+        x,
+        y,
+        w,
+        h: shapeKind === 'line' ? 0 : h,
+        fill,
+        ...(r.fillOpacity !== undefined ? { fillOpacity: num(r.fillOpacity, 1, 0.05, 1) } : {}),
+        ...(grad ? { gradient: grad } : {}),
+        stroke,
+        ...(shapeKind === 'roundRect' ? { radius: num(r.radius, 10, 0, 40) } : {}),
+        ...(normShadow(r.shadow) ? { shadow: normShadow(r.shadow) } : {}),
+        ...(shapeKind === 'connector' ? { connector: { headEnd: 'none', tailEnd: 'arrow' } } : {}),
+        ...(text ? { text, style: normTextStyle(r.style, 13, 'theme:text') } : {}),
+      };
+      elements.push(el);
+    } else if (type === 'chart') {
+      const cats = Array.isArray(r.categories) ? r.categories.map(String).filter(Boolean).slice(0, 12) : [];
+      const seriesRaw = Array.isArray(r.series) ? r.series : [];
+      const series = seriesRaw
+        .map((s, idx) => {
+          if (!s || typeof s !== 'object') return null;
+          const o = s as Record<string, unknown>;
+          const vals = Array.isArray(o.values) ? o.values.map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0)) : [];
+          if (!vals.length) return null;
+          return {
+            name: String(o.name ?? `系列 ${idx + 1}`),
+            values: vals.slice(0, cats.length || vals.length),
+            color: cleanHexOrTheme(o.color, idx === 0 ? 'theme:primary' : idx === 1 ? 'theme:accent' : 'theme:secondary'),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => !!x);
+      if (!cats.length || !series.length) continue;
+      const chartKind = r.chartKind === 'line' || r.chartKind === 'pie' ? r.chartKind : 'column';
+      const el: ChartElement = {
+        id,
+        type: 'chart',
+        role: 'body',
+        name: typeof r.title === 'string' ? r.title : '数据图表',
+        chartKind,
+        title: typeof r.title === 'string' ? r.title : undefined,
+        x,
+        y,
+        w: Math.max(260, w),
+        h: Math.max(180, h),
+        categories: cats,
+        series,
+      };
+      elements.push(el);
+    } else if (type === 'table') {
+      const rows = Array.isArray(r.rows)
+        ? r.rows
+            .filter(Array.isArray)
+            .slice(0, 10)
+            .map((row) => (row as unknown[]).slice(0, 8).map((c) => String(c ?? '').replace(/\*\*/g, '').trim()))
+        : [];
+      if (rows.length < 2 || !rows[0].length) continue;
+      const cols = rows[0].length;
+      const normRows = rows.map((row) => Array.from({ length: cols }, (_, ci) => row[ci] ?? ''));
+      const el: TableElement = {
+        id,
+        type: 'table',
+        role: 'body',
+        name: typeof r.name === 'string' ? r.name : '数据表格',
+        x,
+        y,
+        w: Math.max(320, w),
+        h: Math.max(140, h),
+        rows: normRows,
+        style: normTextStyle(r.style, 12.5, 'theme:text'),
+        headerFill: cleanHexOrTheme(r.headerFill, 'theme:primary'),
+        headerColor: cleanHexOrTheme(r.headerColor, 'FFFFFF'),
+        borderColor: cleanHexOrTheme(r.borderColor, 'theme:line'),
+      };
+      elements.push(el);
+    } else if (type === 'imageSlot' && typeof r.prompt === 'string' && r.prompt.trim()) {
+      const cropShape = r.cropShape === 'ellipse' || r.cropShape === 'rect' ? r.cropShape : 'roundRect';
+      const placeholder: ShapeElement = {
+        id,
+        type: 'shape',
+        shape: 'roundRect',
+        role: 'decoration',
+        name: typeof r.name === 'string' ? r.name : 'AI 视觉配图位',
+        x,
+        y,
+        w: Math.max(140, w),
+        h: Math.max(100, h),
+        fill: null,
+        gradient: {
+          type: 'linear',
+          angle: 135,
+          stops: [
+            { pos: 0, color: 'theme:primary', opacity: 0.14 },
+            { pos: 1, color: 'theme:accent', opacity: 0.22 },
+          ],
+        },
+        stroke: { color: 'theme:line', width: 1 },
+        radius: 14,
+      };
+      elements.push(placeholder);
+      imageSlots.push({
+        elementId: id,
+        slot: {
+          type: 'imageSlot',
+          x,
+          y,
+          w: placeholder.w,
+          h: placeholder.h,
+          prompt: r.prompt.trim(),
+          cropShape,
+          name: placeholder.name,
+        },
+      });
+    }
+  }
+
+  // 非封面/尾页自动补充统一动态页码（避免写死如 05/10 的旧页码）
+  if (meta.layout !== 'cover' && meta.layout !== 'closing') {
+    const pageStr = `${String(meta.slideIndex + 1).padStart(2, '0')} / ${String(meta.totalSlides).padStart(2, '0')}`;
+    elements.push(
+      {
+        id: newId('e'),
+        type: 'text',
+        role: 'footer',
+        name: '页脚标题',
+        x: 56,
+        y: 682,
+        w: 520,
+        h: 22,
+        text: meta.deckTitle,
+        style: { fontSize: 9.5, color: 'theme:textMuted', align: 'left', valign: 'middle' },
+      },
+      {
+        id: newId('e'),
+        type: 'text',
+        role: 'footer',
+        name: '动态页码',
+        x: 1124,
+        y: 682,
+        w: 100,
+        h: 22,
+        text: pageStr,
+        style: { fontSize: 9.5, color: 'theme:textMuted', align: 'right', valign: 'middle', bold: true },
+      },
+    );
+  }
+
+  const bgGrad = normGradient(raw.background?.gradient);
+  const bgColor = raw.background?.color ? cleanHexOrTheme(raw.background.color, 'theme:background') : undefined;
+  const slide: Slide = {
+    id: newId('s'),
+    layout: meta.layout,
+    showMaster: false,
+    ...(bgGrad ? { background: { gradient: bgGrad } } : bgColor ? { background: { color: bgColor } } : { background: { color: 'theme:background' } }),
+    elements,
+    notes: (typeof raw.notes === 'string' && raw.notes.trim()) || meta.notes || undefined,
+  };
+
+  return { slide, imageSlots };
+}
+
+function shouldEncourageImage(content: SlideContent, idx: number, total: number): boolean {
+  if (content.layout === 'cover') return true;
+  if (content.layout === 'image-text') return true;
+  if (idx === Math.floor(total / 2) && content.layout !== 'table' && content.layout !== 'section') return true;
+  return false;
+}
+
+async function designSingleSlide(
+  llm: LlmClient,
+  theme: Theme,
+  content: SlideContent,
+  ctx: {
+    deckTitle: string;
+    slideIndex: number;
+    totalSlides: number;
+    refsText: string;
+    allowImageSlot: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<{ slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] }> {
+  const systemPrompt = `你是顶级企业级 PPT 视觉设计师，擅长直接输出高审美、零重叠、信息层级分明的 1280×720 矢量幻灯片 JSON。
+请完全根据本页内容叙事自由构图（例如：5 条痛点排成 5 列精致卡片或 3+2 Bento 网格；架构用分层积木+箭头；对比用左右双栏；有数字用大号 KPI 或原生 chart；有清单/排期用原生 table；封面/图文视觉页用 imageSlot），绝不留空白占位框。
+
+【画布与视觉规范（1280 × 720 px）】
+- 安全区：左右边距 56px（内容宽 1168px），顶部标题区 y=36~116，正文主视觉区 y=132~656（底部 y>=676 留给系统动态页码，勿放置正文）。
+- 主题色令牌（推荐优先使用以保持整份风格统一）：
+  primary=#${theme.colors.primary}（主色）, secondary=#${theme.colors.secondary}（辅色）, accent=#${theme.colors.accent}（强调色）,
+  background=#${theme.colors.background}（底色）, surface=#${theme.colors.surface}（卡片浅底）, text=#${theme.colors.text}（深色正文）, textMuted=#${theme.colors.textMuted}（次要说明）, line=#${theme.colors.line}（分隔线）。
+- 层次与质感：善用 roundRect 卡片（fill:"theme:surface" 或 "FFFFFF"，配 stroke:{color:"theme:line",width:1}、shadow:{color:"0F172A",opacity:0.08,blur:14,offsetX:0,offsetY:4}）、顶部 4px 彩色强调条、ellipse 圆形序号徽章（白字）、connector 箭头连接线、linear gradient 渐变主卡。
+- 严格防重叠与可读性：
+  1. 卡片之间间距 ≥ 16px，文本在卡片内四周留内边距 ≥ 14px；
+  2. 标题 24–28pt 加粗（封面 38–44pt），副标题 12–13.5pt，卡片标题 14–16pt 加粗，正文 11–13pt、lineHeight 1.35，严禁文字挤爆容器；
+  3. 严禁输出 Markdown 符号（如 **、##）。
+
+【元素类型格式】
+1. 形状：{"type":"shape","shape":"roundRect|rect|ellipse|chevron|line|connector","x":56,"y":140,"w":360,"h":220,"fill":"theme:surface","radius":12,"stroke":{"color":"theme:line","width":1},"shadow":{"color":"0F172A","opacity":0.08,"blur":12,"offsetX":0,"offsetY":4},"text":"可选内嵌短字","style":{"fontSize":13,"color":"FFFFFF","bold":true,"align":"center","valign":"middle"}}（支持 gradient:{"type":"linear","angle":135,"stops":[{"pos":0,"color":"theme:primary"},{"pos":1,"color":"theme:accent"}]}）
+2. 文本：{"type":"text","role":"title|subtitle|body|caption","x":56,"y":40,"w":900,"h":44,"text":"纯文本","bullets":false,"style":{"fontSize":26,"color":"theme:text","bold":true,"align":"left","valign":"top","lineHeight":1.3}}
+3. 原生图表（适合有真实量化数据时使用）：{"type":"chart","chartKind":"column|line|pie","title":"图表标题","x":640,"y":160,"w":580,"h":440,"categories":["Q1","Q2","Q3"],"series":[{"name":"指标","values":[42,68,91],"color":"theme:primary"}]}
+4. 原生表格（适合对比/排期/清单）：{"type":"table","x":56,"y":150,"w":1168,"h":420,"rows":[["维度","现状","目标"],["效率","手工","AI自动化"]]}
+${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质量视觉配图位，画面由独立生图模型实时绘制）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing a clean modern 3D/editorial enterprise illustration matching this slide topic, NO text"}` : ''}
+
+只输出严格 JSON：{"background":{"color":"theme:background"},"elements":[...],"notes":"本页演讲者口播讲稿（60-120字）"}`;
+
+  const userPrompt = [
+    `整份演示标题：${ctx.deckTitle}`,
+    `当前页码：第 ${ctx.slideIndex + 1} 页 / 共 ${ctx.totalSlides} 页（建议类型：${content.layout}）`,
+    `本页大纲内容：\n${JSON.stringify(content, null, 1)}`,
+    ctx.refsText ? `参考资料相关摘录（数据必须真实引用，不可编造）：\n${ctx.refsText.slice(0, 2600)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await chatJson<DesignedSlideResponse>(
+    llm,
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    (v) => (!v || !Array.isArray(v.elements) || v.elements.length === 0 ? 'elements 必须是非空元素数组' : null),
+    { temperature: 0.45, maxTokens: 6000, signal: ctx.signal },
+  );
+
+  return normalizeDesignedSlide(res, {
+    layout: content.layout,
+    slideIndex: ctx.slideIndex,
+    totalSlides: ctx.totalSlides,
+    deckTitle: ctx.deckTitle,
+    notes: content.notes,
+  });
+}
+
+export async function designDeckWithAi(
+  template: Template,
+  outline: Outline,
+  opts: {
+    projectId: string;
+    llm: LlmClient | null;
+    refs: { name: string; text: string }[];
+    images: string[];
+    maxAutoImages?: number;
+    signal?: AbortSignal;
+    onProgress?: (msg: string) => void;
+  },
+): Promise<{ deck: Deck; generatedImages: number; fallbackSlides: number[] }> {
+  const theme = template.theme;
+  const total = outline.slides.length;
+  const refsText = opts.refs.map((r) => `【${r.name}】${r.text.slice(0, 1200)}`).join('\n');
+  const hasImageModel = !!resolveImageModel();
+  const maxAutoImages = opts.maxAutoImages ?? 4;
+
+  // 若无可用 LLM，直接用确定性版式引擎兜底
+  if (!opts.llm) {
+    const slides = outline.slides.map((s, i) =>
+      layoutSlide(template, s, { deckTitle: outline.title, sectionIndex: i + 1 }),
+    );
+    return {
+      deck: { id: opts.projectId, title: outline.title, theme, templateId: template.id, slides },
+      generatedImages: 0,
+      fallbackSlides: slides.map((_, i) => i + 1),
+    };
+  }
+
+  // 并发 3 页由 AI 自由视觉设计
+  const concurrency = 3;
+  const designed: ({ slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] } | null)[] = new Array(total).fill(null);
+  const fallbackSlides: number[] = [];
+  let cursor = 0;
+  let finished = 0;
+  let imageBudgetLeft = hasImageModel ? maxAutoImages : 0;
+
+  const workers = Array.from({ length: Math.min(concurrency, total) }, async () => {
+    while (cursor < total) {
+      if (opts.signal?.aborted) return;
+      const idx = cursor++;
+      const sc = outline.slides[idx];
+      const allowImageSlot = imageBudgetLeft > 0 && shouldEncourageImage(sc, idx, total);
+      if (allowImageSlot) imageBudgetLeft--;
+      opts.onProgress?.(`正在自由设计第 ${idx + 1} / ${total} 页「${sc.title || sc.layout}」…`);
+      try {
+        designed[idx] = await designSingleSlide(opts.llm!, theme, sc, {
+          deckTitle: outline.title,
+          slideIndex: idx,
+          totalSlides: total,
+          refsText,
+          allowImageSlot,
+          signal: opts.signal,
+        });
+      } catch {
+        fallbackSlides.push(idx + 1);
+        designed[idx] = {
+          slide: layoutSlide(template, sc, { deckTitle: outline.title, sectionIndex: idx + 1 }),
+          imageSlots: [],
+        };
+      }
+      finished++;
+      opts.onProgress?.(`已完成 ${finished} / ${total} 页视觉构图`);
+    }
+  });
+  await Promise.all(workers);
+
+  const slides = designed.map((d, i) => d?.slide ?? layoutSlide(template, outline.slides[i], { deckTitle: outline.title, sectionIndex: i + 1 }));
+
+  // 收集全部配图槽位：优先使用用户上传图片，其次并发调用零配置 AI 生图模型填充
+  const uploadedPool = [...opts.images];
+  const pendingAiImages: { slide: Slide; elementId: string; slot: RawImageSlot }[] = [];
+  for (let i = 0; i < total; i++) {
+    const d = designed[i];
+    if (!d) continue;
+    for (const item of d.imageSlots) {
+      if (uploadedPool.length > 0 && outline.slides[i].layout !== 'cover') {
+        const src = uploadedPool.shift()!;
+        const idxEl = d.slide.elements.findIndex((e) => e.id === item.elementId);
+        if (idxEl >= 0) {
+          const imgEl: ImageElement = {
+            id: item.elementId,
+            type: 'image',
+            role: 'image',
+            name: item.slot.name || '参考图片',
+            x: item.slot.x,
+            y: item.slot.y,
+            w: item.slot.w,
+            h: item.slot.h,
+            src,
+            fit: 'cover',
+            clipShape: item.slot.cropShape ?? 'roundRect',
+          };
+          d.slide.elements[idxEl] = imgEl;
+        }
+      } else if (hasImageModel && pendingAiImages.length < maxAutoImages) {
+        pendingAiImages.push({ slide: d.slide, elementId: item.elementId, slot: item.slot });
+      }
+    }
+  }
+
+  let generatedImages = 0;
+  if (pendingAiImages.length > 0 && !opts.signal?.aborted) {
+    opts.onProgress?.(`正在自动绘制 ${pendingAiImages.length} 张定制视觉配图…`);
+    await Promise.all(
+      pendingAiImages.map(async (job) => {
+        try {
+          const asset = await generateProjectImage({
+            projectId: opts.projectId,
+            prompt: job.slot.prompt,
+            width: job.slot.w,
+            height: job.slot.h,
+            theme,
+            signal: opts.signal,
+          });
+          if (!asset) return;
+          const idxEl = job.slide.elements.findIndex((e) => e.id === job.elementId);
+          if (idxEl >= 0) {
+            const imgEl: ImageElement = {
+              id: job.elementId,
+              type: 'image',
+              role: 'image',
+              name: job.slot.name || asset.filename,
+              x: job.slot.x,
+              y: job.slot.y,
+              w: job.slot.w,
+              h: job.slot.h,
+              src: asset.url,
+              fit: 'cover',
+              clipShape: job.slot.cropShape ?? 'roundRect',
+              alt: job.slot.prompt.slice(0, 120),
+              shadow: { color: '0F172A', opacity: 0.14, blur: 16, offsetX: 0, offsetY: 6 },
+            };
+            job.slide.elements[idxEl] = imgEl;
+            generatedImages++;
+          }
+        } catch {
+          // 单张生图失败保留优雅渐变视觉块，不阻断整份 PPT
+        }
+      }),
+    );
+  }
+
+  return {
+    deck: {
+      id: opts.projectId,
+      title: outline.title,
+      theme,
+      templateId: template.id,
+      slides,
+      meta: {
+        templateName: template.name,
+        designMode: 'ai-freeform',
+        generatedImages,
+        generatedAt: new Date().toISOString(),
+      },
+    },
+    generatedImages,
+    fallbackSlides,
+  };
+}

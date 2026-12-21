@@ -55,6 +55,7 @@ export interface Brief {
   requirements?: string;
   pageCount?: number;
   templateId?: string | null;
+  designMode?: 'ai-freeform' | 'template-fill';
   styleDescription?: string;
   pipelineId?: string;
   presenter?: string;
