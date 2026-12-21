@@ -673,14 +673,17 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 240px;
-  height: 25px;
+  max-width: min(320px, 100%);
+  height: 26px;
   padding: 0 7px 0 8px;
   border-radius: 7px;
   border: 1px solid var(--line-strong);
   background: var(--panel-muted);
   color: var(--text);
   font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  vertical-align: middle;
 }
 .ctx-pill.tpl {
   border-color: var(--accent);
@@ -695,13 +698,17 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 .ctx-badge {
   font-style: normal;
   font-size: 10px;
+  line-height: 1.4;
   padding: 0 4px;
   border-radius: 4px;
   background: var(--panel);
   color: var(--accent);
   font-weight: 600;
+  white-space: nowrap;
+  flex: none;
 }
 .ctx-fname {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -710,6 +717,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   font-size: 10px;
   color: var(--faint);
   font-family: var(--font-mono);
+  white-space: nowrap;
   flex: none;
 }
 .ctx-x {
@@ -720,6 +728,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   padding: 0 2px;
   font-size: 11px;
   line-height: 1;
+  flex: none;
 }
 .ctx-x:hover { color: var(--danger); }
 .composer-plus-wrap { position: relative; }

@@ -486,9 +486,9 @@ export function Home() {
               {hasContextPills ? (
                 <div className="composer-context">
                   {selectedTpl ? (
-                    <span className="ctx-pill tpl">
+                    <span className="ctx-pill tpl" title={`@${selectedTpl.name}`}>
                       <span className="ctx-swatch" style={{ background: `#${selectedTpl.theme.colors.primary}` }} />
-                      <span>@{selectedTpl.name}</span>
+                      <span className="ctx-fname">@{selectedTpl.name}</span>
                       {selectedTpl.kind === 'native-pptx' ? <em className="ctx-badge">原生</em> : null}
                       <button type="button" className="ctx-x" onClick={() => setSelectedTplId(null)} title="移除模板">
                         ✕
@@ -496,8 +496,8 @@ export function Home() {
                     </span>
                   ) : null}
                   {selectedScenario !== 'project-report' && selectedScenarioObj ? (
-                    <span className="ctx-pill">
-                      <span>场景：{selectedScenarioObj.name}</span>
+                    <span className="ctx-pill" title={`场景：${selectedScenarioObj.name}`}>
+                      <span className="ctx-fname">场景：{selectedScenarioObj.name}</span>
                       <button type="button" className="ctx-x" onClick={() => setSelectedScenario('project-report')} title="重置场景">
                         ✕
                       </button>
