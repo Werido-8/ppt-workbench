@@ -336,6 +336,8 @@ a { color: var(--brand); text-decoration: none; }
 /* 自定义主题下拉选择器 */
 .c-sel-trigger {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 36px;
   padding: 0 10px 0 11px;
   border-radius: var(--radius-sm);
@@ -348,6 +350,7 @@ a { color: var(--brand); text-decoration: none; }
   justify-content: space-between;
   gap: 8px;
   text-align: left;
+  overflow: hidden;
   cursor: pointer;
   outline: none;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
@@ -379,6 +382,9 @@ a { color: var(--brand); text-decoration: none; }
   gap: 4px;
 }
 .prop-row .c-sel-trigger {
+  flex: 1;
+  width: auto;
+  min-width: 0;
   height: 28px;
   padding: 0 7px 0 9px;
   font-size: 12.5px;

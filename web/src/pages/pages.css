@@ -245,18 +245,17 @@
 
 .routing-bar {
   margin-top: 10px;
-  padding: 12px 16px;
-  display: flex;
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 12px 18px;
 }
 .routing-field {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 200px;
+  min-width: 0;
 }
 .routing-field label {
   display: inline-flex;
@@ -265,8 +264,14 @@
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+  flex: none;
 }
-.routing-field .select { flex: 1; }
+.routing-field .c-sel-trigger,
+.routing-field .select {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
 
 .chk-label {
   display: inline-flex;
