@@ -1,5 +1,5 @@
 /**
- * 右下角极简桌面电子宠物「幻灵 SlideBuddy」：
+ * 右下角极简桌面电子宠物「页仔 · SlideBot」：
  *  - Braun / Teenage Engineering 风格圆角桌面小机器人（纯 SVG，随三套主题自动换装）；
  *  - 双瞳平滑跟随鼠标、自然随机眨眼、靠近微歪头、闲置打瞌睡（Zzz）；
  *  - 实时联动全局任务进度环与状态气泡；
@@ -382,11 +382,11 @@ export function DeskPet({ compact }: { compact: boolean }) {
             setMinimized(false);
             say('我回来啦！有什么需要帮忙的？', 'happy', 2400);
           }}
-          title="唤醒桌面小精灵 SlideBuddy"
+          title="唤醒桌面小机器人 页仔 · SlideBot"
         >
           <span className="pet-min-eye" />
           <span className="pet-min-eye" />
-          <span>{runningTask ? `${runningTask.title}…` : '幻灵'}</span>
+          <span>{runningTask ? `${runningTask.title}…` : '页仔'}</span>
         </button>
       </div>
     );
@@ -416,7 +416,7 @@ export function DeskPet({ compact }: { compact: boolean }) {
           <div className="pet-panel-head">
             <div className="pet-panel-brand">
               <span className={`pet-head-dot mood-${mood}`} />
-              <b>幻灵 SlideBuddy</b>
+              <b>页仔 · SlideBot</b>
               <span className="faint" style={{ fontSize: 11 }}>
                 {runningTask ? '执行中' : mood === 'sleepy' ? '打盹中' : '在线陪伴'}
               </span>
@@ -565,7 +565,7 @@ export function DeskPet({ compact }: { compact: boolean }) {
         className={`pet-avatar mood-${mood} ${open ? 'open' : ''}`}
         onMouseDown={onAvatarMouseDown}
         onClick={handleAvatarClick}
-        aria-label="桌面小精灵 SlideBuddy（点击打开灵感与任务面板，按住可拖拽）"
+        aria-label="页仔 · SlideBot（点击打开灵感与任务面板，按住可拖拽）"
         title="点击打开灵感与任务 · 按住可拖拽位置"
       >
         <RobotSvg theme={theme} mood={mood} look={look} blink={blink} progress={runningTask ? (runningTask.progress ?? 30) : null} />
