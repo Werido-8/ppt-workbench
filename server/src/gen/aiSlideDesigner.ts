@@ -23,6 +23,7 @@ import type {
 import { SLIDE_H, SLIDE_W, fitFontSize, layoutSlide, measureOverflow, newId } from '@pptw/core';
 import { chatJson, type LlmClient } from '../llm';
 import { generateProjectImage, resolveImageModel } from './imageGen';
+import { extractTemplateVisualDNA, type TemplateBgSpec, type TemplateVisualDNA } from './templateStyle';
 
 interface RawImageSlot {
   type: 'imageSlot';
@@ -348,6 +349,12 @@ function shouldEncourageImage(content: SlideContent, idx: number, total: number)
   return false;
 }
 
+function pickSlideTemplateBg(layout: SlideContent['layout'], dna: TemplateVisualDNA): TemplateBgSpec | undefined {
+  if (layout === 'cover' || layout === 'closing') return dna.coverBg;
+  if (layout === 'section') return dna.sectionBg ?? dna.coverBg;
+  return dna.contentBg;
+}
+
 async function designSingleSlide(
   llm: LlmClient,
   theme: Theme,
@@ -358,11 +365,19 @@ async function designSingleSlide(
     totalSlides: number;
     refsText: string;
     allowImageSlot: boolean;
+    visualDna: TemplateVisualDNA;
+    templateBg?: TemplateBgSpec;
     signal?: AbortSignal;
   },
 ): Promise<{ slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] }> {
+  const bgNote = ctx.templateBg?.image
+    ? `\n- 【参考模板真实底图已启用】：本页已应用所选参考模板的真实背景图（推荐文字明暗：${ctx.templateBg.textTone === 'light' ? '浅色/白色文字高对比，如 FFFFFF / E2E8F0' : '深色文字高对比，如 theme:text'}）。请勿用全屏不透明色块覆盖底图；用半透明/精致圆角卡片承托内容，让模板视觉风格完整透出！`
+    : '';
   const systemPrompt = `你是顶级企业级 PPT 视觉设计师，擅长直接输出高审美、零重叠、信息层级分明的 1280×720 矢量幻灯片 JSON。
 请完全根据本页内容叙事自由构图（例如：5 条痛点排成 5 列精致卡片或 3+2 Bento 网格；架构用分层积木+箭头；对比用左右双栏；有数字用大号 KPI 或原生 chart；有清单/排期用原生 table；封面/图文视觉页用 imageSlot），绝不留空白占位框。
+
+【参考模板视觉 DNA（必须严格延续该模板的色彩、材质与插图气质）】
+${ctx.visualDna.slideStyleGuide}${bgNote}
 
 【画布与视觉规范（1280 × 720 px）】
 - 安全区：左右边距 56px（内容宽 1168px），顶部标题区 y=36~116，正文主视觉区 y=132~656（底部 y>=676 留给系统动态页码，勿放置正文）。
@@ -380,7 +395,7 @@ async function designSingleSlide(
 2. 文本：{"type":"text","role":"title|subtitle|body|caption","x":56,"y":40,"w":900,"h":44,"text":"纯文本","bullets":false,"style":{"fontSize":26,"color":"theme:text","bold":true,"align":"left","valign":"top","lineHeight":1.3}}
 3. 原生图表（适合有真实量化数据时使用）：{"type":"chart","chartKind":"column|line|pie","title":"图表标题","x":640,"y":160,"w":580,"h":440,"categories":["Q1","Q2","Q3"],"series":[{"name":"指标","values":[42,68,91],"color":"theme:primary"}]}
 4. 原生表格（适合对比/排期/清单）：{"type":"table","x":56,"y":150,"w":1168,"h":420,"rows":[["维度","现状","目标"],["效率","手工","AI自动化"]]}
-${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质量视觉配图位，画面由独立生图模型实时绘制）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing a clean modern 3D/editorial enterprise illustration matching this slide topic, NO text"}` : ''}
+${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质量视觉配图位，画面由独立生图模型参考所选模板风格实时绘制）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing an enterprise illustration matching the reference template style (${ctx.visualDna.templateName}) and this slide topic, NO text"}` : ''}
 
 只输出严格 JSON：{"background":{"color":"theme:background"},"elements":[...],"notes":"本页演讲者口播讲稿（60-120字）"}`;
 
@@ -403,13 +418,19 @@ ${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质�
     { temperature: 0.45, maxTokens: 6000, signal: ctx.signal },
   );
 
-  return normalizeDesignedSlide(res, {
+  const normalized = normalizeDesignedSlide(res, {
     layout: content.layout,
     slideIndex: ctx.slideIndex,
     totalSlides: ctx.totalSlides,
     deckTitle: ctx.deckTitle,
     notes: content.notes,
   });
+
+  if (ctx.templateBg?.image) {
+    normalized.slide.background = { image: ctx.templateBg.image };
+  }
+
+  return normalized;
 }
 
 export async function designDeckWithAi(
@@ -426,6 +447,7 @@ export async function designDeckWithAi(
   },
 ): Promise<{ deck: Deck; generatedImages: number; fallbackSlides: number[] }> {
   const theme = template.theme;
+  const visualDna = extractTemplateVisualDNA(template);
   const total = outline.slides.length;
   const refsText = opts.refs.map((r) => `【${r.name}】${r.text.slice(0, 1200)}`).join('\n');
   const hasImageModel = !!resolveImageModel();
@@ -458,7 +480,7 @@ export async function designDeckWithAi(
       const sc = outline.slides[idx];
       const allowImageSlot = imageBudgetLeft > 0 && shouldEncourageImage(sc, idx, total);
       if (allowImageSlot) imageBudgetLeft--;
-      opts.onProgress?.(`正在自由设计第 ${idx + 1} / ${total} 页「${sc.title || sc.layout}」…`);
+      opts.onProgress?.(`正在参考「${template.name}」风格设计第 ${idx + 1} / ${total} 页「${sc.title || sc.layout}」…`);
       try {
         designed[idx] = await designSingleSlide(opts.llm!, theme, sc, {
           deckTitle: outline.title,
@@ -466,6 +488,8 @@ export async function designDeckWithAi(
           totalSlides: total,
           refsText,
           allowImageSlot,
+          visualDna,
+          templateBg: pickSlideTemplateBg(sc.layout, visualDna),
           signal: opts.signal,
         });
       } catch {
@@ -517,7 +541,9 @@ export async function designDeckWithAi(
 
   let generatedImages = 0;
   if (pendingAiImages.length > 0 && !opts.signal?.aborted) {
-    opts.onProgress?.(`正在自动绘制 ${pendingAiImages.length} 张定制视觉配图…`);
+    opts.onProgress?.(
+      `正在参考「${template.name}」视觉风格绘制 ${pendingAiImages.length} 张定制配图${visualDna.referenceImages.length ? `（已挂载 ${visualDna.referenceImages.length} 张模板风格参考图）` : ''}…`,
+    );
     await Promise.all(
       pendingAiImages.map(async (job) => {
         try {
@@ -527,6 +553,8 @@ export async function designDeckWithAi(
             width: job.slot.w,
             height: job.slot.h,
             theme,
+            styleGuide: visualDna.illustrationStyleGuide,
+            referenceImages: visualDna.referenceImages,
             signal: opts.signal,
           });
           if (!asset) return;
@@ -568,6 +596,7 @@ export async function designDeckWithAi(
         templateName: template.name,
         designMode: 'ai-freeform',
         generatedImages,
+        styleReferenceCount: visualDna.referenceImages.length,
         generatedAt: new Date().toISOString(),
       },
     },

@@ -8,12 +8,24 @@ import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore'
 import { navigate, toast, toastError } from '../ui';
 import { currentSlide, useEditor } from './store';
 
+interface ImageVariantGroup {
+  slideId: string;
+  elementId: string;
+  originalSrc?: string;
+  prompt: string;
+  kind: 'illustration' | 'icon';
+  items: { id: string; url: string; filename: string; width: number; height: number }[];
+  appliedUrl?: string;
+  dismissed?: boolean;
+}
+
 interface Msg {
   role: 'user' | 'ai' | 'sys';
   text: string;
   meta?: string;
   opsCount?: number;
   attachments?: { filename: string; kind: 'image' | 'text' }[];
+  imageVariants?: ImageVariantGroup;
 }
 
 interface ActionCard {
@@ -21,7 +33,15 @@ interface ActionCard {
   title: string;
   desc: string;
   prompt: string;
+  visualKind?: 'illustration' | 'icon';
 }
+
+const IMAGE_ACTION_CARDS: ActionCard[] = [
+  { icon: 'sparkle', title: 'AI 重绘 3 组', desc: '按本页主题与模板风格生成 3 张备选', prompt: '重新生成一张贴合本页主题与参考模板风格的高质感配图', visualKind: 'illustration' },
+  { icon: 'palette', title: '更有科技感', desc: '3 组现代数字光效与立体层次方案', prompt: '换一张更具现代科技感与立体光效的视觉插图', visualKind: 'illustration' },
+  { icon: 'layout', title: '极简高端风', desc: '3 组克制留白与通透质感编辑插图', prompt: '换一张极简高端、通透磨砂质感的商务插图', visualKind: 'illustration' },
+  { icon: 'list', title: '生成 3D 图标', desc: '3 组居中精致 3D 图标素材备选', prompt: '生成一个简洁精致的现代 3D 企业级图标', visualKind: 'icon' },
+];
 
 const ACTION_CARDS: Record<EditScope['type'], ActionCard[]> = {
   element: [
@@ -165,7 +185,15 @@ function AiEmptyIllustration({ scopeType }: { scopeType: EditScope['type'] }) {
   );
 }
 
-export function AiPanel({ activeModel }: { activeModel?: string | null }) {
+export function AiPanel({
+  activeModel,
+  pendingImagePrompt,
+  onConsumeImagePrompt,
+}: {
+  activeModel?: string | null;
+  pendingImagePrompt?: string | null;
+  onConsumeImagePrompt?: () => void;
+}) {
   const state = useEditor();
   const { deck, selected, slideId, proposal, projectId } = state;
   const [mode, setMode] = useState<'auto' | EditScope['type']>('auto');
@@ -175,6 +203,8 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [busyHint, setBusyHint] = useState('正在分析作用域并生成预览补丁…');
+  const [previewImg, setPreviewImg] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(`pptw-chat-${projectId}`) ?? '[]');
@@ -313,7 +343,159 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
     }
   };
 
-  const send = async (rawText: string) => {
+  const selectedEls = slide ? slide.elements.filter((e) => selected.includes(e.id)) : [];
+  const singleSelected = type === 'element' && selectedEls.length === 1 ? selectedEls[0] : null;
+  const isVisualTarget = !!singleSelected && (singleSelected.type === 'image' || (singleSelected.type === 'shape' && (!singleSelected.text || singleSelected.text.length <= 8)));
+
+  const shouldUseImageVariants = (text: string, forceKind?: 'illustration' | 'icon'): boolean => {
+    if (!singleSelected) return false;
+    if (forceKind) return true;
+    const asksGeometryOnly = /(大小|尺寸|宽高|位置|左移|右移|上移|下移|旋转|阴影|圆角|删除|去掉|裁剪|透明度)/.test(text) && !/(换|重绘|重新生成|重画|生成|画)/.test(text);
+    if (asksGeometryOnly) return false;
+    if (singleSelected.type === 'image') {
+      return /(换|重绘|重新生成|重画|生成|配图|插图|图标|icon|风格|科技感|极简|3d|立体|写实|画一张|图片|图)/i.test(text);
+    }
+    if (singleSelected.type === 'shape') {
+      return /(换.*图|重绘|重新生成.*图标|生成.*图标|换.*图标|3d.*图标|配图|插图|icon)/i.test(text);
+    }
+    return false;
+  };
+
+  const applyVariant = (msgIdx: number, url: string, filename: string) => {
+    const m = msgs[msgIdx];
+    const g = m?.imageVariants;
+    if (!g || !deck) return;
+    const targetSlide = deck.slides.find((s) => s.id === g.slideId);
+    const targetEl = targetSlide?.elements.find((e) => e.id === g.elementId);
+    if (!targetSlide || !targetEl) {
+      toast('原目标元素已不存在，请重新选中元素');
+      return;
+    }
+    if (targetEl.type === 'image') {
+      useEditor.getState().apply(
+        [{ op: 'update_element', slideId: g.slideId, elementId: g.elementId, set: { src: url, alt: filename } }],
+        'AI 替换配图',
+      );
+    } else {
+      // 图标形状转换为可编辑图片元素（保持精确位置与尺寸，支持 Ctrl+Z 撤销）
+      const nextImg = {
+        id: targetEl.id,
+        type: 'image' as const,
+        role: 'image' as const,
+        name: targetEl.name || filename,
+        x: targetEl.x,
+        y: targetEl.y,
+        w: targetEl.w,
+        h: targetEl.h,
+        src: url,
+        fit: 'cover' as const,
+        clipShape: g.kind === 'icon' ? ('roundRect' as const) : ('roundRect' as const),
+        alt: filename,
+      };
+      useEditor.getState().apply(
+        [
+          { op: 'remove_element', slideId: g.slideId, elementId: g.elementId },
+          { op: 'add_element', slideId: g.slideId, element: nextImg },
+        ],
+        'AI 替换为图片/图标',
+      );
+    }
+    setMsgs((cur) =>
+      cur.map((item, idx) =>
+        idx === msgIdx && item.imageVariants
+          ? { ...item, imageVariants: { ...item.imageVariants, appliedUrl: url, dismissed: false } }
+          : item,
+      ),
+    );
+    toast('已替换选中元素（支持 Ctrl+Z 撤销）');
+  };
+
+  const restoreOriginalVariant = (msgIdx: number) => {
+    const g = msgs[msgIdx]?.imageVariants;
+    if (!g?.originalSrc) return;
+    useEditor.getState().apply(
+      [{ op: 'update_element', slideId: g.slideId, elementId: g.elementId, set: { src: g.originalSrc } }],
+      '恢复原图',
+    );
+    setMsgs((cur) =>
+      cur.map((item, idx) =>
+        idx === msgIdx && item.imageVariants ? { ...item, imageVariants: { ...item.imageVariants, appliedUrl: undefined } } : item,
+      ),
+    );
+    toast('已恢复原图');
+  };
+
+  const dismissVariants = (msgIdx: number) => {
+    setMsgs((cur) =>
+      cur.map((item, idx) =>
+        idx === msgIdx && item.imageVariants ? { ...item, imageVariants: { ...item.imageVariants, dismissed: true } } : item,
+      ),
+    );
+  };
+
+  const runImageVariants = async (rawInstruction: string, forceKind?: 'illustration' | 'icon') => {
+    if (!deck || !slide || !singleSelected || busy) return;
+    const isIcon =
+      forceKind === 'icon' ||
+      /图标|icon|徽章|badge/i.test(rawInstruction) ||
+      (singleSelected.w <= 180 && singleSelected.h <= 180);
+    const kind: 'illustration' | 'icon' = isIcon ? 'icon' : 'illustration';
+    const slideTitle =
+      slide.elements.find((e) => e.type === 'text' && e.role === 'title')?.type === 'text'
+        ? (slide.elements.find((e) => e.type === 'text' && e.role === 'title') as { text: string }).text
+        : deck.title;
+    const existingAlt = singleSelected.type === 'image' && singleSelected.alt ? singleSelected.alt : singleSelected.name ?? '';
+    const composedPrompt = [
+      `Slide topic: ${slideTitle}.`,
+      existingAlt ? `Original element context: ${existingAlt}.` : '',
+      `User requirement: ${rawInstruction}.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    setBusy(true);
+    setBusyHint(`正在参考当前模板风格并发绘制 3 组${kind === 'icon' ? '图标' : '配图'}备选…`);
+    setMsgs((m) => [...m, { role: 'user', text: rawInstruction, meta: scopeLabel }]);
+    setInput('');
+    petTaskStart('ai-edit', 'AI 重绘 3 组备选', rawInstruction.slice(0, 20), 45);
+    try {
+      const r = await api.generateAiImageVariants(projectId, {
+        prompt: composedPrompt,
+        count: 3,
+        width: Math.max(128, Math.round(singleSelected.w)),
+        height: Math.max(128, Math.round(singleSelected.h)),
+        kind,
+        templateId: deck.templateId,
+      });
+      const tplNote = r.templateName ? `已参考模板「${r.templateName}」视觉风格` : '已匹配当前主题色板';
+      setMsgs((m) => [
+        ...m,
+        {
+          role: 'ai',
+          text: `已为你生成 ${r.variants.length} 组差异化${kind === 'icon' ? '图标' : '配图'}方案（${tplNote}），点击任意方案即可实时替换，或直接忽略：`,
+          meta: `${r.model ?? 'AI 生图引擎'} · ${r.variants.length} 组备选`,
+          imageVariants: {
+            slideId: slide.id,
+            elementId: singleSelected.id,
+            originalSrc: singleSelected.type === 'image' ? singleSelected.src : undefined,
+            prompt: rawInstruction,
+            kind,
+            items: r.variants,
+          },
+        },
+      ]);
+      petTaskDone('ai-edit', '3 组备选已生成', '请在右侧挑选替换或忽略');
+    } catch (e) {
+      setMsgs((m) => [...m, { role: 'sys', text: `AI 重绘失败：${(e as Error).message}` }]);
+      petTaskError('ai-edit', 'AI 重绘', (e as Error).message);
+      toastError(e);
+    } finally {
+      setBusy(false);
+      setBusyHint('正在分析作用域并生成预览补丁…');
+    }
+  };
+
+  const send = async (rawText: string, forceVisualKind?: 'illustration' | 'icon') => {
     const hasAtt = attachments.length > 0;
     const text = rawText.trim() || (hasAtt ? '请结合附带的资料与图片优化当前内容' : '');
     if (!deck || !scope || !text || busy) return;
@@ -321,8 +503,14 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
       toast('请先应用或放弃当前的修改预览');
       return;
     }
+    // 选中图片/图标元素且意图是重绘/换图时，自动走 3 组 AI 生图备选流程
+    if (!hasAtt && shouldUseImageVariants(text, forceVisualKind)) {
+      await runImageVariants(text, forceVisualKind);
+      return;
+    }
     const payloadAtts: EditAttachment[] = attachments.map(({ id, filename, kind, url, excerpt }) => ({ id, filename, kind, url, excerpt }));
     setBusy(true);
+    setBusyHint('正在分析作用域并生成预览补丁…');
     setMsgs((m) => [
       ...m,
       {
@@ -358,7 +546,7 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
     }
   };
 
-  // 响应电子宠物便签「发给 AI」快捷事件
+  // 响应电子宠物便签「发给 AI」快捷事件 & 属性栏「AI 重绘 3 组备选」事件
   const sendRef = useRef(send);
   sendRef.current = send;
   useEffect(() => {
@@ -370,7 +558,13 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
     return () => window.removeEventListener('pptw:ai-send', onPetSend);
   }, []);
 
-  const cards = ACTION_CARDS[type];
+  useEffect(() => {
+    if (!pendingImagePrompt || busy) return;
+    onConsumeImagePrompt?.();
+    void sendRef.current(pendingImagePrompt, 'illustration');
+  }, [pendingImagePrompt, busy, onConsumeImagePrompt]);
+
+  const cards = isVisualTarget && singleSelected?.type === 'image' ? IMAGE_ACTION_CARDS : ACTION_CARDS[type];
 
   return (
     <>
@@ -409,7 +603,7 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
             <AiEmptyIllustration scopeType={type} />
             <div className="ai-action-grid">
               {cards.map((c) => (
-                <button key={c.title} type="button" className="ai-action-card" disabled={busy} onClick={() => send(c.prompt)}>
+                <button key={c.title} type="button" className="ai-action-card" disabled={busy} onClick={() => send(c.prompt, c.visualKind)}>
                   <span className="ai-action-ico">
                     <CardIcon name={c.icon} />
                   </span>
@@ -438,6 +632,59 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
                     </div>
                   ) : null}
                   {m.text}
+                  {m.imageVariants ? (
+                    m.imageVariants.dismissed ? (
+                      <div className="ai-var-dismissed">已忽略该组备选方案</div>
+                    ) : (
+                      <div className="ai-var-wrap">
+                        <div className="ai-var-grid">
+                          {m.imageVariants.items.map((item, vi) => {
+                            const isApplied = m.imageVariants?.appliedUrl === item.url;
+                            return (
+                              <div key={item.id} className={`ai-var-card ${isApplied ? 'applied' : ''}`}>
+                                <button
+                                  type="button"
+                                  className="ai-var-thumb"
+                                  onClick={() => setPreviewImg(item.url)}
+                                  title="点击放大预览"
+                                >
+                                  <img src={item.url} alt={`方案 ${vi + 1}`} />
+                                  <span className="ai-var-idx">方案 {vi + 1}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`btn sm ${isApplied ? 'primary' : ''}`}
+                                  style={{ width: '100%', height: 26, fontSize: 11 }}
+                                  onClick={() => applyVariant(i, item.url, item.filename)}
+                                >
+                                  {isApplied ? '✓ 已替换' : '选用替换'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="ai-var-actions">
+                          <button
+                            type="button"
+                            className="btn sm ghost"
+                            disabled={busy}
+                            onClick={() => void runImageVariants(m.imageVariants!.prompt, m.imageVariants!.kind)}
+                          >
+                            <Icon name="sparkles" size={11} />
+                            再生成 3 张
+                          </button>
+                          {m.imageVariants.appliedUrl && m.imageVariants.originalSrc ? (
+                            <button type="button" className="btn sm ghost" onClick={() => restoreOriginalVariant(i)}>
+                              恢复原图
+                            </button>
+                          ) : null}
+                          <button type="button" className="btn sm ghost" onClick={() => dismissVariants(i)}>
+                            忽略
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  ) : null}
                   {m.meta ? <div className="meta">{m.meta}</div> : null}
                 </div>
               </div>
@@ -447,7 +694,7 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
                 <span className="ai-avatar">✦</span>
                 <div className="msg ai ai-thinking">
                   <span className="ai-dots"><i /><i /><i /></span>
-                  <span>正在分析作用域并生成预览补丁…</span>
+                  <span>{busyHint}</span>
                 </div>
               </div>
             ) : null}
@@ -460,7 +707,7 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
         {msgs.length > 0 ? (
           <div className="quick">
             {cards.map((c) => (
-              <button key={c.title} type="button" onClick={() => send(c.prompt)} disabled={busy}>
+              <button key={c.title} type="button" onClick={() => send(c.prompt, c.visualKind)} disabled={busy}>
                 ✦ {c.title}
               </button>
             ))}
@@ -553,6 +800,17 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
           </div>
         </div>
       </div>
+      {previewImg ? (
+        <div className="modal-bg" onClick={() => setPreviewImg(null)} style={{ zIndex: 1200 }}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680, padding: 14 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+              <b style={{ fontSize: 13 }}>备选配图放大预览</b>
+              <button type="button" className="btn sm ghost" onClick={() => setPreviewImg(null)}>关闭</button>
+            </div>
+            <img src={previewImg} alt="preview" style={{ width: '100%', maxHeight: '72vh', objectFit: 'contain', borderRadius: 8 }} />
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

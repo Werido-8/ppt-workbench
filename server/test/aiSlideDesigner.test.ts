@@ -190,5 +190,85 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     expect(res.deck.slides[0].elements.some((e) => e.type === 'image' && e.src.startsWith(`/assets/${pid}/ai-`))).toBe(true);
     expect(validateDeck(res.deck)).toEqual([]);
     expect(() => checkDeck(res.deck)).not.toThrow();
+
+    // 一次性生成 3 组差异化备选配图接口（供用户挑选替换或忽略）
+    const vars = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/ai/image-variants`,
+      payload: { prompt: '换一张更具现代科技感与立体光效的电力数字孪生图', count: 3, width: 520, height: 460 },
+    });
+    expect(vars.statusCode, JSON.stringify(vars.json())).toBe(200);
+    expect(vars.json().variants).toHaveLength(3);
+    expect(vars.json().variants[0].url).toMatch(new RegExp(`^/assets/${pid}/ai-`));
+  });
+
+  it('提取参考模板视觉 DNA（真实封面底图、配色与风格参考图）并自动继承到自由设计封面与生图请求', async () => {
+    const { extractTemplateVisualDNA } = await import('../src/gen/templateStyle');
+    const { designDeckWithAi } = await import('../src/gen/aiSlideDesigner');
+
+    // 写入一张临时模板参考图到隔离的 ASSET_DIR/tpl-emerald-test/
+    const tplAssetDir = path.join(storage, 'assets', 'tpl-emerald-test');
+    fs.mkdirSync(tplAssetDir, { recursive: true });
+    // 构造 > 2KB 的有效 PNG Buffer（满足最小风格参考图体积阈值）
+    const bigPng = Buffer.concat([Buffer.from(TINY_PNG_B64, 'base64'), Buffer.alloc(3000, 0)]);
+    fs.writeFileSync(path.join(tplAssetDir, 'cover-bg.png'), bigPng);
+
+    const nativeTpl: Template = {
+      ...sampleTpl,
+      id: 'emerald-test',
+      name: '项目介绍通用模板_翡翠磨砂科技风',
+      kind: 'native-pptx',
+      mediaAssets: [{ name: 'cover-bg.png', url: '/assets/tpl-emerald-test/cover-bg.png', width: 1280, height: 720 }],
+      nativeSlides: [
+        {
+          index: 0,
+          name: '封面页',
+          description: '封面',
+          archetype: 'cover',
+          slide: {
+            id: 's0',
+            background: { image: '/assets/tpl-emerald-test/cover-bg.png' },
+            elements: [
+              { id: 't0', type: 'text', role: 'title', x: 80, y: 200, w: 700, h: 80, text: '封面', style: { fontSize: 36, color: 'FFFFFF', bold: true } },
+            ],
+          },
+          slots: [],
+        },
+      ],
+    };
+
+    const dna = extractTemplateVisualDNA(nativeTpl);
+    expect(dna.coverBg?.image).toBe('/assets/tpl-emerald-test/cover-bg.png');
+    expect(dna.coverBg?.textTone).toBe('light');
+    expect(dna.referenceImages).toHaveLength(1);
+    expect(dna.illustrationStyleGuide).toContain('emerald green');
+    expect(dna.illustrationStyleGuide).toContain('frosted glassmorphism');
+
+    const cr = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { brief: { topic: '翡翠科技项目介绍', designMode: 'ai-freeform', pageCount: 4 } },
+    });
+    const pid = cr.json().id as string;
+
+    const mockLlm: LlmClient = {
+      label: 'gemini-mock:gemini-4-hydrogen',
+      async chat() {
+        return JSON.stringify({
+          background: { color: 'theme:background' },
+          elements: [
+            { type: 'text', role: 'title', x: 56, y: 120, w: 800, h: 64, text: '翡翠科技项目介绍', style: { fontSize: 36, color: 'FFFFFF', bold: true } },
+          ],
+        });
+      },
+    };
+
+    const out = await designDeckWithAi(
+      nativeTpl,
+      { title: '翡翠科技项目介绍', slides: [{ layout: 'cover', title: '翡翠科技项目介绍' }] },
+      { projectId: pid, llm: mockLlm, refs: [], images: [] },
+    );
+    expect(out.deck.slides[0].background?.image).toBe('/assets/tpl-emerald-test/cover-bg.png');
+    expect(out.deck.meta?.styleReferenceCount).toBe(1);
   });
 });

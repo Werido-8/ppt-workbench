@@ -629,9 +629,19 @@ function ElementProps({ el, slideId, deck, template }: { el: SlideElement; slide
                 e.target.value = '';
               }}
             />
-            <button type="button" className="btn sm" onClick={() => fileRef.current?.click()}>
-              上传替换图片
-            </button>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button type="button" className="btn sm" onClick={() => fileRef.current?.click()}>
+                上传替换图片
+              </button>
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => window.dispatchEvent(new CustomEvent('pptw:ai-regen-image', { detail: { prompt: '重新生成一张贴合本页主题与参考模板风格的高质感配图' } }))}
+                title="自动参考当前模板风格一次性生成 3 组备选方案，自由挑选替换或忽略"
+              >
+                ✦ AI 重绘 3 组备选
+              </button>
+            </div>
             {template?.mediaAssets?.length ? (
               <div style={{ marginTop: 10 }}>
                 <div className="small muted" style={{ marginBottom: 6 }}>或从模板素材库选用（{template.mediaAssets.length}）</div>

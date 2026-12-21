@@ -14,6 +14,7 @@ import { Assets } from '../db';
 import { imageSize } from '../export/imageSize';
 import { formatFetchError, proxyFetch } from '../httpProxy';
 import { loadModelConfig, type ProviderConfig } from '../llm';
+import type { StyleReferenceImage } from './templateStyle';
 
 export interface GeneratedImageAsset {
   id: string;
@@ -79,14 +80,33 @@ function pickAspectRatio(w?: number, h?: number): '16:9' | '4:3' | '1:1' | '3:4'
   return '1:1';
 }
 
-function buildVisualPrompt(rawPrompt: string, theme?: Theme): string {
-  const palette = theme
-    ? `Color palette: primary #${theme.colors.primary}, accent #${theme.colors.accent}, light clean surface #${theme.colors.background}.`
+function buildVisualPrompt(
+  rawPrompt: string,
+  opts: {
+    theme?: Theme;
+    styleGuide?: string;
+    hasRefImages?: boolean;
+    kind?: 'illustration' | 'icon';
+    variationHint?: string;
+  },
+): string {
+  const palette = opts.theme
+    ? `Color palette: primary #${opts.theme.colors.primary}, accent #${opts.theme.colors.accent}, light clean surface #${opts.theme.colors.background}.`
+    : '';
+  const kindRule =
+    opts.kind === 'icon'
+      ? 'Asset type: single centered modern enterprise UI icon / 3D badge with generous clean margins, clean pure or subtly tinted background, sharp silhouette, suitable for a PowerPoint slide icon.'
+      : 'Asset type: modern enterprise presentation visual illustration, crisp lighting, high contrast, uncluttered composition.';
+  const refRule = opts.hasRefImages
+    ? 'STYLE REFERENCE: Follow the attached template reference image(s) closely for artistic style, color grading, material finish, lighting, and graphic language. Create a brand-new subject matching the prompt; DO NOT copy any text, logos, or layout from the reference.'
     : '';
   return [
     rawPrompt.trim(),
+    opts.styleGuide ?? '',
     palette,
-    'Style: modern enterprise presentation visual illustration, clean minimalist 3D / editorial vector aesthetic, crisp lighting, high contrast, uncluttered composition.',
+    kindRule,
+    refRule,
+    opts.variationHint ?? '',
     'STRICT: DO NOT render any text, letters, numbers, labels, watermarks, or UI words inside the image.',
   ]
     .filter(Boolean)
@@ -99,6 +119,10 @@ export async function generateProjectImage(opts: {
   width?: number;
   height?: number;
   theme?: Theme;
+  styleGuide?: string;
+  referenceImages?: StyleReferenceImage[];
+  kind?: 'illustration' | 'icon';
+  variationHint?: string;
   signal?: AbortSignal;
 }): Promise<GeneratedImageAsset | null> {
   const picked = resolveImageModel();
@@ -106,8 +130,15 @@ export async function generateProjectImage(opts: {
 
   const { provider, model, key } = picked;
   const base = provider.baseUrl.replace(/\/+$/, '');
-  const aspectRatio = pickAspectRatio(opts.width, opts.height);
-  const fullPrompt = buildVisualPrompt(opts.prompt, opts.theme);
+  const aspectRatio = opts.kind === 'icon' ? '1:1' : pickAspectRatio(opts.width, opts.height);
+  const refs = (opts.referenceImages ?? []).slice(0, 2);
+  const fullPrompt = buildVisualPrompt(opts.prompt, {
+    theme: opts.theme,
+    styleGuide: opts.styleGuide,
+    hasRefImages: refs.length > 0 && provider.type === 'gemini',
+    kind: opts.kind,
+    variationHint: opts.variationHint,
+  });
   const timeoutMs = Math.max(provider.timeoutMs ?? 90_000, 90_000);
 
   const ctrl = new AbortController();
@@ -122,8 +153,12 @@ export async function generateProjectImage(opts: {
     if (provider.type === 'gemini') {
       const cleanModel = model.replace(/^models\//, '');
       const url = `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+      const parts: Record<string, unknown>[] = refs.map((r) => ({
+        inlineData: { mimeType: r.mimeType, data: r.dataBase64 },
+      }));
+      parts.push({ text: fullPrompt });
       const body: Record<string, unknown> = {
-        contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+        contents: [{ role: 'user', parts }],
         generationConfig: {
           responseModalities: ['IMAGE'],
           imageConfig: { aspectRatio },
@@ -225,5 +260,59 @@ export async function generateProjectImage(opts: {
     width: dims.w,
     height: dims.h,
     model: `${provider.id}:${model}`,
+  };
+}
+
+const VARIATION_DIRECTIONS = [
+  'Composition Variation A: balanced hero focal point, crisp studio lighting, strong foreground depth.',
+  'Composition Variation B: dynamic angled isometric / architectural perspective with subtle glowing data accents.',
+  'Composition Variation C: refined minimalist frosted-glass editorial aesthetic, generous clean negative space, subtle depth.',
+  'Composition Variation D: sleek macro close-up geometric abstraction with luminous gradients.',
+];
+
+/** 并发生成多组差异化视觉备选（默认 3 张），供用户在画布上自由挑选替换或忽略 */
+export async function generateProjectImageVariants(opts: {
+  projectId: string;
+  prompt: string;
+  count?: number;
+  width?: number;
+  height?: number;
+  theme?: Theme;
+  styleGuide?: string;
+  referenceImages?: StyleReferenceImage[];
+  kind?: 'illustration' | 'icon';
+  signal?: AbortSignal;
+}): Promise<{ variants: GeneratedImageAsset[]; errors: string[]; model: string | null }> {
+  const picked = resolveImageModel();
+  if (!picked) {
+    return { variants: [], errors: ['当前未检测到可用生图模型'], model: null };
+  }
+  const n = Math.max(1, Math.min(4, opts.count ?? 3));
+  const settled = await Promise.allSettled(
+    Array.from({ length: n }, (_, idx) =>
+      generateProjectImage({
+        projectId: opts.projectId,
+        prompt: opts.prompt,
+        width: opts.width,
+        height: opts.height,
+        theme: opts.theme,
+        styleGuide: opts.styleGuide,
+        referenceImages: opts.referenceImages,
+        kind: opts.kind,
+        variationHint: VARIATION_DIRECTIONS[idx % VARIATION_DIRECTIONS.length],
+        signal: opts.signal,
+      }),
+    ),
+  );
+  const variants: GeneratedImageAsset[] = [];
+  const errors: string[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value) variants.push(r.value);
+    else if (r.status === 'rejected') errors.push((r.reason as Error)?.message ?? String(r.reason));
+  }
+  return {
+    variants,
+    errors,
+    model: `${picked.provider.id}:${picked.model}`,
   };
 }

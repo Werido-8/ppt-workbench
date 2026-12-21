@@ -22,7 +22,8 @@ import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
-import { generateProjectImage, resolveImageModel } from './gen/imageGen';
+import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
+import { extractTemplateVisualDNA } from './gen/templateStyle';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -576,6 +577,7 @@ export async function registerRoutes(app: FastifyInstance) {
         prompt: z.string().min(2, '请输入画面描述').max(1000),
         width: z.coerce.number().int().min(128).max(2048).optional(),
         height: z.coerce.number().int().min(128).max(2048).optional(),
+        kind: z.enum(['illustration', 'icon']).optional(),
       })
       .safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
@@ -583,15 +585,68 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: '当前未检测到可用生图模型（如 gemini-3.1-flash-image / gemini-nano-banana-3），请在配置页勾选后重试' });
     }
     try {
+      const tpl = getTemplate(p.deck?.templateId ?? p.templateId ?? p.brief?.templateId);
+      const dna = tpl ? extractTemplateVisualDNA(tpl) : null;
       const asset = await generateProjectImage({
         projectId: id,
         prompt: b.data.prompt,
         width: b.data.width ?? 640,
         height: b.data.height ?? 360,
-        theme: p.deck?.theme,
+        theme: p.deck?.theme ?? tpl?.theme,
+        styleGuide: dna?.illustrationStyleGuide,
+        referenceImages: dna?.referenceImages,
+        kind: b.data.kind,
       });
       if (!asset) return reply.code(502).send({ error: '生图模型未返回有效图片' });
       return { ok: true, ...asset };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  /** 为选中的图片/图标元素并发生成 3 组差异化备选（自动继承参考模板视觉风格），供用户挑选替换或忽略 */
+  app.post('/api/projects/:id/ai/image-variants', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        prompt: z.string().min(2, '请输入画面描述').max(1200),
+        count: z.coerce.number().int().min(1).max(4).default(3),
+        width: z.coerce.number().int().min(64).max(2048).optional(),
+        height: z.coerce.number().int().min(64).max(2048).optional(),
+        kind: z.enum(['illustration', 'icon']).optional(),
+        templateId: z.string().optional(),
+      })
+      .safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    if (!resolveImageModel()) {
+      return reply.code(400).send({ error: '当前未检测到可用生图模型（如 gemini-3.1-flash-image / gemini-nano-banana-3），请在配置页勾选后重试' });
+    }
+    try {
+      const tpl = getTemplate(b.data.templateId ?? p.deck?.templateId ?? p.templateId ?? p.brief?.templateId);
+      const dna = tpl ? extractTemplateVisualDNA(tpl) : null;
+      const res = await generateProjectImageVariants({
+        projectId: id,
+        prompt: b.data.prompt,
+        count: b.data.count,
+        width: b.data.width ?? 640,
+        height: b.data.height ?? 360,
+        theme: p.deck?.theme ?? tpl?.theme,
+        styleGuide: dna?.illustrationStyleGuide,
+        referenceImages: dna?.referenceImages,
+        kind: b.data.kind,
+      });
+      if (!res.variants.length) {
+        return reply.code(502).send({ error: res.errors[0] || '生图模型未返回有效图片，请重试' });
+      }
+      return {
+        ok: true,
+        variants: res.variants,
+        errors: res.errors,
+        model: res.model,
+        templateName: tpl?.name ?? null,
+      };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }

@@ -58,9 +58,20 @@ export function Workbench({ projectId }: { projectId: string }) {
   });
 
   const updatedAt = useRef<string>('');
+  const [pendingImagePrompt, setPendingImagePrompt] = useState<string | null>(null);
   const cfg = useAsync(() => api.config(), []);
   const state = useEditor();
   const { deck, dirty, past, future, proposal, zoom } = state;
+
+  useEffect(() => {
+    const onRegen = (e: Event) => {
+      const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt || '重新生成一张贴合本页主题与参考模板风格的高质感配图';
+      setTab('ai');
+      setPendingImagePrompt(prompt);
+    };
+    window.addEventListener('pptw:ai-regen-image', onRegen);
+    return () => window.removeEventListener('pptw:ai-regen-image', onRegen);
+  }, []);
 
   const toggleNotes = () => {
     setNotesOpen((v) => {
@@ -761,7 +772,13 @@ export function Workbench({ projectId }: { projectId: string }) {
               检查
             </button>
           </div>
-          {tab === 'ai' ? <AiPanel activeModel={cfg.data?.activeModel ?? null} /> : null}
+          {tab === 'ai' ? (
+            <AiPanel
+              activeModel={cfg.data?.activeModel ?? null}
+              pendingImagePrompt={pendingImagePrompt}
+              onConsumeImagePrompt={() => setPendingImagePrompt(null)}
+            />
+          ) : null}
           {tab === 'props' ? <Inspector template={template} /> : null}
           {tab === 'check' ? <CheckPanel libreoffice={!!cfg.data?.libreoffice} onIssues={(iss) => setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)))} /> : null}
         </div>

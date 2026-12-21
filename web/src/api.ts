@@ -269,8 +269,19 @@ export const api = {
   deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),
   aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck, attachments?: EditAttachment[]) =>
     req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck, attachments }),
-  generateAiImage: (id: string, prompt: string, width = 640, height = 360) =>
-    req<{ ok: boolean; id: string; url: string; filename: string; width: number; height: number; model: string }>('POST', `/api/projects/${id}/ai/image`, { prompt, width, height }),
+  generateAiImage: (id: string, prompt: string, width = 640, height = 360, kind?: 'illustration' | 'icon') =>
+    req<{ ok: boolean; id: string; url: string; filename: string; width: number; height: number; model: string }>('POST', `/api/projects/${id}/ai/image`, { prompt, width, height, kind }),
+  generateAiImageVariants: (
+    id: string,
+    body: { prompt: string; count?: number; width?: number; height?: number; kind?: 'illustration' | 'icon'; templateId?: string },
+  ) =>
+    req<{
+      ok: boolean;
+      variants: { id: string; url: string; filename: string; width: number; height: number; model: string }[];
+      errors: string[];
+      model: string | null;
+      templateName?: string | null;
+    }>('POST', `/api/projects/${id}/ai/image-variants`, body),
   applyTemplate: (id: string, templateId: string, deck: Deck) => req<{ ops: PatchOp[] }>('POST', `/api/projects/${id}/apply-template`, { templateId, deck }),
   check: (id: string, deck: Deck, render = false, ai = false) => {
     const qs = new URLSearchParams();
