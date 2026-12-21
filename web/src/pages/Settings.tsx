@@ -3,7 +3,22 @@ import { Modal, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { api } from '../api';
-import type { AppConfig, Pipeline, ProviderInfo, SkillInfo } from '../api';
+import type { AppConfig, Pipeline, ProviderInfo, ReasoningEffort, SkillInfo } from '../api';
+
+const REASONING_OPTIONS: { value: ReasoningEffort; label: string }[] = [
+  { value: 'auto', label: '模型默认' },
+  { value: 'none', label: '关闭 (极速)' },
+  { value: 'low', label: '低 (轻量)' },
+  { value: 'medium', label: '中 (均衡)' },
+  { value: 'high', label: '高 (深度)' },
+];
+const REASONING_LABEL: Record<ReasoningEffort, string> = {
+  auto: '默认',
+  none: '关闭',
+  low: '低推理',
+  medium: '中推理',
+  high: '高推理',
+};
 import './pages.css';
 
 const SRC: Record<string, string> = { workspace: '工作区已有', builtin: '内置', custom: '自定义' };
@@ -154,7 +169,17 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
   const setRoute = async (task: string, ref: string) => {
     try {
       await api.saveRouting({ ...cfg.routing, [task]: ref || null });
-      toast('默认路由已更新');
+      toast('配置已更新');
+      reload();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
+  const setGlobalReasoning = async (r: ReasoningEffort) => {
+    try {
+      await api.saveRouting(cfg.routing, r);
+      toast(`已切换推理能力：${REASONING_LABEL[r]}`);
       reload();
     } catch (e) {
       toastError(e);
@@ -224,7 +249,14 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
                     <b>{p.name}</b>
                     <div className="faint mono">{p.id}</div>
                   </td>
-                  <td><span className="tag">{p.type}</span></td>
+                  <td>
+                    <span className="tag">{p.type}</span>
+                    {p.reasoningEffort && p.reasoningEffort !== 'auto' ? (
+                      <div style={{ marginTop: 4 }}>
+                        <span className="tag brand">{REASONING_LABEL[p.reasoningEffort]}</span>
+                      </div>
+                    ) : null}
+                  </td>
                   <td className="mono" style={{ wordBreak: 'break-all', maxWidth: 260 }}>{p.baseUrl}</td>
                   <td>
                     {p.models.map((m) => {
@@ -310,6 +342,16 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
               options={[{ value: '', label: '跟随默认' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
             />
           </div>
+          <div className="routing-field">
+            <label><Icon name="sparkles" size={13} />推理能力</label>
+            <Select
+              size="sm"
+              style={{ flex: 1 }}
+              value={cfg.reasoningEffort ?? 'auto'}
+              onChange={(v) => setGlobalReasoning(v as ReasoningEffort)}
+              options={REASONING_OPTIONS}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -336,6 +378,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
   const [clearKey, setClearKey] = useState(false);
   const [noAuth, setNoAuth] = useState(initial?.noAuth ?? false);
   const [jsonMode, setJsonMode] = useState(initial?.jsonMode ?? true);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(initial?.reasoningEffort ?? 'auto');
   const [modelsText, setModelsText] = useState(initial?.models.join('\n') ?? '');
   const [discovered, setDiscovered] = useState<{ id: string; label?: string }[]>([]);
   const [modelFilter, setModelFilter] = useState('');
@@ -435,6 +478,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         noAuth,
         model: parsedModels[0],
         jsonMode,
+        reasoningEffort,
       });
       setTestRes({ ok: true, text: `连通 · ${r.ms} ms · ${r.reply}` });
     } catch (e) {
@@ -465,6 +509,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         clearApiKey: clearKey || undefined,
         noAuth,
         jsonMode,
+        reasoningEffort,
         models: parsedModels,
         setAsDefault,
       });
@@ -540,7 +585,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="field" style={{ width: 170 }}>
+        <div className="field" style={{ width: 155 }}>
           <label><Icon name="sliders" size={13} />接口协议</label>
           <Select
             value={type}
@@ -550,6 +595,14 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
               { value: 'gemini', label: 'Google Gemini' },
               { value: 'anthropic', label: 'Anthropic' },
             ]}
+          />
+        </div>
+        <div className="field" style={{ width: 135 }}>
+          <label><Icon name="sparkles" size={13} />推理能力</label>
+          <Select
+            value={reasoningEffort}
+            onChange={(v) => setReasoningEffort(v as ReasoningEffort)}
+            options={REASONING_OPTIONS}
           />
         </div>
       </div>

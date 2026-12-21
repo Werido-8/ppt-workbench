@@ -245,9 +245,27 @@ export async function fillSingleNativeSlide(
       maxChars: s.maxChars,
       sample: s.sampleText,
     }));
+    const layoutElements = slide.elements
+      .filter((e) => !(e.w >= 1150 && e.h >= 650 && !e.slotId))
+      .map((e) => ({
+        id: e.id,
+        ...(e.slotId ? { slotId: e.slotId } : {}),
+        type: e.type,
+        role: e.role,
+        name: e.name,
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        w: Math.round(e.w),
+        h: Math.round(e.h),
+        ...(e.type === 'shape' ? { shape: e.shape, fill: e.fill } : {}),
+        ...((e.type === 'text' || e.type === 'shape') && e.text ? { text: e.text.slice(0, 40) } : {}),
+      }));
     const chartSpec = chartSlots.map((s) => ({ slotId: s.slotId, sample: s.sampleText }));
     const res = await chatJson<{
       slots?: Record<string, string>;
+      removeIds?: string[];
+      adjust?: { id: string; x?: number; y?: number; w?: number; h?: number; fontSize?: number; fill?: string | null }[];
+      addElements?: Record<string, unknown>[];
       charts?: Record<string, { title?: string; categories: string[]; series: { name: string; values: number[] }[] }>;
       tables?: Record<string, string[][]>;
       notes?: string;
@@ -256,20 +274,21 @@ export async function fillSingleNativeSlide(
       [
         {
           role: 'system',
-          content: `你是企业级 PPT 精准填槽专家。根据本页大纲与参考资料，为企业原生模板页的每个槽位生成高信息密度、克制专业的中文内容。
-输出严格 JSON：{"slots":{"slotId":"新文本",...},"charts":{"slotId":{"title":"...","categories":[...],"series":[{"name":"...","values":[...]}]}},"tables":{"slotId":[["表头1","表头2"],["值1","值2"]]},"notes":"演讲者备注"}。
+          content: `你是企业级 PPT 精准排版与填槽专家。模板仅作为设计参考而非一比一死板还原，请根据本页大纲动态适配模板结构。
+输出严格 JSON：{"slots":{"slotId":"新文本",...},"removeIds":["多余空白元素id",...],"adjust":[{"id":"元素id","x":0,"y":0,"w":500,"h":60}],"addElements":[...],"charts":{...},"tables":{...},"notes":"演讲者备注"}。
 规则：
 1. 每个文本槽位长度严格不超过其 maxChars，不得残留模板示例词（如“一句话概括…”“步骤一：智能感知”）。
-2. 若大纲内容不足以填满所有槽位，多余槽位输出空字符串 ""，绝不编造虚假数据。
-3. 严禁输出 Markdown 符号（如 ** 或 #）。`,
+2. 若大纲内容少于模板槽位数（例如模板有 4 行 L4~L1 但内容只填 3 行，每行 4 个圆角胶囊只填 2 个，或 01~06 序号圈只填 4 个），禁止留空占位块！未使用的槽位设 ""，并务必把对应的空胶囊、多余序号标签、空卡片和孤立装饰线的 id 填入 "removeIds" 删除，再用 "adjust" 适当加宽或重排保留元素填补留白（画布 1280x720）。
+3. 若内容条目多于模板现有槽位，可通过 "adjust" 缩小间距并用 "addElements" 补充风格一致的文本/形状。
+4. 严禁输出 Markdown 符号（如 ** 或 #）。`,
         },
         {
           role: 'user',
-          content: `整份 PPT 标题：${opts.deckTitle}\n当前选用模板页：${proto.name}（${proto.description}）\n本页大纲：${JSON.stringify(content)}\n${opts.refsText ? `参考资料摘录：${opts.refsText.slice(0, 3000)}\n` : ''}\n待填文本槽位：\n${JSON.stringify(slotSpec, null, 1)}${chartSpec.length ? `\n待填图表槽位：${JSON.stringify(chartSpec)}` : ''}${tableSlots.length ? `\n待填表格槽位：${JSON.stringify(tableSlots.map((t) => ({ slotId: t.slotId, sample: t.sampleText })))}` : ''}`,
+          content: `整份 PPT 标题：${opts.deckTitle}\n当前选用模板页：${proto.name}（${proto.description}）\n本页大纲：${JSON.stringify(content)}\n${opts.refsText ? `参考资料摘录：${opts.refsText.slice(0, 3000)}\n` : ''}\n待填文本槽位：\n${JSON.stringify(slotSpec, null, 1)}\n页面所有可精简/可调整元素（id 可用于 removeIds 与 adjust）：\n${JSON.stringify(layoutElements)}${chartSpec.length ? `\n待填图表槽位：${JSON.stringify(chartSpec)}` : ''}${tableSlots.length ? `\n待填表格槽位：${JSON.stringify(tableSlots.map((t) => ({ slotId: t.slotId, sample: t.sampleText })))}` : ''}`,
         },
       ],
       (v) => (!v || typeof v !== 'object' ? '返回必须是 JSON 对象' : null),
-      { temperature: 0.35, maxTokens: 4000 },
+      { temperature: 0.35, maxTokens: 5000 },
     );
 
     const bySlot = new Map<string, SlideElement>();
@@ -280,6 +299,66 @@ export async function fillSingleNativeSlide(
       if (!el) continue;
       const val = res.slots?.[sl.slotId];
       setElementText(el, typeof val === 'string' ? val.trim() : '');
+    }
+
+    // 1) 根据模型判断动态清理多余空白元素 / 孤立序号或装饰框
+    if (Array.isArray(res.removeIds) && res.removeIds.length) {
+      const rm = new Set(res.removeIds.map(String));
+      slide.elements = slide.elements.filter((e) => !rm.has(e.id) && !(e.ooxmlId && rm.has(e.ooxmlId)));
+    }
+
+    // 2) 自动清理明确被置空且原本携带示例文字的孤立文本/胶囊槽位
+    const clearedSlotIds = new Set(
+      textSlots
+        .filter((sl) => {
+          const el = bySlot.get(sl.slotId);
+          return el && (el.type === 'text' || el.type === 'shape') && !el.text?.trim() && (sl.sampleText ?? '').trim().length > 0;
+        })
+        .map((sl) => sl.slotId),
+    );
+    if (clearedSlotIds.size) {
+      slide.elements = slide.elements.filter((e) => {
+        if (!e.slotId || !clearedSlotIds.has(e.slotId)) return true;
+        if (e.type === 'text') return false;
+        // 形状如果内部没有叠放其他非空元素，也作为孤立空胶囊一并清理
+        const hasChildText = slide.elements.some(
+          (other) =>
+            other.id !== e.id &&
+            (other.type === 'text' || other.type === 'shape') &&
+            Boolean(other.text?.trim()) &&
+            other.x < e.x + e.w &&
+            other.x + other.w > e.x &&
+            other.y < e.y + e.h &&
+            other.y + other.h > e.y,
+        );
+        return hasChildText;
+      });
+    }
+
+    // 3) 动态调整保留元素位置尺寸以填补空白或匹配内容密度
+    if (Array.isArray(res.adjust)) {
+      for (const adj of res.adjust) {
+        const el = slide.elements.find((e) => e.id === adj?.id || (e.ooxmlId && e.ooxmlId === adj?.id));
+        if (!el) continue;
+        if (typeof adj.x === 'number' && Number.isFinite(adj.x)) el.x = Math.max(-200, Math.min(1260, adj.x));
+        if (typeof adj.y === 'number' && Number.isFinite(adj.y)) el.y = Math.max(-200, Math.min(700, adj.y));
+        if (typeof adj.w === 'number' && Number.isFinite(adj.w)) el.w = Math.max(8, Math.min(1400, adj.w));
+        if (typeof adj.h === 'number' && Number.isFinite(adj.h)) el.h = Math.max(4, Math.min(800, adj.h));
+        if (typeof adj.fontSize === 'number' && Number.isFinite(adj.fontSize) && (el.type === 'text' || el.type === 'shape') && el.style) {
+          el.style.fontSize = Math.max(9, Math.min(72, adj.fontSize));
+        }
+        if (adj.fill !== undefined && el.type === 'shape') {
+          el.fill = adj.fill;
+        }
+      }
+    }
+
+    // 4) 内容超出模板容量时支持补充风格一致的元素
+    if (Array.isArray(res.addElements)) {
+      for (const rawEl of res.addElements.slice(0, 12)) {
+        if (!rawEl || typeof rawEl !== 'object' || !['text', 'shape'].includes(String(rawEl.type))) continue;
+        slide.elements.push({ ...rawEl, id: newId('e') } as SlideElement);
+      }
     }
 
     for (const sl of chartSlots) {

@@ -106,6 +106,16 @@ describe('Patch 与范围校验', () => {
     ]);
     expect(v).toHaveLength(2);
   });
+  it('页面范围：允许 AI 修改或删除模板中 locked 元素（不锁死 AI 能力）', () => {
+    const d2: Deck = structuredClone(deck);
+    const target = d2.slides[3].elements[0];
+    target.locked = true;
+    const v = checkScope(d2, { type: 'slide', slideId: d2.slides[3].id }, [
+      { op: 'update_element', slideId: d2.slides[3].id, elementId: target.id, set: { w: 400 } },
+      { op: 'remove_element', slideId: d2.slides[3].id, elementId: target.id },
+    ]);
+    expect(v).toHaveLength(0);
+  });
   it('禁止修改 id/type；引用不存在的元素被拒绝', () => {
     const v = checkScope(deck, { type: 'deck' }, [
       { op: 'update_element', slideId: s.id, elementId: a.id, set: { id: 'x' } },

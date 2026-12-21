@@ -88,6 +88,16 @@ export interface SkillInfo {
   description: string;
 }
 
+export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
+
+export interface EditAttachment {
+  id?: string;
+  filename: string;
+  kind: 'image' | 'text';
+  url?: string;
+  excerpt?: string;
+}
+
 export interface ProviderInfo {
   id: string;
   name: string;
@@ -97,6 +107,7 @@ export interface ProviderInfo {
   apiKeyEnv: string | null;
   noAuth: boolean;
   jsonMode: boolean;
+  reasoningEffort: ReasoningEffort;
   hasKey: boolean;
   keyPreview: string | null;
   configured: boolean;
@@ -113,12 +124,14 @@ export interface SaveProviderInput {
   noAuth?: boolean;
   models: string[];
   jsonMode?: boolean;
+  reasoningEffort?: ReasoningEffort;
   setAsDefault?: boolean;
 }
 
 export interface AppConfig {
   providers: ProviderInfo[];
   routing: Record<string, string>;
+  reasoningEffort: ReasoningEffort;
   activeModel: string | null;
   libreoffice: boolean;
   maxUploadMb: number;
@@ -209,9 +222,10 @@ export const api = {
   config: () => req<AppConfig>('GET', '/api/config'),
   saveProvider: (p: SaveProviderInput) => req<{ ok: boolean; provider: ProviderInfo; activeModel: string | null; routing: Record<string, string> }>('POST', '/api/models/providers', p),
   deleteProvider: (id: string) => req<{ ok: boolean; activeModel: string | null; routing: Record<string, string> }>('DELETE', `/api/models/providers/${encodeURIComponent(id)}`),
-  saveRouting: (routing: Record<string, string | null>) => req<{ ok: boolean; routing: Record<string, string>; activeModel: string | null }>('PUT', '/api/models/routing', { routing }),
+  saveRouting: (routing: Record<string, string | null>, reasoningEffort?: ReasoningEffort) =>
+    req<{ ok: boolean; routing: Record<string, string>; reasoningEffort: ReasoningEffort; activeModel: string | null }>('PUT', '/api/models/routing', { routing, reasoningEffort }),
   testModel: (ref: string) => req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { ref }),
-  testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean }) =>
+  testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean; reasoningEffort?: ReasoningEffort }) =>
     req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { draft }),
   discoverModels: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean }) =>
     req<{ ok: boolean; models: { id: string; label?: string }[] }>('POST', '/api/models/discover', draft),
@@ -240,7 +254,8 @@ export const api = {
   deleteProject: (id: string) => req('DELETE', `/api/projects/${id}`),
   uploadFiles: (id: string, files: File[]) => upload<({ id: string; filename: string; kind: string; chars: number; url: string } | { filename: string; error: string })[]>(`/api/projects/${id}/uploads`, files),
   deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),
-  aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck) => req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck }),
+  aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck, attachments?: EditAttachment[]) =>
+    req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck, attachments }),
   applyTemplate: (id: string, templateId: string, deck: Deck) => req<{ ops: PatchOp[] }>('POST', `/api/projects/${id}/apply-template`, { templateId, deck }),
   check: (id: string, deck: Deck, render = false) => req<{ issues: Issue[]; renders?: string[]; renderError?: string }>('POST', `/api/projects/${id}/check${render ? '?render=1' : ''}`, { deck }),
   versions: (id: string) => req<{ id: number; label: string; source: string; slides: number; createdAt: string }[]>('GET', `/api/projects/${id}/versions`),

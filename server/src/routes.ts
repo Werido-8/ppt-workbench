@@ -6,7 +6,7 @@ import type { Deck, EditScope, Outline } from '@pptw/core';
 import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
-import { deleteProvider, discoverModels, getLlm, getLlmByRef, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
+import { deleteProvider, discoverModels, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
 import {
   deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
@@ -83,6 +83,7 @@ export async function registerRoutes(app: FastifyInstance) {
     return {
       providers: providerStatus(),
       routing: getRouting(),
+      reasoningEffort: getReasoningEffort(),
       activeModel: llm?.label ?? null,
       libreoffice: await isLibreOfficeAvailable(),
       maxUploadMb: MAX_UPLOAD_MB,
@@ -102,13 +103,14 @@ export async function registerRoutes(app: FastifyInstance) {
       noAuth: z.boolean().optional(),
       models: z.array(z.string().min(1)).min(1),
       jsonMode: z.boolean().optional(),
+      reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).optional(),
       timeoutMs: z.number().int().min(5000).max(600000).optional(),
       setAsDefault: z.boolean().optional(),
     });
     try {
       const provider = saveProvider(Body.parse(req.body));
       const llm = getLlm('default');
-      return { ok: true, provider, activeModel: llm?.label ?? null, routing: getRouting() };
+      return { ok: true, provider, activeModel: llm?.label ?? null, routing: getRouting(), reasoningEffort: getReasoningEffort() };
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -118,14 +120,18 @@ export async function registerRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     if (!deleteProvider(id)) return notFound(reply, '模型供应商');
     const llm = getLlm('default');
-    return { ok: true, activeModel: llm?.label ?? null, routing: getRouting() };
+    return { ok: true, activeModel: llm?.label ?? null, routing: getRouting(), reasoningEffort: getReasoningEffort() };
   });
 
   app.put('/api/models/routing', async (req) => {
-    const Body = z.object({ routing: z.record(z.string(), z.string().nullable()) });
-    const routing = saveRouting(Body.parse(req.body).routing);
+    const Body = z.object({
+      routing: z.record(z.string(), z.string().nullable()),
+      reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).optional(),
+    });
+    const parsed = Body.parse(req.body);
+    const saved = saveRouting(parsed.routing, parsed.reasoningEffort);
     const llm = getLlm('default');
-    return { ok: true, routing, activeModel: llm?.label ?? null };
+    return { ok: true, routing: saved.routing, reasoningEffort: saved.reasoningEffort, activeModel: llm?.label ?? null };
   });
 
   app.post('/api/models/test', async (req, reply) => {
@@ -141,6 +147,7 @@ export async function registerRoutes(app: FastifyInstance) {
           noAuth: z.boolean().optional(),
           model: z.string().min(1),
           jsonMode: z.boolean().optional(),
+          reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).optional(),
         })
         .optional(),
     });
@@ -554,13 +561,47 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);
     if (!p) return notFound(reply);
-    const b = z.object({ scope: ScopeSchema, instruction: z.string().min(1).max(2000), deck: z.any().optional() }).safeParse(req.body);
+    const b = z
+      .object({
+        scope: ScopeSchema,
+        instruction: z.string().min(1).max(4000),
+        deck: z.any().optional(),
+        attachments: z
+          .array(
+            z.object({
+              id: z.string().optional(),
+              filename: z.string().max(180),
+              kind: z.enum(['image', 'text']),
+              url: z.string().optional(),
+              excerpt: z.string().max(20000).optional(),
+            }),
+          )
+          .optional(),
+      })
+      .safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message });
     const deck = (b.data.deck as Deck) ?? p.deck;
     if (!deck) return reply.code(400).send({ error: '项目还没有幻灯片' });
     try {
-      const assets = Assets.list(id).filter((a) => a.kind === 'image').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
-      return await proposeEdit({ deck, scope: b.data.scope, instruction: b.data.instruction, assets, projectId: id });
+      const allAssets = Assets.list(id);
+      const assets = allAssets.filter((a) => a.kind === 'image').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      const resolvedAttachments = (b.data.attachments ?? []).map((att) => {
+        const matched = att.id ? allAssets.find((a) => a.id === att.id) : undefined;
+        return {
+          filename: att.filename,
+          kind: att.kind,
+          url: att.url ?? (matched ? `/assets/${id}/${matched.stored}` : undefined),
+          excerpt: att.excerpt ?? matched?.text ?? undefined,
+        };
+      });
+      return await proposeEdit({
+        deck,
+        scope: b.data.scope,
+        instruction: b.data.instruction,
+        assets,
+        attachments: resolvedAttachments,
+        projectId: id,
+      });
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }

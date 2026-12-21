@@ -8,6 +8,7 @@ import path from 'node:path';
 import { MODEL_CONFIG_FILE } from './config';
 
 export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'style';
+export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
 
 export interface ProviderConfig {
   id: string;
@@ -22,6 +23,7 @@ export interface ProviderConfig {
   noAuth?: boolean;
   models: string[];
   jsonMode?: boolean; // 是否支持 response_format: json_object
+  reasoningEffort?: ReasoningEffort;
   timeoutMs?: number;
   headers?: Record<string, string>;
 }
@@ -29,6 +31,7 @@ export interface ProviderConfig {
 export interface ModelConfig {
   providers: ProviderConfig[];
   routing: Partial<Record<Task, string>>; // "providerId:model"
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface ChatMessage {
@@ -70,6 +73,7 @@ export function loadModelConfig(): ModelConfig {
       cfg: {
         providers: Array.isArray(raw.providers) ? raw.providers : [],
         routing: raw.routing && typeof raw.routing === 'object' ? raw.routing : {},
+        reasoningEffort: raw.reasoningEffort ?? 'auto',
       },
     };
   }
@@ -103,6 +107,10 @@ export function getRouting(): Partial<Record<Task, string>> {
   return { ...loadModelConfig().routing };
 }
 
+export function getReasoningEffort(): ReasoningEffort {
+  return loadModelConfig().reasoningEffort ?? 'auto';
+}
+
 export function providerStatus() {
   const cfg = loadModelConfig();
   return cfg.providers.map((p) => {
@@ -119,6 +127,7 @@ export function providerStatus() {
       apiKeyEnv: p.apiKeyEnv ?? null,
       noAuth: !!p.noAuth,
       jsonMode: p.jsonMode !== false,
+      reasoningEffort: (p.reasoningEffort ?? 'auto') as ReasoningEffort,
       hasKey: Boolean(stored || envVal),
       keyPreview,
       configured,
@@ -137,6 +146,7 @@ export interface SaveProviderInput {
   noAuth?: boolean;
   models: string[];
   jsonMode?: boolean;
+  reasoningEffort?: ReasoningEffort;
   timeoutMs?: number;
   setAsDefault?: boolean;
 }
@@ -166,6 +176,7 @@ export function saveProvider(input: SaveProviderInput): ReturnType<typeof provid
     baseUrl,
     models,
     jsonMode: input.jsonMode ?? true,
+    ...(input.reasoningEffort && input.reasoningEffort !== 'auto' ? { reasoningEffort: input.reasoningEffort } : {}),
     ...(nextApiKey ? { apiKey: nextApiKey } : {}),
     ...(input.apiKeyEnv?.trim() ? { apiKeyEnv: input.apiKeyEnv.trim() } : {}),
     ...(input.noAuth ? { noAuth: true } : {}),
@@ -207,15 +218,29 @@ export function deleteProvider(id: string): boolean {
   return true;
 }
 
-export function saveRouting(routing: Partial<Record<Task, string | null>>): Partial<Record<Task, string>> {
+const VALID_EFFORTS = new Set<ReasoningEffort>(['auto', 'none', 'low', 'medium', 'high']);
+
+export function saveRouting(
+  routing: Partial<Record<Task | 'reasoning', string | null>>,
+  reasoningEffort?: ReasoningEffort,
+): { routing: Partial<Record<Task, string>>; reasoningEffort: ReasoningEffort } {
   const cfg = structuredClone(loadModelConfig());
   const next: Partial<Record<Task, string>> = {};
   for (const [k, v] of Object.entries(routing)) {
+    if (k === 'reasoning') {
+      if (typeof v === 'string' && VALID_EFFORTS.has(v as ReasoningEffort)) {
+        cfg.reasoningEffort = v as ReasoningEffort;
+      }
+      continue;
+    }
     if (typeof v === 'string' && v.trim()) next[k as Task] = v.trim();
+  }
+  if (reasoningEffort && VALID_EFFORTS.has(reasoningEffort)) {
+    cfg.reasoningEffort = reasoningEffort;
   }
   cfg.routing = next;
   saveModelConfig(cfg);
-  return { ...cfg.routing };
+  return { routing: { ...cfg.routing }, reasoningEffort: cfg.reasoningEffort ?? 'auto' };
 }
 
 async function fetchJson(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal) {
@@ -232,10 +257,16 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs: number, sign
   }
 }
 
-function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
+function resolveEffort(p: ProviderConfig, globalEffort?: ReasoningEffort): ReasoningEffort {
+  if (p.reasoningEffort && p.reasoningEffort !== 'auto') return p.reasoningEffort;
+  return globalEffort && globalEffort !== 'auto' ? globalEffort : 'auto';
+}
+
+function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?: ReasoningEffort): LlmClient {
   const label = `${p.id}:${model}`;
   const timeout = p.timeoutMs ?? 120_000;
   const base = p.baseUrl.replace(/\/+$/, '');
+  const effort = resolveEffort(p, globalEffort);
   if (p.type === 'gemini') {
     return {
       label,
@@ -249,6 +280,10 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
           maxOutputTokens: o.maxTokens ?? 8000,
         };
         if (o.json && p.jsonMode !== false) generationConfig.responseMimeType = 'application/json';
+        if (effort === 'none') generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        else if (effort === 'low' || effort === 'medium' || effort === 'high') {
+          generationConfig.thinkingConfig = { thinkingLevel: effort.toUpperCase() };
+        }
         const body: Record<string, unknown> = { contents, generationConfig };
         if (sysText.trim()) body.systemInstruction = { parts: [{ text: sysText }] };
         const cleanModel = model.replace(/^models\//, '');
@@ -276,12 +311,19 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
       async chat(messages, o = {}) {
         const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
         const msgs = messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content }));
+        const reqBody: Record<string, unknown> = { model, max_tokens: o.maxTokens ?? 8000, temperature: o.temperature ?? 0.4, system, messages: msgs };
+        if (effort === 'low' || effort === 'medium' || effort === 'high') {
+          const budget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 10240;
+          reqBody.thinking = { type: 'enabled', budget_tokens: budget };
+          reqBody.max_tokens = Math.max(Number(reqBody.max_tokens), budget + 4000);
+          reqBody.temperature = 1; // Anthropic extended thinking requires temperature=1
+        }
         const data = await fetchJson(
           `${base}/v1/messages`,
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', ...(p.headers ?? {}) },
-            body: JSON.stringify({ model, max_tokens: o.maxTokens ?? 8000, temperature: o.temperature ?? 0.4, system, messages: msgs }),
+            body: JSON.stringify(reqBody),
           },
           timeout,
           o.signal,
@@ -295,6 +337,7 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
     async chat(messages, o = {}) {
       const body: Record<string, unknown> = { model, messages, temperature: o.temperature ?? 0.4, max_tokens: o.maxTokens ?? 8000 };
       if (o.json && p.jsonMode) body.response_format = { type: 'json_object' };
+      if (effort !== 'auto') body.reasoning_effort = effort;
       const data = await fetchJson(
         `${base}/chat/completions`,
         {
@@ -313,6 +356,7 @@ function makeClient(p: ProviderConfig, model: string, key: string): LlmClient {
 /** 按任务取当前默认/路由模型；未配置任何可用供应商时返回 null */
 export function getLlm(task: Task = 'default'): LlmClient | null {
   const cfg = loadModelConfig();
+  const globalEffort = cfg.reasoningEffort;
   const candidates = [cfg.routing[task], cfg.routing.default].filter(Boolean) as string[];
   for (const ref of candidates) {
     const [pid, ...rest] = ref.split(':');
@@ -321,11 +365,11 @@ export function getLlm(task: Task = 'default'): LlmClient | null {
     if (!p) continue;
     const key = keyFor(p);
     if (key === null) continue;
-    return makeClient(p, model || p.models[0], key);
+    return makeClient(p, model || p.models[0], key, globalEffort);
   }
   for (const p of cfg.providers) {
     const key = keyFor(p);
-    if (key !== null && p.models.length > 0) return makeClient(p, p.models[0], key);
+    if (key !== null && p.models.length > 0) return makeClient(p, p.models[0], key, globalEffort);
   }
   return null;
 }
@@ -337,7 +381,7 @@ export function getLlmByRef(ref: string): LlmClient | null {
   if (!p) return null;
   const key = keyFor(p);
   if (key === null) return null;
-  return makeClient(p, rest.join(':') || p.models[0], key);
+  return makeClient(p, rest.join(':') || p.models[0], key, cfg.reasoningEffort);
 }
 
 export interface DiscoveredModel {
@@ -412,7 +456,17 @@ export async function discoverModels(input: {
   return out.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
 }
 
-export function makeDraftClient(draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string; apiKeyEnv?: string; noAuth?: boolean; model: string; jsonMode?: boolean }): LlmClient | null {
+export function makeDraftClient(draft: {
+  id?: string;
+  type: 'openai' | 'anthropic' | 'gemini';
+  baseUrl: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  noAuth?: boolean;
+  model: string;
+  jsonMode?: boolean;
+  reasoningEffort?: ReasoningEffort;
+}): LlmClient | null {
   const cfg = loadModelConfig();
   const existing = draft.id ? cfg.providers.find((p) => p.id === draft.id) : undefined;
   const p: ProviderConfig = {
@@ -424,10 +478,11 @@ export function makeDraftClient(draft: { id?: string; type: 'openai' | 'anthropi
     noAuth: draft.noAuth,
     models: [draft.model.trim()],
     jsonMode: draft.jsonMode ?? true,
+    reasoningEffort: draft.reasoningEffort ?? existing?.reasoningEffort,
   };
   const key = keyFor(p);
   if (key === null || !p.baseUrl || !p.models[0]) return null;
-  return makeClient(p, p.models[0], key);
+  return makeClient(p, p.models[0], key, cfg.reasoningEffort);
 }
 
 /** 从模型输出中提取 JSON（兼容 ```json 代码块与前后多余文字） */

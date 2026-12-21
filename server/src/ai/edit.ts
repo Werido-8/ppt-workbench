@@ -13,12 +13,20 @@ import { CONTENT_RULES, LAYOUT_GUIDE, SLIDE_SCHEMA, skillBlock } from '../gen/pr
 import { fillSingleNativeSlide, formatNativeCatalog, matchTemplateSlide } from '../gen/nativeFill';
 import { offlineEdit } from './offlineEdit';
 
+export interface EditAttachment {
+  filename: string;
+  kind: 'image' | 'text';
+  url?: string;
+  excerpt?: string;
+}
+
 export interface EditRequest {
   projectId?: string;
   deck: Deck;
   scope: EditScope;
   instruction: string;
   assets?: { url: string; filename: string }[];
+  attachments?: EditAttachment[];
   skills?: string[];
 }
 
@@ -45,7 +53,7 @@ function capacity(e: TextElement): number {
 }
 
 function describeElement(e: SlideElement, full: boolean) {
-  const base: Record<string, unknown> = { id: e.id, type: e.type, role: e.role, name: e.name, x: e.x, y: e.y, w: e.w, h: e.h };
+  const base: Record<string, unknown> = { id: e.id, type: e.type, role: e.role, name: e.name, x: e.x, y: e.y, w: e.w, h: e.h, ...(e.locked ? { locked: true } : {}) };
   if (e.type === 'text') {
     base.text = full ? e.text : e.text.slice(0, 80);
     if (full) {
@@ -251,13 +259,24 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
     aiOps = r.ops as AiOp[];
   } else {
     const { text, allowed } = scopeText(deck, scope);
-    const assets = req.assets?.length ? `\n可用图片素材（替换图片时把 src 设为其 url）：\n${req.assets.map((a) => `- ${a.url}（${a.filename}）`).join('\n')}` : '';
+    const assets = req.assets?.length ? `\n可用图片素材（替换图片或插入图片时把 src 设为其 url）：\n${req.assets.map((a) => `- ${a.url}（${a.filename}）`).join('\n')}` : '';
+    const attachedTexts = (req.attachments ?? [])
+      .filter((a) => a.excerpt?.trim())
+      .map((a) => `【附带参考资料：${a.filename}】\n${a.excerpt!.slice(0, 6000)}`)
+      .join('\n\n');
+    const attachedImgs = (req.attachments ?? []).filter((a) => a.kind === 'image' && a.url);
+    const attImgBlock = attachedImgs.length
+      ? `\n用户本次粘贴/上传的图片素材（可直接用 add_element 插入 image 或 update_element 替换图片 src）：\n${attachedImgs.map((a) => `- ${a.url}（${a.filename}）`).join('\n')}`
+      : '';
     const messages: ChatMessage[] = [
       {
         role: 'system',
-        content: `你是企业 PPT 编辑助手，负责按用户指令对选中的对象做精准、最小化的修改。\n输出严格 JSON：{"summary":"用一两句话说明改了什么","ops":[…]}，不要输出其他文字。\n${OPS_DOC}\n\n修改范围限制：${allowed}\n\n${CONTENT_RULES}\n\n改写文本时，新文本长度不要超过该元素的 maxChars，必要时精简表达。\n版式列表（relayout_slide 使用）：\n${LAYOUT_GUIDE}\n${SLIDE_SCHEMA}${skillBlock(req.skills ?? ['exec-accurate-tech-writing'])}`,
+        content: `你是企业 PPT 编辑助手，负责按用户指令对选中的对象做精准、高质量的修改。\n输出严格 JSON：{"summary":"用一两句话说明改了什么","ops":[…]}，不要输出其他文字。\n${OPS_DOC}\n\n修改范围限制：${allowed}\n\n重要原则：模板元素仅作参考而非死板约束！页面范围内允许对任何模板元素（哪怕 locked=true）执行 update_element（调位置尺寸 x/y/w/h、内容、配色或 "locked":false）或 remove_element 删除。若发现多余空白胶囊/卡片/序号圈、孤立连线或元素遮挡文字，可直接删除空白容器并将保留的内容块加宽对齐。\n\n${CONTENT_RULES}\n\n改写文本时，新文本长度不要超过该元素的 maxChars，必要时精简表达。\n版式列表（relayout_slide 使用）：\n${LAYOUT_GUIDE}\n${SLIDE_SCHEMA}${skillBlock(req.skills ?? ['exec-accurate-tech-writing'])}`,
       },
-      { role: 'user', content: `${text}${assets}\n\n用户指令：${instruction}` },
+      {
+        role: 'user',
+        content: `${text}${assets}${attImgBlock}${attachedTexts ? `\n\n${attachedTexts}` : ''}\n\n用户指令：${instruction}`,
+      },
     ];
     const res = await chatJson<{ summary: string; ops: AiOp[] }>(llm, messages, (v) => (!v || !Array.isArray(v.ops) ? '缺少 ops 数组' : null), { temperature: 0.3 });
     summary = res.summary ?? '';

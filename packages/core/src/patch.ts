@@ -43,10 +43,6 @@ export function checkScope(deck: Deck, scope: EditScope, ops: PatchOp[]): ScopeV
       bad('不允许修改元素 id 或类型');
     }
     if (o.op === 'update_slide' && Object.keys(o.set ?? {}).some((k) => !SLIDE_SET_KEYS.has(k))) bad('update_slide 只能修改背景、备注、版式、母版显示');
-    if ((o.op === 'update_element' || o.op === 'remove_element') && scope.type !== 'deck') {
-      const el = deck.slides.find((x) => x.id === o.slideId)?.elements.find((e) => e.id === o.elementId);
-      if (el?.locked) bad(`元素「${el.name ?? el.id}」已锁定`);
-    }
     if (scope.type === 'deck') return;
     if (scope.type === 'slide') {
       if (!SLIDE_OPS.has(o.op)) return bad(`页面范围内不允许 ${o.op}`);

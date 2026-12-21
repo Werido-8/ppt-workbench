@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EditScope } from '@pptw/core';
 import { applyPatch, checkScope } from '@pptw/core';
-import { api } from '../api';
+import { api, type EditAttachment } from '../api';
+import { Icon } from '../components/Icons';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { navigate, toast, toastError } from '../ui';
 import { currentSlide, useEditor } from './store';
@@ -12,6 +13,7 @@ interface Msg {
   text: string;
   meta?: string;
   opsCount?: number;
+  attachments?: { filename: string; kind: 'image' | 'text' }[];
 }
 
 interface ActionCard {
@@ -168,6 +170,10 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
   const { deck, selected, slideId, proposal, projectId } = state;
   const [mode, setMode] = useState<'auto' | EditScope['type']>('auto');
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<(EditAttachment & { key: string; chars?: number })[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>(() => {
     try {
@@ -204,18 +210,133 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
         ? `第 ${deck ? deck.slides.findIndex((s) => s.id === slideId) + 1 : 0} 页（整页）`
         : `整份演示（${deck?.slides.length ?? 0} 页）`;
 
-  const send = async (text: string) => {
-    if (!deck || !scope || !text.trim() || busy) return;
+  const attachFiles = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList);
+    if (!arr.length || uploading) return;
+    setUploading(true);
+    try {
+      const res = await api.uploadFiles(projectId, arr);
+      const next: (EditAttachment & { key: string; chars?: number })[] = [];
+      for (const item of res) {
+        if ('error' in item) {
+          toastError(new Error(`${item.filename}：${item.error}`));
+          continue;
+        }
+        next.push({
+          key: item.id,
+          id: item.id,
+          filename: item.filename,
+          kind: item.kind === 'image' ? 'image' : 'text',
+          url: item.url,
+          chars: item.chars,
+        });
+      }
+      if (next.length) {
+        setAttachments((cur) => [...cur, ...next]);
+        toast(`已附带 ${next.length} 份素材/文件`);
+      }
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const attachClipboardText = (txt: string, label = '剪贴板文字') => {
+    const clean = txt.trim();
+    if (!clean) return;
+    setAttachments((cur) => [
+      ...cur,
+      {
+        key: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        filename: `${label}.txt`,
+        kind: 'text',
+        excerpt: clean.slice(0, 12000),
+        chars: clean.length,
+      },
+    ]);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgs = items.filter((it) => it.kind === 'file' && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter((f): f is File => !!f);
+    if (imgs.length) {
+      e.preventDefault();
+      await attachFiles(imgs);
+      return;
+    }
+    const files = Array.from(e.clipboardData?.files ?? []);
+    if (files.length) {
+      e.preventDefault();
+      await attachFiles(files);
+      return;
+    }
+    const txt = e.clipboardData?.getData('text/plain') ?? '';
+    if (txt.trim().length > 260 || txt.split('\n').length >= 5) {
+      e.preventDefault();
+      attachClipboardText(txt, '剪贴板文本片段');
+      toast('已将长文本附带为参考资料卡片');
+    }
+  };
+
+  const pasteFromSystemClipboard = async () => {
+    if (!navigator.clipboard) {
+      toast('请直接在输入框中 Ctrl+V 粘贴文字或图片');
+      return;
+    }
+    try {
+      if (navigator.clipboard.read) {
+        const clipItems = await navigator.clipboard.read();
+        const files: File[] = [];
+        for (const ci of clipItems) {
+          const imgType = ci.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await ci.getType(imgType);
+            const ext = imgType.split('/')[1] || 'png';
+            files.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+          }
+        }
+        if (files.length) {
+          await attachFiles(files);
+          return;
+        }
+      }
+      const txt = await navigator.clipboard.readText();
+      if (txt.trim()) {
+        attachClipboardText(txt);
+        toast('已附带剪贴板文字');
+      } else {
+        toast('剪贴板为空');
+      }
+    } catch {
+      toast('请直接在输入框中使用 Ctrl+V 粘贴图片或文字');
+    }
+  };
+
+  const send = async (rawText: string) => {
+    const hasAtt = attachments.length > 0;
+    const text = rawText.trim() || (hasAtt ? '请结合附带的资料与图片优化当前内容' : '');
+    if (!deck || !scope || !text || busy) return;
     if (proposal) {
       toast('请先应用或放弃当前的修改预览');
       return;
     }
+    const payloadAtts: EditAttachment[] = attachments.map(({ id, filename, kind, url, excerpt }) => ({ id, filename, kind, url, excerpt }));
     setBusy(true);
-    setMsgs((m) => [...m, { role: 'user', text, meta: scopeLabel }]);
+    setMsgs((m) => [
+      ...m,
+      {
+        role: 'user',
+        text,
+        meta: scopeLabel,
+        attachments: payloadAtts.map((a) => ({ filename: a.filename, kind: a.kind })),
+      },
+    ]);
     setInput('');
+    setAttachments([]);
     petTaskStart('ai-edit', 'AI 精改中', text.slice(0, 20), 40);
     try {
-      const r = await api.aiEdit(projectId, scope, text, deck);
+      const r = await api.aiEdit(projectId, scope, text, deck, payloadAtts);
       const meta = `${r.model ?? '模型引擎'} · ${r.ops.length} 项增量改动${r.rejected.length ? ` · 拦截 ${r.rejected.length} 项越界` : ''}`;
       const rej = r.rejected.length ? `\n已拦截越界：${r.rejected.map((x) => x.reason).join('；')}` : '';
       setMsgs((m) => [...m, { role: 'ai', text: r.summary + rej, meta, opsCount: r.ops.length }]);
@@ -306,6 +427,16 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
               <div key={i} className={`msg-row ${m.role}`}>
                 {m.role === 'ai' ? <span className="ai-avatar">✦</span> : null}
                 <div className={`msg ${m.role}`}>
+                  {m.attachments?.length ? (
+                    <div className="ai-msg-atts">
+                      {m.attachments.map((a, ai) => (
+                        <span key={ai} className="ai-msg-att">
+                          <Icon name={a.kind === 'image' ? 'image' : 'fileText'} size={11} />
+                          {a.filename}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   {m.text}
                   {m.meta ? <div className="meta">{m.meta}</div> : null}
                 </div>
@@ -335,12 +466,48 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
             ))}
           </div>
         ) : null}
-        <div className="ai-composer">
+        <div
+          className={`ai-composer ${dragOver ? 'drag' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            if (e.dataTransfer.files?.length) void attachFiles(e.dataTransfer.files);
+          }}
+        >
+          {attachments.length > 0 ? (
+            <div className="ai-att-bar">
+              {attachments.map((a) => (
+                <div key={a.key} className="ai-att-chip" title={a.filename}>
+                  {a.kind === 'image' && a.url ? (
+                    <img src={a.url} alt={a.filename} className="ai-att-thumb" />
+                  ) : (
+                    <Icon name="fileText" size={12} />
+                  )}
+                  <span className="ai-att-name">{a.filename}</span>
+                  {a.chars ? <span className="ai-att-meta">{a.chars}字</span> : null}
+                  <button
+                    type="button"
+                    className="ai-att-rm"
+                    onClick={() => setAttachments((cur) => cur.filter((x) => x.key !== a.key))}
+                    title="移除"
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <textarea
-            placeholder={`告诉 AI 如何精改「${type === 'element' ? '选中元素' : type === 'slide' ? '当前页' : '整份 PPT'}」…`}
+            placeholder={`告诉 AI 如何精改「${type === 'element' ? '选中元素' : type === 'slide' ? '当前页' : '整份 PPT'}」，可直接粘贴图片/文字或上传文件…`}
             value={input}
             disabled={busy}
             rows={2}
+            onPaste={(e) => void handlePaste(e)}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -350,15 +517,34 @@ export function AiPanel({ activeModel }: { activeModel?: string | null }) {
               }
             }}
           />
+          <input
+            ref={fileRef}
+            type="file"
+            hidden
+            multiple
+            accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*"
+            onChange={(e) => {
+              if (e.target.files?.length) void attachFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
           <div className="ai-composer-foot">
-            {msgs.length > 0 ? (
-              <button type="button" className="btn sm ghost" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setMsgs([])}>
-                清空对话
+            <div className="ai-composer-tools">
+              <button type="button" className="btn ghost sm ai-tool-btn" disabled={busy || uploading} onClick={() => fileRef.current?.click()} title="上传图片或参考文件 (Word/PDF/PPT/MD/TXT)">
+                <Icon name="paperclip" size={13} />
               </button>
-            ) : (
-              <span className="faint" style={{ fontSize: 11 }}>Enter 发送 · Shift+Enter 换行</span>
-            )}
-            <button type="button" className="ai-send-btn" disabled={busy || !input.trim()} onClick={() => void send(input)} title="发送指令 (Enter)">
+              <button type="button" className="btn ghost sm ai-tool-btn" disabled={busy || uploading} onClick={() => void pasteFromSystemClipboard()} title="读取剪贴板图片或文字">
+                <Icon name="clipboard" size={13} />
+              </button>
+              {msgs.length > 0 ? (
+                <button type="button" className="btn sm ghost" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setMsgs([])}>
+                  清空
+                </button>
+              ) : (
+                <span className="faint" style={{ fontSize: 11 }}>{uploading ? '上传中…' : '支持 Ctrl+V 贴图/文'}</span>
+              )}
+            </div>
+            <button type="button" className="ai-send-btn" disabled={busy || (!input.trim() && !attachments.length)} onClick={() => void send(input)} title="发送指令 (Enter)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="12" y1="19" x2="12" y2="5" />
                 <polyline points="5 12 12 5 19 12" />
