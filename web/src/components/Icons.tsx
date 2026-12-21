@@ -57,7 +57,10 @@ export type IconName =
   | 'target'
   | 'user'
   | 'arrowRight'
-  | 'cpu';
+  | 'cpu'
+  | 'workbenchMark'
+  | 'eye'
+  | 'eyeOff';
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   const props: React.SVGProps<SVGSVGElement> = {
@@ -492,6 +495,36 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: nu
           <rect x="4" y="4" width="16" height="16" rx="2" />
           <rect x="9" y="9" width="6" height="6" />
           <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+        </svg>
+      );
+    case 'workbenchMark':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" style={{ flex: 'none' }}>
+          {/* 后层幻灯片卡片轮廓 */}
+          <rect x="5" y="3.5" width="15.5" height="11.5" rx="2.5" stroke="currentColor" strokeOpacity="0.42" strokeWidth="1.5" />
+          {/* 主工作台画布框 */}
+          <rect x="3" y="6.5" width="15.5" height="12" rx="2.6" fill="currentColor" fillOpacity="0.1" stroke="currentColor" strokeWidth="1.75" />
+          {/* 画布内左侧排版线与右侧结构块 */}
+          <path d="M6.2 10.2h5.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M6.2 13.6h3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeOpacity="0.72" />
+          <rect x="12.2" y="10.2" width="3.6" height="4.8" rx="1" fill="var(--accent)" />
+          {/* 底部极简投影底座 */}
+          <path d="M7.5 21h7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeOpacity="0.65" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...props}>
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+          <circle cx="12" cy="12" r="2.5" />
+        </svg>
+      );
+    case 'eyeOff':
+      return (
+        <svg {...props}>
+          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+          <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+          <line x1="1" y1="1" x2="23" y2="23" />
         </svg>
       );
   }

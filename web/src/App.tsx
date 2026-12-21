@@ -137,11 +137,8 @@ export function App() {
   return (
     <div className="app">
       <aside className="app-rail" aria-label="主导航">
-        <a className="rail-brand" href="#/" aria-label="PPT Workbench 首页">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="4" width="18" height="14" rx="2" />
-            <path d="M8 21h8M12 18v3M7 9h6M7 13h10" />
-          </svg>
+        <a className="rail-brand" href="#/" aria-label="PPT Workbench 工作台">
+          <Icon name="workbenchMark" size={20} />
           <span className="rail-tip" role="tooltip">PPT 工作台</span>
         </a>
         {NAV.map(([k, label]) => (
