@@ -5,6 +5,7 @@ import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
+import { Select } from '../components/Select';
 import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
 import { navigate, toastError, useAsync } from '../ui';
 
@@ -82,28 +83,23 @@ function OutlineEditor({ outline, onChange, nativeSlides }: { outline: Outline; 
           <div className="no">{i + 1}</div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="row" style={{ marginBottom: 6 }}>
-              <select className="select" style={{ flex: 'none', width: 130 }} value={s.layout} onChange={(e) => setSlide(i, { ...s, layout: e.target.value as LayoutId })}>
-                {LAYOUT_IDS.map((l) => (
-                  <option key={l} value={l}>
-                    {LAYOUT_INFO[l].name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                style={{ flex: 'none', width: 130 }}
+                value={s.layout}
+                onChange={(v) => setSlide(i, { ...s, layout: v as LayoutId })}
+                options={LAYOUT_IDS.map((l) => ({ value: l, label: LAYOUT_INFO[l].name }))}
+              />
               {nativeSlides?.length ? (
-                <select
-                  className="select"
-                  style={{ flex: 'none', width: 210 }}
-                  value={s.templateSlideIndex ?? ''}
-                  onChange={(e) => setSlide(i, { ...s, templateSlideIndex: e.target.value === '' ? undefined : Number(e.target.value) })}
+                <Select
+                  style={{ flex: 'none', width: 220 }}
+                  value={s.templateSlideIndex === undefined ? '' : String(s.templateSlideIndex)}
+                  onChange={(v) => setSlide(i, { ...s, templateSlideIndex: v === '' ? undefined : Number(v) })}
                   title="指定复用原 PPTX 模板的哪一页版式"
-                >
-                  <option value="">模板页：自动匹配</option>
-                  {nativeSlides.map((ns) => (
-                    <option key={ns.index} value={ns.index}>
-                      {ns.name} [{ns.archetype}]
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: '模板页：自动匹配' },
+                    ...nativeSlides.map((ns) => ({ value: String(ns.index), label: ns.name, badge: ns.archetype })),
+                  ]}
+                />
               ) : null}
               <input className="input" value={s.title} placeholder="页面标题" onChange={(e) => setSlide(i, { ...s, title: e.target.value })} />
             </div>
@@ -511,12 +507,13 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
             </div>
           )}
           <div className="field" style={{ marginTop: 18 }}>
-            <label>生成流程</label>
-            <select className="select" style={{ maxWidth: 360 }} value={brief.pipelineId} onChange={(e) => set('pipelineId', e.target.value)}>
-              {pipelines.data?.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
+            <label><Icon name="workflow" size={13} />生成流程</label>
+            <Select
+              style={{ maxWidth: 360 }}
+              value={brief.pipelineId ?? 'standard'}
+              onChange={(v) => set('pipelineId', v)}
+              options={(pipelines.data ?? []).map((p) => ({ value: p.id, label: p.name, hint: p.description }))}
+            />
             {pipeline ? (
               <div className="chips" style={{ marginTop: 4 }}>
                 {pipeline.steps.map((s, i) => (

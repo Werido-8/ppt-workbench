@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
+import { Select } from '../components/Select';
 import { Modal, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 import { api } from '../api';
 import type { Pipeline, Scenario } from '../api';
@@ -552,29 +553,59 @@ function TemplateDetail({
                 <h4>版式风格</h4>
                 <div className="row">
                   <div className="field"><label><Icon name="sparkles" size={13} />标题强调</label>
-                    <select className="select" value={t.style.titleAccent} onChange={(e) => setStyle({ titleAccent: e.target.value as Template['style']['titleAccent'] })}>
-                      <option value="bar">竖条</option><option value="slant">斜切块</option><option value="dot">圆点</option><option value="none">无</option>
-                    </select></div>
+                    <Select
+                      value={t.style.titleAccent}
+                      onChange={(v) => setStyle({ titleAccent: v as Template['style']['titleAccent'] })}
+                      options={[
+                        { value: 'bar', label: '竖条' },
+                        { value: 'slant', label: '斜切块' },
+                        { value: 'dot', label: '圆点' },
+                        { value: 'none', label: '无' },
+                      ]}
+                    /></div>
                   <div className="field"><label><Icon name="palette" size={13} />标题颜色</label>
-                    <select className="select" value={t.style.titleColor} onChange={(e) => setStyle({ titleColor: e.target.value as Template['style']['titleColor'] })}>
-                      <option value="text">正文色</option><option value="primary">主色</option>
-                    </select></div>
+                    <Select
+                      value={t.style.titleColor}
+                      onChange={(v) => setStyle({ titleColor: v as Template['style']['titleColor'] })}
+                      options={[
+                        { value: 'text', label: '正文色' },
+                        { value: 'primary', label: '主色' },
+                      ]}
+                    /></div>
                 </div>
                 <div className="row">
                   <div className="field"><label><Icon name="slides" size={13} />封面样式</label>
-                    <select className="select" value={t.style.coverStyle} onChange={(e) => setStyle({ coverStyle: e.target.value as Template['style']['coverStyle'] })}>
-                      <option value="split">左右分栏</option><option value="band">横幅</option><option value="minimal">极简</option><option value="full">整页铺色</option>
-                    </select></div>
+                    <Select
+                      value={t.style.coverStyle}
+                      onChange={(v) => setStyle({ coverStyle: v as Template['style']['coverStyle'] })}
+                      options={[
+                        { value: 'split', label: '左右分栏' },
+                        { value: 'band', label: '横幅' },
+                        { value: 'minimal', label: '极简' },
+                        { value: 'full', label: '整页铺色' },
+                      ]}
+                    /></div>
                   <div className="field"><label><Icon name="layers" size={13} />章节页样式</label>
-                    <select className="select" value={t.style.sectionStyle} onChange={(e) => setStyle({ sectionStyle: e.target.value as Template['style']['sectionStyle'] })}>
-                      <option value="primary">主色底</option><option value="tint">浅色底</option><option value="minimal">极简</option>
-                    </select></div>
+                    <Select
+                      value={t.style.sectionStyle}
+                      onChange={(v) => setStyle({ sectionStyle: v as Template['style']['sectionStyle'] })}
+                      options={[
+                        { value: 'primary', label: '主色底' },
+                        { value: 'tint', label: '浅色底' },
+                        { value: 'minimal', label: '极简' },
+                      ]}
+                    /></div>
                 </div>
                 <div className="row">
                   <div className="field"><label><Icon name="layout" size={13} />卡片样式</label>
-                    <select className="select" value={t.style.cardStyle} onChange={(e) => setStyle({ cardStyle: e.target.value as Template['style']['cardStyle'] })}>
-                      <option value="filled">填充</option><option value="outline">描边</option>
-                    </select></div>
+                    <Select
+                      value={t.style.cardStyle}
+                      onChange={(v) => setStyle({ cardStyle: v as Template['style']['cardStyle'] })}
+                      options={[
+                        { value: 'filled', label: '填充' },
+                        { value: 'outline', label: '描边' },
+                      ]}
+                    /></div>
                   <div className="field"><label><Icon name="sliders" size={13} />卡片圆角（0–40px）</label>
                     <input className="input" type="number" min={0} max={40} value={t.style.cardRadius} onChange={(e) => setStyle({ cardRadius: Math.max(0, Math.min(40, Number(e.target.value) || 0)) })} /></div>
                 </div>
@@ -731,9 +762,11 @@ function ImportModal({ templates, onClose, onDone }: { templates: Template[]; on
           </div>
           {mode === 'theme-only' ? (
             <div className="field"><label><Icon name="layout" size={13} />基础模板（决定版式风格）</label>
-              <select className="select" value={base} onChange={(e) => setBase(e.target.value)}>
-                {templates.filter((t) => t.kind !== 'native-pptx').map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-              </select></div>
+              <Select
+                value={base}
+                onChange={(v) => setBase(v)}
+                options={templates.filter((t) => t.kind !== 'native-pptx').map((t) => ({ value: t.id, label: t.name }))}
+              /></div>
           ) : null}
         </>
       ) : null}

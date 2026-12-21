@@ -8,6 +8,7 @@ import { LAYOUT_IDS, LAYOUT_INFO, applyPatch, resolveColor } from '@pptw/core';
 import { api } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
+import { Select } from '../components/Select';
 import { toast, toastError, useAsync } from '../ui';
 import { currentSlide, extractFormatBrush, selectedElements, useEditor } from './store';
 import { cloneElement, newChart, newImage, newNativeSlide, newShape, newSlide, newTable, newText } from './factory';
@@ -353,36 +354,34 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
 
             {/* 字体 */}
             <div className="rb-group">
-              <select
-                className="rb-select"
-                style={{ width: 112 }}
+              <Select
+                variant="ribbon"
+                style={{ width: 118 }}
                 disabled={readOnly || !activeStyle}
                 value={activeStyle?.fontFamily ?? deck.theme.fonts.body}
-                onChange={(e) => patchTextStyle({ fontFamily: e.target.value }, '修改字体')}
+                onChange={(v) => patchTextStyle({ fontFamily: v }, '修改字体')}
                 title="字体"
-              >
-                {FONTS.map((f) => (
-                  <option key={f} value={f}>{f}</option>
-                ))}
-                {activeStyle?.fontFamily && !FONTS.includes(activeStyle.fontFamily) ? (
-                  <option value={activeStyle.fontFamily}>{activeStyle.fontFamily}</option>
-                ) : null}
-              </select>
-              <select
-                className="rb-select"
-                style={{ width: 56 }}
+                options={[
+                  ...FONTS.map((f) => ({ value: f, label: f })),
+                  ...(activeStyle?.fontFamily && !FONTS.includes(activeStyle.fontFamily)
+                    ? [{ value: activeStyle.fontFamily, label: activeStyle.fontFamily }]
+                    : []),
+                ]}
+              />
+              <Select
+                variant="ribbon"
+                style={{ width: 58 }}
                 disabled={readOnly || !activeStyle}
-                value={Math.round(activeStyle?.fontSize ?? 16)}
-                onChange={(e) => patchTextStyle({ fontSize: Number(e.target.value) }, '修改字号')}
+                value={String(Math.round(activeStyle?.fontSize ?? 16))}
+                onChange={(v) => patchTextStyle({ fontSize: Number(v) }, '修改字号')}
                 title="字号 (pt)"
-              >
-                {SIZES.map((sz) => (
-                  <option key={sz} value={sz}>{sz}</option>
-                ))}
-                {activeStyle && !SIZES.includes(Math.round(activeStyle.fontSize)) ? (
-                  <option value={Math.round(activeStyle.fontSize)}>{Math.round(activeStyle.fontSize)}</option>
-                ) : null}
-              </select>
+                options={[
+                  ...SIZES.map((sz) => ({ value: String(sz), label: String(sz) })),
+                  ...(activeStyle && !SIZES.includes(Math.round(activeStyle.fontSize))
+                    ? [{ value: String(Math.round(activeStyle.fontSize)), label: String(Math.round(activeStyle.fontSize)) }]
+                    : []),
+                ]}
+              />
               <button
                 type="button"
                 className="rb-btn icon"
@@ -823,19 +822,20 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
             <span className="rb-div" />
             <div className="rb-group">
               {curTrMeta.hasDir ? (
-                <select
-                  className="rb-select"
-                  style={{ width: 76 }}
+                <Select
+                  variant="ribbon"
+                  style={{ width: 84 }}
                   disabled={readOnly}
                   value={curTr.direction ?? 'l'}
-                  onChange={(e) => setTransition({ direction: e.target.value as SlideTransition['direction'] })}
+                  onChange={(v) => setTransition({ direction: v as SlideTransition['direction'] })}
                   title="切换方向"
-                >
-                  <option value="l">自右向左</option>
-                  <option value="r">自左向右</option>
-                  <option value="u">自下向上</option>
-                  <option value="d">自上向下</option>
-                </select>
+                  options={[
+                    { value: 'l', label: '自右向左' },
+                    { value: 'r', label: '自左向右' },
+                    { value: 'u', label: '自下向上' },
+                    { value: 'd', label: '自上向下' },
+                  ]}
+                />
               ) : null}
               <span className="small muted">时长</span>
               <input

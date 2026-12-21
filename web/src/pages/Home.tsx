@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Template } from '@pptw/core';
 import { api, type Brief } from '../api';
 import { Icon } from '../components/Icons';
+import { Select } from '../components/Select';
 import { HomeAmbientCanvas } from '../components/HomeAmbient';
 import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
@@ -831,13 +832,15 @@ export function Home() {
           </div>
           <div className="field">
             <label><Icon name="layout" size={13} />模板</label>
-            <select className="select" value={tpl} onChange={(e) => setTpl(e.target.value)}>
-              {templates.data?.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={tpl || templates.data?.[0]?.id || ''}
+              onChange={(v) => setTpl(v)}
+              options={(templates.data ?? []).map((t) => ({
+                value: t.id,
+                label: t.name,
+                badge: t.kind === 'native-pptx' ? `原生 ${t.nativeSlides?.length ?? 0} 页` : undefined,
+              }))}
+            />
           </div>
         </Modal>
       ) : null}

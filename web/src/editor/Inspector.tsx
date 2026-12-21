@@ -17,6 +17,7 @@ import type {
 import { LAYOUT_INFO, resolveColor, type LayoutId } from '@pptw/core';
 import { api } from '../api';
 import { toastError, useAsync } from '../ui';
+import { Select } from '../components/Select';
 import { currentSlide, useEditor } from './store';
 
 const PX_PER_CM = 96 / 2.54; // 37.7952756
@@ -123,12 +124,16 @@ function TextStyleEditor({
       <Accordion title="字体与段落" defaultOpen>
         <div className="prop-row">
           <label>字体</label>
-          <select className="select" value={style.fontFamily ?? deck.theme.fonts.body} onChange={(e) => onChange({ fontFamily: e.target.value })}>
-            {FONTS.map((f) => (
-              <option key={f} value={f}>{f}</option>
-            ))}
-            {style.fontFamily && !FONTS.includes(style.fontFamily) ? <option value={style.fontFamily}>{style.fontFamily}</option> : null}
-          </select>
+          <Select
+            size="sm"
+            style={{ flex: 1 }}
+            value={style.fontFamily ?? deck.theme.fonts.body}
+            onChange={(v) => onChange({ fontFamily: v })}
+            options={[
+              ...FONTS.map((f) => ({ value: f, label: f })),
+              ...(style.fontFamily && !FONTS.includes(style.fontFamily) ? [{ value: style.fontFamily, label: style.fontFamily }] : []),
+            ]}
+          />
         </div>
         <div className="prop-row">
           <label>字号</label>
@@ -492,16 +497,18 @@ function ElementProps({ el, slideId, deck, template }: { el: SlideElement; slide
               <label>线宽</label>
               <Num value={sh.stroke.width} step={0.5} min={0.25} max={20} onChange={(v) => set({ stroke: { ...sh.stroke!, width: v } }, '修改线宽')} />
               <label>线型</label>
-              <select
-                className="select"
+              <Select
+                size="sm"
+                style={{ flex: 1 }}
                 value={sh.stroke.dash ?? 'solid'}
-                onChange={(e) => set({ stroke: { ...sh.stroke!, dash: e.target.value as NonNullable<ShapeElement['stroke']>['dash'] } }, '修改线型')}
-              >
-                <option value="solid">实线</option>
-                <option value="dash">虚线</option>
-                <option value="dot">点线</option>
-                <option value="dashDot">点划线</option>
-              </select>
+                onChange={(v) => set({ stroke: { ...sh.stroke!, dash: v as NonNullable<ShapeElement['stroke']>['dash'] } }, '修改线型')}
+                options={[
+                  { value: 'solid', label: '实线' },
+                  { value: 'dash', label: '虚线' },
+                  { value: 'dot', label: '点线' },
+                  { value: 'dashDot', label: '点划线' },
+                ]}
+              />
             </div>
           </>
         ) : null}
@@ -889,12 +896,13 @@ function SlideProps({ deck, template }: { deck: Deck; template: Template | null 
 
       <Accordion title="套用模板（保留内容重排）" defaultOpen={false}>
         <div className="prop-row">
-          <select
-            className="select"
+          <Select
+            size="sm"
+            style={{ flex: 1 }}
             disabled={busy}
             value=""
-            onChange={async (e) => {
-              const id = e.target.value;
+            placeholder={`当前：${template?.name ?? deck.theme.name}，选择其他模板…`}
+            onChange={async (id) => {
               if (!id) return;
               setBusy(true);
               try {
@@ -909,14 +917,18 @@ function SlideProps({ deck, template }: { deck: Deck; template: Template | null 
                 setBusy(false);
               }
             }}
-          >
-            <option value="">当前：{template?.name ?? deck.theme.name}，选择其他模板…</option>
-            {tpls.data?.filter((t) => t.id !== deck.templateId).map((t) => (
-              <option key={t.id} value={t.id} disabled={t.kind === 'native-pptx'}>
-                {t.name}{t.kind === 'native-pptx' ? '（原生底包 · 请在新建向导中选用）' : ''}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: `当前：${template?.name ?? deck.theme.name}，选择其他模板…` },
+              ...(tpls.data ?? [])
+                .filter((t) => t.id !== deck.templateId)
+                .map((t) => ({
+                  value: t.id,
+                  label: t.name,
+                  badge: t.kind === 'native-pptx' ? '原生底包' : undefined,
+                  disabled: t.kind === 'native-pptx',
+                })),
+            ]}
+          />
         </div>
         <div className="small faint">切换后先预览，确认"应用"后生效，可撤销。</div>
       </Accordion>

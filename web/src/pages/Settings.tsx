@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Modal, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
+import { Select } from '../components/Select';
 import { api } from '../api';
 import type { AppConfig, Pipeline, ProviderInfo, SkillInfo } from '../api';
 import './pages.css';
@@ -281,24 +282,33 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
         <div className="card routing-bar">
           <div className="routing-field">
             <label><Icon name="cpu" size={13} />默认模型</label>
-            <select className="select sm" value={cfg.routing?.default ?? ''} onChange={(e) => setRoute('default', e.target.value)}>
-              <option value="">未选择</option>
-              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
-            </select>
+            <Select
+              size="sm"
+              style={{ flex: 1 }}
+              value={cfg.routing?.default ?? ''}
+              onChange={(v) => setRoute('default', v)}
+              options={[{ value: '', label: '未选择' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
+            />
           </div>
           <div className="routing-field">
             <label><Icon name="sparkles" size={13} />大纲策划</label>
-            <select className="select sm" value={cfg.routing?.outline ?? ''} onChange={(e) => setRoute('outline', e.target.value)}>
-              <option value="">跟随默认</option>
-              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
-            </select>
+            <Select
+              size="sm"
+              style={{ flex: 1 }}
+              value={cfg.routing?.outline ?? ''}
+              onChange={(v) => setRoute('outline', v)}
+              options={[{ value: '', label: '跟随默认' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
+            />
           </div>
           <div className="routing-field">
             <label><Icon name="sliders" size={13} />AI 精改</label>
-            <select className="select sm" value={cfg.routing?.edit ?? ''} onChange={(e) => setRoute('edit', e.target.value)}>
-              <option value="">跟随默认</option>
-              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
-            </select>
+            <Select
+              size="sm"
+              style={{ flex: 1 }}
+              value={cfg.routing?.edit ?? ''}
+              onChange={(v) => setRoute('edit', v)}
+              options={[{ value: '', label: '跟随默认' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
+            />
           </div>
         </div>
       ) : null}
@@ -532,11 +542,15 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         </div>
         <div className="field" style={{ width: 170 }}>
           <label><Icon name="sliders" size={13} />接口协议</label>
-          <select className="select" value={type} onChange={(e) => setType(e.target.value as 'openai' | 'anthropic' | 'gemini')}>
-            <option value="openai">OpenAI 兼容</option>
-            <option value="gemini">Google Gemini</option>
-            <option value="anthropic">Anthropic</option>
-          </select>
+          <Select
+            value={type}
+            onChange={(v) => setType(v as 'openai' | 'anthropic' | 'gemini')}
+            options={[
+              { value: 'openai', label: 'OpenAI 兼容' },
+              { value: 'gemini', label: 'Google Gemini' },
+              { value: 'anthropic', label: 'Anthropic' },
+            ]}
+          />
         </div>
       </div>
 
