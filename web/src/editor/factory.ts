@@ -1,5 +1,5 @@
 /** 新建页面 / 元素的工厂函数（复用 core 的版式引擎，保证新页面与模板一致） */
-import type { Deck, ImageElement, LayoutId, ShapeElement, Slide, SlideContent, SlideElement, TableElement, Template, TextElement } from '@pptw/core';
+import type { ChartElement, Deck, ImageElement, LayoutId, ShapeElement, Slide, SlideContent, SlideElement, TableElement, Template, TextElement } from '@pptw/core';
 import { layoutSlide, newId } from '@pptw/core';
 
 export const SAMPLE_CONTENT: Record<LayoutId, SlideContent> = {
@@ -39,6 +39,14 @@ export function newSlide(deck: Deck, t: Template | null, layout: LayoutId): Slid
   return layoutSlide(templateFor(deck, t), structuredClone(SAMPLE_CONTENT[layout]), { deckTitle: deck.title, sectionIndex: deck.slides.filter((s) => s.layout === 'section').length + 1 });
 }
 
+export function newNativeSlide(t: Template, slideIndex: number): Slide {
+  const proto = t.nativeSlides![slideIndex];
+  const s = structuredClone(proto.slide);
+  s.id = newId('s');
+  s.elements = s.elements.map((e) => ({ ...e, id: newId('e') }));
+  return s;
+}
+
 export function cloneSlide(s: Slide): Slide {
   return { ...structuredClone(s), id: newId('s'), elements: s.elements.map((e) => ({ ...structuredClone(e), id: newId('e') })) };
 }
@@ -49,12 +57,28 @@ export function newText(): TextElement {
 
 export function newShape(kind: ShapeElement['shape']): ShapeElement {
   if (kind === 'line') return { id: newId('e'), type: 'shape', shape: 'line', role: 'decoration', name: '线条', x: 440, y: 360, w: 400, h: 0, fill: null, stroke: { color: 'theme:primary', width: 2 } };
+  if (kind === 'connector') {
+    return {
+      id: newId('e'),
+      type: 'shape',
+      shape: 'connector',
+      role: 'decoration',
+      name: '箭头连接线',
+      x: 440,
+      y: 340,
+      w: 360,
+      h: 40,
+      fill: null,
+      stroke: { color: 'theme:primary', width: 2 },
+      connector: { headEnd: 'none', tailEnd: 'arrow' },
+    };
+  }
   return {
     id: newId('e'),
     type: 'shape',
     shape: kind,
     role: 'other',
-    name: { rect: '矩形', roundRect: '圆角矩形', ellipse: '圆形', triangle: '三角形', chevron: '箭头', parallelogram: '平行四边形' }[kind],
+    name: ({ rect: '矩形', roundRect: '圆角矩形', ellipse: '圆形', triangle: '三角形', chevron: '箭头', parallelogram: '平行四边形', connector: '连接线', custom: '图形' } as Record<string, string>)[kind] ?? '图形',
     x: 540,
     y: 260,
     w: kind === 'ellipse' ? 200 : 240,
@@ -74,17 +98,24 @@ export function newImage(src: string, natW: number, natH: number, alt: string): 
   return { id: newId('e'), type: 'image', role: 'image', name: alt || '图片', x: Math.round((1280 - w) / 2), y: Math.round((720 - h) / 2), w, h, src, fit: 'contain', alt };
 }
 
-export function newTable(): TableElement {
+export function newTable(rows = 3, cols = 3): TableElement {
+  const r = Math.max(2, Math.min(10, rows));
+  const c = Math.max(1, Math.min(8, cols));
+  const data: string[][] = [
+    Array.from({ length: c }, (_, i) => `列${i + 1}`),
+    ...Array.from({ length: r - 1 }, () => Array.from({ length: c }, () => '')),
+  ];
+  const h = Math.min(440, Math.max(120, r * 48));
   return {
     id: newId('e'),
     type: 'table',
     role: 'body',
-    name: '表格',
-    x: 140,
-    y: 200,
-    w: 1000,
-    h: 192,
-    rows: [['列一', '列二', '列三'], ['', '', ''], ['', '', '']],
+    name: `${r}×${c} 表格`,
+    x: 160,
+    y: Math.round((720 - h) / 2),
+    w: 960,
+    h,
+    rows: data,
     style: { fontSize: 14, color: 'theme:text', valign: 'middle' },
     headerFill: 'theme:primary',
     headerColor: 'FFFFFF',
@@ -92,6 +123,34 @@ export function newTable(): TableElement {
   };
 }
 
+export function newChart(kind: 'column' | 'line' | 'pie' = 'column'): ChartElement {
+  const names = { column: '柱状图', line: '折线图', pie: '饼图' };
+  return {
+    id: newId('e'),
+    type: 'chart',
+    chartKind: kind,
+    role: 'body',
+    name: names[kind],
+    x: 240,
+    y: 160,
+    w: 800,
+    h: 400,
+    title: '核心指标趋势',
+    categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+    series:
+      kind === 'pie'
+        ? [{ name: '占比', values: [35, 28, 22, 15], color: 'theme:primary' }]
+        : [
+            { name: '实际值', values: [42, 58, 74, 92], color: 'theme:primary' },
+            { name: '目标值', values: [40, 55, 70, 85], color: 'theme:accent' },
+          ],
+  };
+}
+
 export function cloneElement(e: SlideElement, offset = 20): SlideElement {
-  return { ...structuredClone(e), id: newId('e'), x: e.x + offset, y: e.y + offset };
+  const copy = structuredClone(e);
+  delete copy.ooxmlId;
+  delete copy.ooxmlOrigin;
+  delete copy.slotId;
+  return { ...copy, id: newId('e'), x: e.x + offset, y: e.y + offset };
 }

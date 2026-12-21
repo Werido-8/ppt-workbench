@@ -69,7 +69,9 @@ export function Templates() {
             <div className="info">
               <h3>
                 {t.name}
-                <span className={`tag ${t.builtin ? '' : 'brand'}`}>{t.builtin ? '内置' : '自定义'}</span>
+                <span className={`tag ${t.builtin ? '' : 'brand'}`}>
+                  {t.kind === 'native-pptx' ? `原生 PPTX · ${t.nativeSlides?.length ?? 0} 页` : t.builtin ? '内置' : '自定义'}
+                </span>
                 {t.builtin && t.version > 1 ? <span className="tag warn">已修改</span> : null}
                 <span className="faint small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{t.version}</span>
               </h3>
@@ -135,6 +137,8 @@ function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl
   const [rev, setRev] = useState(0);
   const [busy, setBusy] = useState(false);
   const [saveAs, setSaveAs] = useState(false);
+  const [previewTab, setPreviewTab] = useState<'slides' | 'media'>('slides');
+  const isNative = t.kind === 'native-pptx';
   const dirty = JSON.stringify(t) !== JSON.stringify(tpl);
   const styleChanged = JSON.stringify(t.style) !== JSON.stringify(tpl.style);
   const canDelete = true; // 内置模板：删除用户覆盖版本即恢复默认；无覆盖时服务端返回 not-found
@@ -216,9 +220,15 @@ function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl
                 {tpl.builtin ? '恢复默认' : '删除'}
               </button>
             ) : null}
-            <a className="btn" href={`/api/templates/${tpl.id}/export`} download>导出 JSON</a>
-            <button className="btn" onClick={() => setSaveAs(true)}>另存为新模板</button>
-            <button className="btn primary" disabled={!dirty || busy} onClick={save}>保存为新版本</button>
+            {isNative ? (
+              <a className="btn" href={api.templateSourceUrl(tpl.id)} download>下载原 PPTX 底包</a>
+            ) : (
+              <>
+                <a className="btn" href={`/api/templates/${tpl.id}/export`} download>导出 JSON</a>
+                <button className="btn" onClick={() => setSaveAs(true)}>另存为新模板</button>
+              </>
+            )}
+            <button className="btn primary" disabled={!dirty || busy} onClick={save}>{isNative ? '保存基本信息' : '保存为新版本'}</button>
           </>
         }
       >
@@ -235,71 +245,117 @@ function TemplateDetail({ tpl, scenarios, pipelines, onClose, onChanged }: { tpl
             <div className="field"><label>适用场景</label><Multi options={scenarios.map((s) => ({ id: s.id, name: s.name }))} value={t.scenarios} onChange={(v) => set({ scenarios: v })} /></div>
             <div className="field"><label>推荐生成流程</label><Multi options={pipelines.map((p) => ({ id: p.id, name: p.name }))} value={t.pipelines ?? []} onChange={(v) => set({ pipelines: v })} /></div>
 
-            <h4>主题色</h4>
+            <h4>{isNative ? '主题色参考（底包配色由原 PPTX 定义）' : '主题色'}</h4>
             <div className="color-grid">
               {COLOR_KEYS.map(([k, label]) => (
                 <div key={k} className="color-item">
                   <span>{label}</span>
-                  <input type="color" value={`#${isHex(t.theme.colors[k]) ? t.theme.colors[k] : '000000'}`} onChange={(e) => setColor(k, e.target.value)} aria-label={label} />
-                  <input className="input" value={t.theme.colors[k]} maxLength={7} onChange={(e) => setColor(k, e.target.value)} style={isHex(t.theme.colors[k]) ? undefined : { borderColor: 'var(--danger)' }} />
+                  <input type="color" disabled={isNative} value={`#${isHex(t.theme.colors[k]) ? t.theme.colors[k] : '000000'}`} onChange={(e) => setColor(k, e.target.value)} aria-label={label} />
+                  <input className="input" disabled={isNative} value={t.theme.colors[k]} maxLength={7} onChange={(e) => setColor(k, e.target.value)} style={isHex(t.theme.colors[k]) ? undefined : { borderColor: 'var(--danger)' }} />
                 </div>
               ))}
             </div>
 
-            <h4>字体</h4>
+            <h4>{isNative ? '字体参考' : '字体'}</h4>
             <div className="row">
-              <div className="field"><label>标题字体</label><input className="input" value={t.theme.fonts.heading} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, heading: e.target.value } } })} /></div>
-              <div className="field"><label>正文字体</label><input className="input" value={t.theme.fonts.body} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, body: e.target.value } } })} /></div>
+              <div className="field"><label>标题字体</label><input className="input" disabled={isNative} value={t.theme.fonts.heading} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, heading: e.target.value } } })} /></div>
+              <div className="field"><label>正文字体</label><input className="input" disabled={isNative} value={t.theme.fonts.body} onChange={(e) => set({ theme: { ...t.theme, fonts: { ...t.theme.fonts, body: e.target.value } } })} /></div>
             </div>
 
-            <h4>版式风格</h4>
-            <div className="row">
-              <div className="field"><label>标题强调</label>
-                <select className="select" value={t.style.titleAccent} onChange={(e) => setStyle({ titleAccent: e.target.value as Template['style']['titleAccent'] })}>
-                  <option value="bar">竖条</option><option value="slant">斜切块</option><option value="dot">圆点</option><option value="none">无</option>
-                </select></div>
-              <div className="field"><label>标题颜色</label>
-                <select className="select" value={t.style.titleColor} onChange={(e) => setStyle({ titleColor: e.target.value as Template['style']['titleColor'] })}>
-                  <option value="text">正文色</option><option value="primary">主色</option>
-                </select></div>
-            </div>
-            <div className="row">
-              <div className="field"><label>封面样式</label>
-                <select className="select" value={t.style.coverStyle} onChange={(e) => setStyle({ coverStyle: e.target.value as Template['style']['coverStyle'] })}>
-                  <option value="split">左右分栏</option><option value="band">横幅</option><option value="minimal">极简</option><option value="full">整页铺色</option>
-                </select></div>
-              <div className="field"><label>章节页样式</label>
-                <select className="select" value={t.style.sectionStyle} onChange={(e) => setStyle({ sectionStyle: e.target.value as Template['style']['sectionStyle'] })}>
-                  <option value="primary">主色底</option><option value="tint">浅色底</option><option value="minimal">极简</option>
-                </select></div>
-            </div>
-            <div className="row">
-              <div className="field"><label>卡片样式</label>
-                <select className="select" value={t.style.cardStyle} onChange={(e) => setStyle({ cardStyle: e.target.value as Template['style']['cardStyle'] })}>
-                  <option value="filled">填充</option><option value="outline">描边</option>
-                </select></div>
-              <div className="field"><label>卡片圆角（0–40px）</label>
-                <input className="input" type="number" min={0} max={40} value={t.style.cardRadius} onChange={(e) => setStyle({ cardRadius: Math.max(0, Math.min(40, Number(e.target.value) || 0)) })} /></div>
-            </div>
-
-            <h4>母版页脚</h4>
-            {footerIdx >= 0 ? (
-              <div className="field"><label>页脚文字（母版 footer 元素）</label><input className="input" value={footerText} onChange={(e) => setFooter(e.target.value)} /></div>
+            {isNative ? (
+              <div className="notice info" style={{ marginTop: 10, lineHeight: 1.6 }}>
+                该模板为<b>原生 PPTX 底包</b>（共 {t.nativeSlides?.length ?? 0} 页真实版式、{t.mediaAssets?.length ?? 0} 项媒体素材）。生成与导出时直接克隆原 PPTX 页面并差量回写，原模板 3D 背景、渐变、投影、Logo 与原生图表将完整保留。
+              </div>
             ) : (
-              <div className="muted small">该模板母版中没有页脚元素。</div>
+              <>
+                <h4>版式风格</h4>
+                <div className="row">
+                  <div className="field"><label>标题强调</label>
+                    <select className="select" value={t.style.titleAccent} onChange={(e) => setStyle({ titleAccent: e.target.value as Template['style']['titleAccent'] })}>
+                      <option value="bar">竖条</option><option value="slant">斜切块</option><option value="dot">圆点</option><option value="none">无</option>
+                    </select></div>
+                  <div className="field"><label>标题颜色</label>
+                    <select className="select" value={t.style.titleColor} onChange={(e) => setStyle({ titleColor: e.target.value as Template['style']['titleColor'] })}>
+                      <option value="text">正文色</option><option value="primary">主色</option>
+                    </select></div>
+                </div>
+                <div className="row">
+                  <div className="field"><label>封面样式</label>
+                    <select className="select" value={t.style.coverStyle} onChange={(e) => setStyle({ coverStyle: e.target.value as Template['style']['coverStyle'] })}>
+                      <option value="split">左右分栏</option><option value="band">横幅</option><option value="minimal">极简</option><option value="full">整页铺色</option>
+                    </select></div>
+                  <div className="field"><label>章节页样式</label>
+                    <select className="select" value={t.style.sectionStyle} onChange={(e) => setStyle({ sectionStyle: e.target.value as Template['style']['sectionStyle'] })}>
+                      <option value="primary">主色底</option><option value="tint">浅色底</option><option value="minimal">极简</option>
+                    </select></div>
+                </div>
+                <div className="row">
+                  <div className="field"><label>卡片样式</label>
+                    <select className="select" value={t.style.cardStyle} onChange={(e) => setStyle({ cardStyle: e.target.value as Template['style']['cardStyle'] })}>
+                      <option value="filled">填充</option><option value="outline">描边</option>
+                    </select></div>
+                  <div className="field"><label>卡片圆角（0–40px）</label>
+                    <input className="input" type="number" min={0} max={40} value={t.style.cardRadius} onChange={(e) => setStyle({ cardRadius: Math.max(0, Math.min(40, Number(e.target.value) || 0)) })} /></div>
+                </div>
+
+                <h4>母版页脚</h4>
+                {footerIdx >= 0 ? (
+                  <div className="field"><label>页脚文字（母版 footer 元素）</label><input className="input" value={footerText} onChange={(e) => setFooter(e.target.value)} /></div>
+                ) : (
+                  <div className="muted small">该模板母版中没有页脚元素。</div>
+                )}
+              </>
             )}
           </div>
 
           <div className="previews">
-            <div className="small muted" style={{ marginBottom: 8 }}>
-              预览（{liveDeck?.slides.length ?? 0} 页示例内容）：主题色、字体、页脚修改会即时反映；
-              {styleChanged ? <b style={{ color: 'var(--warn)' }}> 版式风格已修改，保存后才会重新生成预览。</b> : '版式风格（封面/卡片/标题样式）保存后重新生成预览。'}
-            </div>
-            <div className="thumb-grid">
-              {liveDeck ? liveDeck.slides.map((s, i) => (
-                <div key={s.id} className="th"><SlideView deck={liveDeck} slide={s} index={i} width={240} /></div>
-              )) : <div className="muted">加载预览…</div>}
-            </div>
+            {isNative ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <div className="seg">
+                  <button className={previewTab === 'slides' ? 'on' : ''} onClick={() => setPreviewTab('slides')}>
+                    原模板页面 ({t.nativeSlides?.length ?? 0})
+                  </button>
+                  <button className={previewTab === 'media' ? 'on' : ''} onClick={() => setPreviewTab('media')}>
+                    提取素材库 ({t.mediaAssets?.length ?? 0})
+                  </button>
+                </div>
+                <span className="small muted">AI 生成时按页型自动挑选并填槽</span>
+              </div>
+            ) : (
+              <div className="small muted" style={{ marginBottom: 8 }}>
+                预览（{liveDeck?.slides.length ?? 0} 页示例内容）：主题色、字体、页脚修改会即时反映；
+                {styleChanged ? <b style={{ color: 'var(--warn)' }}> 版式风格已修改，保存后才会重新生成预览。</b> : '版式风格（封面/卡片/标题样式）保存后重新生成预览。'}
+              </div>
+            )}
+            {isNative && previewTab === 'media' ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 10 }}>
+                {(t.mediaAssets ?? []).map((m) => (
+                  <div key={m.url} className="card" style={{ padding: 6, boxShadow: 'none' }}>
+                    <img src={m.url} alt={m.name} style={{ width: '100%', height: 76, objectFit: 'contain', background: 'var(--panel-muted)', borderRadius: 4, display: 'block' }} />
+                    <div className="small faint" style={{ marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={m.name}>{m.name}</div>
+                  </div>
+                ))}
+                {!t.mediaAssets?.length ? <div className="muted small">该模板无提取图片素材</div> : null}
+              </div>
+            ) : (
+              <div className="thumb-grid">
+                {liveDeck ? liveDeck.slides.map((s, i) => {
+                  const ns = t.nativeSlides?.[i];
+                  return (
+                    <div key={s.id} className="th">
+                      <SlideView deck={liveDeck} slide={s} index={i} width={240} />
+                      {ns ? (
+                        <div style={{ padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 6, borderTop: '1px solid var(--line)', lineHeight: 1.3 }}>
+                          <span className="small" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={ns.name}>{ns.name}</span>
+                          <span className="tag brand" style={{ height: 18, fontSize: 10 }}>{ns.archetype}</span>
+                          <span className="faint" style={{ fontSize: 10 }}>{ns.slots.length}槽</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }) : <div className="muted">加载预览…</div>}
+              </div>
+            )}
           </div>
         </div>
       </Modal>
@@ -347,7 +403,8 @@ function SaveAsModal({ base, onClose, onDone }: { base: Template; onClose: () =>
 function ImportModal({ templates, onClose, onDone }: { templates: Template[]; onClose: () => void; onDone: (t: Template) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState('');
-  const [base, setBase] = useState('business');
+  const [mode, setMode] = useState<'native' | 'theme-only'>('native');
+  const [base, setBase] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const isPptx = !!file && /\.(pptx|potx)$/i.test(file.name);
@@ -355,8 +412,8 @@ function ImportModal({ templates, onClose, onDone }: { templates: Template[]; on
     if (!file) return;
     setBusy(true);
     try {
-      const t = await api.importTemplate(file, isPptx ? { name, baseTemplateId: base } : {});
-      toast(`已导入模板「${t.name}」`);
+      const t = await api.importTemplate(file, isPptx ? { name, mode, baseTemplateId: base } : {});
+      toast(t.notice ? `已导入「${t.name}」：${t.notice}` : `已导入模板「${t.name}」`);
       onDone(t);
     } catch (e) {
       toastError(e);
@@ -365,22 +422,32 @@ function ImportModal({ templates, onClose, onDone }: { templates: Template[]; on
     }
   };
   return (
-    <Modal title="导入模板" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={!file || busy} onClick={go}>{busy ? '导入中…' : '导入'}</button></>}>
+    <Modal title="导入模板" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={!file || busy} onClick={go}>{busy ? '解析导入中…' : '导入'}</button></>}>
       <div className="notice info" style={{ marginBottom: 14, lineHeight: 1.7 }}>
-        <b>.json 模板包</b>：由「导出 JSON」得到，完整还原模板（同 ID 会升版本覆盖）。<br />
-        <b>.pptx / .potx</b>：仅提取其中的<b>主题色与字体</b>，套用到所选「基础模板」的版式风格上生成新模板。
-        <b>母版版式、占位符、背景图与装饰形状不会被转换</b>（当前 MVP 限制）。
+        <b>.pptx / .potx（推荐 · 原生底包模式）</b>：完整保留原 PPTX 文件，自动提取全部 16:9 页面版式、背景图、Logo、渐变/阴影、配图素材与内容槽位，供 AI 直接选页填槽并无损导出。<br />
+        <b>.json 模板包</b>：由「导出 JSON」得到，还原规则模板（同 ID 升版本覆盖）。
       </div>
       <div className="field">
         <label>选择文件</label>
         <input ref={input} type="file" accept=".json,.pptx,.potx" onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[^.]+$/, '')); }} />
       </div>
       {isPptx ? (
-        <div className="row">
+        <>
           <div className="field"><label>新模板名称</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></div>
-          <div className="field"><label>基础模板（决定版式风格）</label>
-            <select className="select" value={base} onChange={(e) => setBase(e.target.value)}>{templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
-        </div>
+          <div className="field">
+            <label>导入模式</label>
+            <div className="seg">
+              <button type="button" className={mode === 'native' ? 'on' : ''} onClick={() => setMode('native')}>原生 PPTX 底包（完整保留版式与素材）</button>
+              <button type="button" className={mode === 'theme-only' ? 'on' : ''} onClick={() => setMode('theme-only')}>仅提取配色与字体</button>
+            </div>
+          </div>
+          {mode === 'theme-only' ? (
+            <div className="field"><label>基础模板（决定版式风格）</label>
+              <select className="select" value={base} onChange={(e) => setBase(e.target.value)}>
+                {templates.filter((t) => t.kind !== 'native-pptx').map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select></div>
+          ) : null}
+        </>
       ) : null}
     </Modal>
   );

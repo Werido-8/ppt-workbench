@@ -10,7 +10,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 await page.goto(B + '/#/');
-await page.click('text=＋ AI 生成 PPT');
+await page.click('text=+ 新建演示');
 await page.click('button.chip:has-text("项目汇报")');
 await page.fill('input[placeholder^="如：配电网"]', '配电网智能运维平台一期建设汇报');
 await page.fill('input[placeholder^="如：争取"]', '争取二期立项支持');

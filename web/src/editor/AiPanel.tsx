@@ -3,22 +3,166 @@ import { useEffect, useRef, useState } from 'react';
 import type { EditScope } from '@pptw/core';
 import { applyPatch, checkScope } from '@pptw/core';
 import { api } from '../api';
-import { toast, toastError } from '../ui';
+import { navigate, toast, toastError } from '../ui';
 import { currentSlide, useEditor } from './store';
 
 interface Msg {
   role: 'user' | 'ai' | 'sys';
   text: string;
   meta?: string;
+  opsCount?: number;
 }
 
-const QUICK: Record<EditScope['type'], string[]> = {
-  element: ['润色这段文字', '精简到原来一半', '改成更正式的表达', '加粗并改为主题色'],
-  slide: ['重新排版', '精简本页文字', '改为卡片式布局', '补充讲稿备注'],
-  deck: ['统一各页标题风格，结论先行', '检查是否有夸大或无依据的表述', '整体配色改为深蓝商务风', '套用科技产品模板'],
+interface ActionCard {
+  icon: 'sparkle' | 'scissors' | 'palette' | 'layout' | 'note' | 'shield' | 'list';
+  title: string;
+  desc: string;
+  prompt: string;
+}
+
+const ACTION_CARDS: Record<EditScope['type'], ActionCard[]> = {
+  element: [
+    { icon: 'sparkle', title: '润色表达', desc: '更精炼专业、适合高层汇报', prompt: '润色这段文字，使其更精炼专业' },
+    { icon: 'scissors', title: '精简字数', desc: '压缩篇幅至原来一半，保留重点', prompt: '精简到原来一半，突出核心结论' },
+    { icon: 'palette', title: '视觉强调', desc: '加粗并套用当前母版主题色', prompt: '加粗并改为主题色' },
+    { icon: 'list', title: '正式表达', desc: '改为更严谨的商务汇报口吻', prompt: '改成更正式的表达' },
+  ],
+  slide: [
+    { icon: 'layout', title: '智能重排', desc: '优化对齐、留白与信息层次', prompt: '重新排版' },
+    { icon: 'sparkle', title: '卡片化布局', desc: '将要点重组为结构化卡片', prompt: '改为卡片式布局' },
+    { icon: 'scissors', title: '精简本页', desc: '删减冗余文字，避免溢出拥挤', prompt: '精简本页文字' },
+    { icon: 'note', title: '补充讲稿', desc: '为当前页自动生成演讲者备注', prompt: '补充讲稿备注' },
+  ],
+  deck: [
+    { icon: 'sparkle', title: '统一标题风格', desc: '全篇改为结论先行、力度一致', prompt: '统一各页标题风格，结论先行' },
+    { icon: 'shield', title: '核查夸大表述', desc: '排查无数据依据或夸张措辞', prompt: '检查是否有夸大或无依据的表述' },
+    { icon: 'palette', title: '深蓝商务配色', desc: '整份切换为沉稳深蓝商务风', prompt: '整体配色改为深蓝商务风' },
+    { icon: 'layout', title: '套用科技模板', desc: '保留内容一键套用科技产品风', prompt: '套用科技产品模板' },
+  ],
 };
 
-export function AiPanel({ offline }: { offline: boolean }) {
+function CardIcon({ name }: { name: ActionCard['icon'] }) {
+  switch (name) {
+    case 'sparkle':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z" />
+        </svg>
+      );
+    case 'scissors':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <line x1="20" y1="4" x2="8.12" y2="15.88" />
+          <line x1="14.47" y1="14.48" x2="20" y2="20" />
+          <line x1="8.12" y1="8.12" x2="12" y2="12" />
+        </svg>
+      );
+    case 'palette':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="13.5" cy="6.5" r="1" />
+          <circle cx="17.5" cy="10.5" r="1" />
+          <circle cx="8.5" cy="7.5" r="1" />
+          <circle cx="6.5" cy="12.5" r="1" />
+          <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z" />
+        </svg>
+      );
+    case 'layout':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <line x1="3" y1="9" x2="21" y2="9" />
+          <line x1="9" y1="21" x2="9" y2="9" />
+        </svg>
+      );
+    case 'note':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="13" y2="17" />
+        </svg>
+      );
+    case 'shield':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <polyline points="9 12 11 14 15 10" />
+        </svg>
+      );
+    case 'list':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6" />
+          <line x1="8" y1="12" x2="21" y2="12" />
+          <line x1="8" y1="18" x2="21" y2="18" />
+          <line x1="3" y1="6" x2="3.01" y2="6" />
+          <line x1="3" y1="12" x2="3.01" y2="12" />
+          <line x1="3" y1="18" x2="3.01" y2="18" />
+        </svg>
+      );
+  }
+}
+
+/** 空白对话时的建筑感幻灯片 + AI 精改矢量占位插图（自适应三套主题 Token） */
+function AiEmptyIllustration({ scopeType }: { scopeType: EditScope['type'] }) {
+  const subtitle =
+    scopeType === 'element'
+      ? '已锁定选中元素，修改不会影响页面其他内容'
+      : scopeType === 'slide'
+        ? '可智能重排当前页、优化文案或生成演讲稿'
+        : '支持跨页统一标题风格、配色与内容质检';
+  return (
+    <div className="ai-empty-hero">
+      <div className="ai-illus" aria-hidden="true">
+        <svg width="176" height="112" viewBox="0 0 176 112" fill="none">
+          <defs>
+            <linearGradient id="ai-glow" x1="0" y1="0" x2="176" y2="112" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          {/* 背景柔光光晕 */}
+          <ellipse cx="88" cy="58" rx="68" ry="40" fill="url(#ai-glow)" />
+          {/* 底层斜放幻灯片卡片 */}
+          <rect x="26" y="24" width="96" height="62" rx="8" fill="var(--panel-muted)" stroke="var(--line-strong)" strokeWidth="1.2" transform="rotate(-5 74 55)" />
+          {/* 主幻灯片卡片 */}
+          <rect x="38" y="20" width="102" height="66" rx="8" fill="var(--panel)" stroke="var(--line-strong)" strokeWidth="1.3" />
+          {/* 顶部装饰条 */}
+          <rect x="48" y="30" width="22" height="4" rx="2" fill="var(--accent)" />
+          <rect x="48" y="39" width="52" height="6" rx="2.5" fill="var(--text)" fillOpacity="0.72" />
+          {/* 卡片内两栏骨架 */}
+          <rect x="48" y="51" width="38" height="26" rx="4" fill="var(--panel-muted)" stroke="var(--line)" strokeWidth="1" />
+          <rect x="53" y="57" width="20" height="3" rx="1.5" fill="var(--muted)" fillOpacity="0.5" />
+          <rect x="53" y="63" width="28" height="3" rx="1.5" fill="var(--muted)" fillOpacity="0.3" />
+          <rect x="53" y="69" width="24" height="3" rx="1.5" fill="var(--muted)" fillOpacity="0.3" />
+          {/* 右侧被 AI 作用域框选高亮的图表块 */}
+          <rect x="92" y="51" width="38" height="26" rx="4" fill="var(--accent-soft)" stroke="var(--accent)" strokeWidth="1.2" strokeDasharray="3 2" />
+          <rect x="98" y="65" width="5" height="8" rx="1.5" fill="var(--accent)" fillOpacity="0.55" />
+          <rect x="106" y="60" width="5" height="13" rx="1.5" fill="var(--accent)" fillOpacity="0.8" />
+          <rect x="114" y="55" width="5" height="18" rx="1.5" fill="var(--accent)" />
+          <rect x="122" y="62" width="4" height="11" rx="1.5" fill="var(--accent)" fillOpacity="0.45" />
+          {/* 右上角 AI 星芒徽章 */}
+          <circle cx="142" cy="24" r="14" fill="var(--panel)" stroke="var(--accent)" strokeWidth="1.3" />
+          <path
+            d="M142 16l1.7 4.8L148.5 22.5l-4.8 1.7L142 29l-1.7-4.8-4.8-1.7 4.8-1.7L142 16z"
+            fill="var(--accent)"
+          />
+          {/* 左下微小星点 */}
+          <circle cx="28" cy="84" r="2.2" fill="var(--accent)" fillOpacity="0.55" />
+          <circle cx="155" cy="76" r="1.8" fill="var(--accent)" fillOpacity="0.4" />
+        </svg>
+      </div>
+      <div className="ai-empty-title">作用域锁定 · AI 精准精改</div>
+      <div className="ai-empty-sub">{subtitle}</div>
+    </div>
+  );
+}
+
+export function AiPanel({ offline, activeModel }: { offline: boolean; activeModel?: string | null }) {
   const state = useEditor();
   const { deck, selected, slideId, proposal, projectId } = state;
   const [mode, setMode] = useState<'auto' | EditScope['type']>('auto');
@@ -40,13 +184,24 @@ export function AiPanel({ offline }: { offline: boolean }) {
   const slide = deck ? currentSlide(state) : null;
   const autoType: EditScope['type'] = selected.length ? 'element' : 'slide';
   const type = mode === 'auto' ? autoType : mode === 'element' && !selected.length ? 'slide' : mode;
-  const scope: EditScope | null = !slide ? null : type === 'element' ? { type: 'element', slideId: slide.id, elementIds: selected } : type === 'slide' ? { type: 'slide', slideId: slide.id } : { type: 'deck' };
+  const scope: EditScope | null = !slide
+    ? null
+    : type === 'element'
+      ? { type: 'element', slideId: slide.id, elementIds: selected }
+      : type === 'slide'
+        ? { type: 'slide', slideId: slide.id }
+        : { type: 'deck' };
+
   const scopeLabel =
     type === 'element'
-      ? `第 ${deck!.slides.indexOf(slide!) + 1} 页 · ${selected.length} 个元素（${slide!.elements.filter((e) => selected.includes(e.id)).map((e) => e.name ?? e.type).slice(0, 3).join('、')}）`
+      ? `第 ${deck!.slides.indexOf(slide!) + 1} 页 · ${selected.length} 个元素（${slide!.elements
+          .filter((e) => selected.includes(e.id))
+          .map((e) => e.name ?? e.type)
+          .slice(0, 2)
+          .join('、')}）`
       : type === 'slide'
         ? `第 ${deck ? deck.slides.findIndex((s) => s.id === slideId) + 1 : 0} 页（整页）`
-        : `整份 PPT（${deck?.slides.length ?? 0} 页）`;
+        : `整份演示（${deck?.slides.length ?? 0} 页）`;
 
   const send = async (text: string) => {
     if (!deck || !scope || !text.trim() || busy) return;
@@ -59,84 +214,147 @@ export function AiPanel({ offline }: { offline: boolean }) {
     setInput('');
     try {
       const r = await api.aiEdit(projectId, scope, text, deck);
-      const meta = `${r.mode === 'offline' ? '离线规则模式（非 AI）' : `模型 ${r.model}`} · ${r.ops.length} 项修改${r.rejected.length ? ` · 拒绝 ${r.rejected.length} 项越界操作` : ''}`;
-      const rej = r.rejected.length ? `\n已拒绝：${r.rejected.map((x) => x.reason).join('；')}` : '';
-      setMsgs((m) => [...m, { role: 'ai', text: r.summary + rej, meta }]);
-      // 前端二次校验：越界操作不进入预览（服务端已校验，这里防御被篡改或版本不一致的响应）
+      const meta = `${r.mode === 'offline' ? '离线规则引擎' : r.model ?? 'AI 模型'} · ${r.ops.length} 项增量改动${r.rejected.length ? ` · 拦截 ${r.rejected.length} 项越界` : ''}`;
+      const rej = r.rejected.length ? `\n已拦截越界：${r.rejected.map((x) => x.reason).join('；')}` : '';
+      setMsgs((m) => [...m, { role: 'ai', text: r.summary + rej, meta, opsCount: r.ops.length }]);
       const bad = new Set(checkScope(deck, scope, r.ops).map((v) => v.index));
       if (bad.size) r.ops = r.ops.filter((_, i) => !bad.has(i));
       if (r.ops.length) {
         const pv = applyPatch(deck, r.ops);
         useEditor.getState().setProposal({ ...r, instruction: text, scope, previewDeck: pv.deck, touched: [...new Set([...r.touched, ...pv.touched])] });
-        // 预览定位到第一个受影响的页面
         const first = pv.deck.slides.find((s) => pv.touched.includes(s.id) || s.elements.some((e) => pv.touched.includes(e.id)));
         if (first && scope.type === 'deck') useEditor.setState({ slideId: first.id });
       }
     } catch (e) {
-      setMsgs((m) => [...m, { role: 'sys', text: `失败：${(e as Error).message}` }]);
+      setMsgs((m) => [...m, { role: 'sys', text: `执行失败：${(e as Error).message}` }]);
       toastError(e);
     } finally {
       setBusy(false);
     }
   };
 
+  const cards = ACTION_CARDS[type];
+
   return (
     <>
       <div className="ai-scope">
-        <div className="small muted" style={{ marginBottom: 6 }}>
-          修改范围：<b style={{ color: 'var(--text)' }}>{scopeLabel}</b>
+        <div className="ai-header-row">
+          <div className="ai-brand-pill">
+            <span className={`ai-pulse ${offline ? 'off' : 'on'}`} />
+            <span>{offline ? '离线规则引擎' : activeModel ? activeModel.split('/').pop() : 'AI 精改就绪'}</span>
+          </div>
+          {offline ? (
+            <button type="button" className="ai-cfg-link" onClick={() => navigate('/settings')}>
+              配置模型 →
+            </button>
+          ) : (
+            <span className="faint" style={{ fontSize: 11 }}>先预览 · 可撤销</span>
+          )}
         </div>
+
+        <div className="ai-target-box">
+          <span className="ai-target-tag">作用域</span>
+          <span className="ai-target-val" title={scopeLabel}>{scopeLabel}</span>
+        </div>
+
         <div className="seg">
           {(['auto', 'element', 'slide', 'deck'] as const).map((m) => (
-            <button key={m} className={mode === m ? 'on' : ''} disabled={m === 'element' && !selected.length} onClick={() => setMode(m)}>
+            <button key={m} type="button" className={mode === m ? 'on' : ''} disabled={m === 'element' && !selected.length} onClick={() => setMode(m)}>
               {{ auto: '自动', element: '选中元素', slide: '当前页', deck: '整份' }[m]}
             </button>
           ))}
         </div>
       </div>
+
       <div className="chat">
-        {offline ? (
-          <div className="notice">当前未配置模型，处于离线规则模式：只能识别字号、颜色、加粗、对齐、重新排版、套用模板等固定指令，不是 AI 理解。到“模型与流程”页查看配置方法。</div>
-        ) : null}
-        {msgs.length === 0 ? <div className="msg sys">选中页面或元素后，用自然语言描述要怎么改。修改会先预览，确认后才应用，可随时撤销。</div> : null}
-        {msgs.map((m, i) => (
-          <div key={i} className={`msg ${m.role}`}>
-            {m.text}
-            {m.meta ? <div className="meta">{m.meta}</div> : null}
+        {msgs.length === 0 ? (
+          <div className="ai-empty-wrap">
+            <AiEmptyIllustration scopeType={type} />
+            <div className="ai-action-grid">
+              {cards.map((c) => (
+                <button key={c.title} type="button" className="ai-action-card" disabled={busy} onClick={() => send(c.prompt)}>
+                  <span className="ai-action-ico">
+                    <CardIcon name={c.icon} />
+                  </span>
+                  <div className="ai-action-txt">
+                    <b>{c.title}</b>
+                    <span>{c.desc}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {offline ? (
+              <div className="ai-offline-tip">
+                当前为离线规则模式，支持字号/配色/加粗/对齐/重排/套用模板等快捷指令；
+                <a onClick={() => navigate('/settings')} style={{ cursor: 'pointer', marginLeft: 4 }}>接入大模型解锁自由改写 →</a>
+              </div>
+            ) : null}
           </div>
-        ))}
-        {busy ? <div className="msg sys">正在生成修改…</div> : null}
+        ) : (
+          <>
+            {msgs.map((m, i) => (
+              <div key={i} className={`msg-row ${m.role}`}>
+                {m.role === 'ai' ? <span className="ai-avatar">✦</span> : null}
+                <div className={`msg ${m.role}`}>
+                  {m.text}
+                  {m.meta ? <div className="meta">{m.meta}</div> : null}
+                </div>
+              </div>
+            ))}
+            {busy ? (
+              <div className="msg-row ai">
+                <span className="ai-avatar">✦</span>
+                <div className="msg ai ai-thinking">
+                  <span className="ai-dots"><i /><i /><i /></span>
+                  <span>正在分析作用域并生成预览补丁…</span>
+                </div>
+              </div>
+            ) : null}
+          </>
+        )}
         <div ref={end} />
       </div>
+
       <div className="ai-input">
-        <div className="quick">
-          {QUICK[type].map((q) => (
-            <button key={q} onClick={() => send(q)} disabled={busy}>
-              {q}
+        {msgs.length > 0 ? (
+          <div className="quick">
+            {cards.map((c) => (
+              <button key={c.title} type="button" onClick={() => send(c.prompt)} disabled={busy}>
+                ✦ {c.title}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="ai-composer">
+          <textarea
+            placeholder={`告诉 AI 如何精改「${type === 'element' ? '选中元素' : type === 'slide' ? '当前页' : '整份 PPT'}」…`}
+            value={input}
+            disabled={busy}
+            rows={2}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void send(input);
+              }
+            }}
+          />
+          <div className="ai-composer-foot">
+            {msgs.length > 0 ? (
+              <button type="button" className="btn sm ghost" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setMsgs([])}>
+                清空对话
+              </button>
+            ) : (
+              <span className="faint" style={{ fontSize: 11 }}>Enter 发送 · Shift+Enter 换行</span>
+            )}
+            <button type="button" className="ai-send-btn" disabled={busy || !input.trim()} onClick={() => void send(input)} title="发送指令 (Enter)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="5 12 12 5 19 12" />
+              </svg>
             </button>
-          ))}
-        </div>
-        <textarea
-          className="textarea"
-          placeholder={`描述对「${scopeLabel}」的修改…（Enter 发送，Shift+Enter 换行）`}
-          value={input}
-          disabled={busy}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              send(input);
-            }
-          }}
-        />
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, alignItems: 'center' }}>
-          <button className="btn sm ghost" onClick={() => setMsgs([])}>
-            清空对话
-          </button>
-          <button className="btn sm primary" disabled={busy || !input.trim()} onClick={() => send(input)}>
-            发送
-          </button>
+          </div>
         </div>
       </div>
     </>

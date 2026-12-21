@@ -1,0 +1,162 @@
+/* ==========================================================================
+   PPT Workbench · 内置三套旗舰主题 Design Tokens
+   1. swiss    — 瑞士画廊极简（默认：暖石白 + 石墨黑 CTA + 国际朱红焦点）
+   2. obsidian — 曜石工业精密（纯黑底 + 1px 顶部高光 + 仪器冷蓝）
+   3. atelier  — 东方建筑纸感（宣纸暖中性 + 黛松深绿 CTA + 熟铜点缀）
+   100% 遵循 Vite 生产 CSP（font-src 'self' data:），无外部 CDN 依赖
+   ========================================================================== */
+
+:root,
+:root[data-theme='swiss'] {
+  color-scheme: light;
+  --theme-name: '瑞士画廊';
+
+  /* 画布与层级表面 */
+  --bg: #f6f5f2;
+  --bg-elev: #ffffff;
+  --panel: #ffffff;
+  --panel-muted: #f2f0ec;
+  --panel-hover: #eeece7;
+  --rail-bg: #faf9f6;
+  --stage: #e9e7e2;
+  --stage-dot: rgba(17, 17, 17, 0.08);
+  --code-bg: #141416;
+  --code-text: #e6e7eb;
+
+  /* 线条与高光 */
+  --line: #e6e4de;
+  --line-strong: #d4d1c9;
+  --specular: none;
+
+  /* 文字层级 */
+  --text: #111111;
+  --muted: #66635c;
+  --faint: #98948b;
+
+  /* 主按钮（石墨黑，克制有力）与唯一焦色（国际朱红） */
+  --cta: #111111;
+  --cta-hover: #292929;
+  --cta-text: #ffffff;
+  --accent: #d94e1f;
+  --accent-soft: rgba(217, 78, 31, 0.1);
+  --brand: #d94e1f;
+  --brand-weak: rgba(217, 78, 31, 0.1);
+
+  /* 语义状态 */
+  --ok: #147a4b;
+  --ok-bg: #eaf6ef;
+  --warn: #a65208;
+  --warn-bg: #fdf3e4;
+  --danger: #c4320a;
+  --danger-bg: #fdeee9;
+  --info: #1e429f;
+  --info-bg: #edf2ff;
+  --info-line: #cfdcf9;
+
+  /* 阴影与圆角 */
+  --radius: 10px;
+  --radius-sm: 7px;
+  --radius-lg: 16px;
+  --shadow: 0 1px 2px rgba(17, 17, 17, 0.04), 0 1px 3px rgba(17, 17, 17, 0.03);
+  --shadow-md: 0 10px 30px -10px rgba(17, 17, 17, 0.12), 0 2px 8px -2px rgba(17, 17, 17, 0.06);
+  --shadow-stage: 0 20px 50px -16px rgba(17, 17, 17, 0.22), 0 0 0 1px rgba(17, 17, 17, 0.06);
+
+  /* 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+
+:root[data-theme='obsidian'] {
+  color-scheme: dark;
+  --theme-name: '曜石工业';
+
+  --bg: #0a0a0c;
+  --bg-elev: #141418;
+  --panel: #111115;
+  --panel-muted: #18181e;
+  --panel-hover: #202028;
+  --rail-bg: #0d0d10;
+  --stage: #070709;
+  --stage-dot: rgba(255, 255, 255, 0.06);
+  --code-bg: #070709;
+  --code-text: #d8dee9;
+
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+
+  --text: #f3f4f6;
+  --muted: #9ca3af;
+  --faint: #6b7280;
+
+  /* 曜石主题：高反差白底黑字 CTA + 仪器冷蓝焦色 */
+  --cta: #f3f4f6;
+  --cta-hover: #ffffff;
+  --cta-text: #0a0a0c;
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --brand: #38bdf8;
+  --brand-weak: rgba(56, 189, 248, 0.14);
+
+  --ok: #34d399;
+  --ok-bg: rgba(52, 211, 153, 0.14);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.14);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.15);
+  --info: #7dd3fc;
+  --info-bg: rgba(56, 189, 248, 0.12);
+  --info-line: rgba(56, 189, 248, 0.28);
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-md: 0 18px 40px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-stage: 0 28px 64px -16px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme='atelier'] {
+  color-scheme: light;
+  --theme-name: '东方纸感';
+
+  --bg: #f5f1e8;
+  --bg-elev: #fbf8f1;
+  --panel: #faf7f0;
+  --panel-muted: #efe9dc;
+  --panel-hover: #e7dfd0;
+  --rail-bg: #f8f4ec;
+  --stage: #e7e1d4;
+  --stage-dot: rgba(18, 55, 42, 0.08);
+  --code-bg: #161c19;
+  --code-text: #e6ebe7;
+
+  --line: #e4dccb;
+  --line-strong: #cfc5b0;
+  --specular: none;
+
+  --text: #1c1b18;
+  --muted: #656055;
+  --faint: #968f80;
+
+  /* 东方建筑纸感：黛松深绿主 CTA + 熟铜焦色 */
+  --cta: #12372a;
+  --cta-hover: #1b4d3b;
+  --cta-text: #faf7f0;
+  --accent: #b45309;
+  --accent-soft: rgba(180, 83, 9, 0.11);
+  --brand: #12372a;
+  --brand-weak: rgba(18, 55, 42, 0.1);
+
+  --ok: #156644;
+  --ok-bg: #e6f3ec;
+  --warn: #a3510a;
+  --warn-bg: #faeedc;
+  --danger: #b43118;
+  --danger-bg: #fbeae6;
+  --info: #1f4d3d;
+  --info-bg: #e9f2ee;
+  --info-line: #c4dcd2;
+
+  --shadow: 0 1px 2px rgba(28, 27, 24, 0.04), 0 1px 3px rgba(28, 27, 24, 0.03);
+  --shadow-md: 0 12px 30px -10px rgba(28, 27, 24, 0.12), 0 2px 8px -2px rgba(28, 27, 24, 0.05);
+  --shadow-stage: 0 22px 52px -16px rgba(28, 27, 24, 0.22), 0 0 0 1px rgba(28, 27, 24, 0.07);
+}

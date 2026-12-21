@@ -180,8 +180,9 @@ export const api = {
   template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
   templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),
   saveTemplate: (t: Template) => req<Template>('PUT', `/api/templates/${t.id}`, t),
-  deleteTemplate: (id: string) => req<{ result: string }>('DELETE', `/api/templates/${id}`),
-  importTemplate: (file: File, fields: Record<string, string>) => upload<Template>('/api/templates/import', [file], fields),
+  deleteTemplate: (id: string) => req<{ result: string; preservedAssets?: boolean }>('DELETE', `/api/templates/${id}`),
+  importTemplate: (file: File, fields: Record<string, string>) => upload<Template & { importMode?: string; notice?: string }>('/api/templates/import', [file], fields),
+  templateSourceUrl: (id: string) => `/api/templates/${id}/source.pptx`,
   skills: () => req<SkillInfo[]>('GET', '/api/skills'),
   skillDoc: (id: string) => req<{ doc: string }>('GET', `/api/skills/${id}/doc`),
   pipelines: () => req<Pipeline[]>('GET', '/api/pipelines'),
@@ -204,4 +205,22 @@ export const api = {
   version: (id: string, vid: number) => req<Deck>('GET', `/api/projects/${id}/versions/${vid}`),
   restoreVersion: (id: string, vid: number) => req<{ deck: Deck; updatedAt: string }>('POST', `/api/projects/${id}/versions/${vid}/restore`),
   exportUrl: (id: string) => `/api/projects/${id}/export.pptx`,
+  exportProjectPptx: async (id: string, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {
+    const res = await fetch(`/api/projects/${id}/export.pptx`, { method: 'GET', headers: headers(false) });
+    needToken(res.status);
+    if (!res.ok) {
+      let msg = `导出失败（${res.status}）`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const rawWarn = res.headers.get('x-pptw-export-warning');
+    const warning = rawWarn ? decodeURIComponent(rawWarn) : undefined;
+    return { blob, filename: `${fallbackName || 'presentation'}.pptx`, warning };
+  },
 };

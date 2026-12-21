@@ -8,6 +8,8 @@ import { Prompts } from './pages/Prompts';
 import { Settings } from './pages/Settings';
 import { Workbench } from './editor/Workbench';
 import { SlideView } from './render/SlideView';
+import { ThemeSwitcher } from './theme';
+import { Icon } from './components/Icons';
 
 function RenderOnly({ projectId, index }: { projectId: string; index: number }) {
   const p = useAsync(() => api.project(projectId), [projectId]);
@@ -42,9 +44,53 @@ function TokenGate() {
   );
 }
 
+/** 1.5px 极细线性 SVG 导航图标（去 Emoji 化） */
+function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'settings' }) {
+  const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  switch (kind) {
+    case '':
+      return (
+        <svg {...common}>
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+      );
+    case 'new':
+      return (
+        <svg {...common}>
+          <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+        </svg>
+      );
+    case 'templates':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M9 4v16M9 11h12" />
+        </svg>
+      );
+    case 'prompts':
+      return (
+        <svg {...common}>
+          <path d="M4 6h16M4 12h10M4 18h13" />
+          <circle cx="19" cy="12" r="1.5" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+        </svg>
+      );
+  }
+}
+
 const NAV = [
-  ['', '项目'],
-  ['templates', '模板中心'],
+  ['', '工作区与画廊'],
+  ['new', '新建与大纲'],
+  ['templates', '企业母版库'],
   ['prompts', '提示词中心'],
   ['settings', '模型与流程'],
 ] as const;
@@ -64,8 +110,10 @@ export function App() {
       </>
     );
   }
+  const activeKey = route[0] ?? '';
+  const crumbTitle = NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊';
   let page: React.ReactNode;
-  switch (route[0]) {
+  switch (activeKey) {
     case 'new':
       page = <NewProject projectId={route[1]} />;
       break;
@@ -83,29 +131,52 @@ export function App() {
   }
   return (
     <div className="app">
-      <div className="topnav">
-        <a className="logo" href="#/">
-          <i /> PPT 工作台
+      <aside className="app-rail" aria-label="主导航">
+        <a className="rail-brand" href="#/" aria-label="PPT Workbench 首页">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="4" width="18" height="14" rx="2" />
+            <path d="M8 21h8M12 18v3M7 9h6M7 13h10" />
+          </svg>
+          <span className="rail-tip" role="tooltip">PPT 工作台</span>
         </a>
         {NAV.map(([k, label]) => (
-          <a key={k} href={`#/${k}`} className={`nav ${(route[0] ?? '') === k || (k === '' && route[0] === 'new') ? 'active' : ''}`}>
-            {label}
+          <a key={k} href={`#/${k}`} className={`rail-nav ${activeKey === k ? 'active' : ''}`} aria-label={label}>
+            <NavIcon kind={k} />
+            <span className="rail-tip" role="tooltip">{label}</span>
           </a>
         ))}
-        <span className="spacer" />
-        {cfg.data ? (
-          cfg.data.offline ? (
-            <a href="#/settings" className="tag warn" title="未配置模型密钥：生成与修改使用确定性规则，非 AI">
-              离线规则模式
-            </a>
-          ) : (
-            <span className="tag ok" title="当前默认模型">
-              模型：{cfg.data.activeModel}
-            </span>
-          )
-        ) : null}
+        <span className="rail-spacer" />
+        <ThemeSwitcher variant="rail" />
+      </aside>
+      <div className="app-main">
+        <header className="topbar">
+          <div className="topbar-crumb">
+            <strong>PPT Workbench</strong>
+            <span className="slash">/</span>
+            <span>{crumbTitle}</span>
+          </div>
+          <span className="spacer" />
+          <ThemeSwitcher variant="pill" />
+          {cfg.data ? (
+            cfg.data.offline ? (
+              <a href="#/settings" className="tag warn" title="未配置模型密钥：生成与修改使用确定性规则，非 AI">
+                <span className="status-dot" />
+                离线规则模式
+              </a>
+            ) : (
+              <span className="tag ok" title="当前默认模型">
+                <span className="status-dot" />
+                {cfg.data.activeModel}
+              </span>
+            )
+          ) : null}
+          <a href="#/new" className="btn primary sm">
+            <Icon name="plus" size={14} />
+            新建演示
+          </a>
+        </header>
+        <div className="page">{page}</div>
       </div>
-      <div className="page">{page}</div>
       <Toasts />
       <TokenGate />
     </div>

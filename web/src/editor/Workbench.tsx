@@ -1,34 +1,91 @@
-/** PPT 工作台：左侧缩略图 / 中间画布 / 右侧 AI 助手与属性 */
-import { useCallback, useEffect, useRef, useState } from 'react';
+/** PPT 工作台：顶栏 + WPS 五标签功能区 + 左侧缩略图/大纲 + 中间画布/可拖拽演讲稿/状态栏 + 右侧 AI/WPS对象属性/检查 */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Issue, SlideElement, Template } from '@pptw/core';
 import { SLIDE_H, SLIDE_W } from '@pptw/core';
 import { api, type Project } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Modal, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
+import { ThemeSwitcher } from '../theme';
+import { Icon } from '../components/Icons';
 import { currentSlide, useEditor } from './store';
+import { Ribbon, type RibbonTab } from './Ribbon';
 import { Canvas } from './Canvas';
 import { SlideList } from './SlideList';
 import { Inspector } from './Inspector';
 import { AiPanel } from './AiPanel';
 import { CheckPanel } from './CheckPanel';
-import { cloneElement, newImage, newShape, newTable, newText } from './factory';
+import { cloneElement } from './factory';
 
 type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'conflict';
+
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export function Workbench({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<Project | null>(null);
   const [template, setTemplate] = useState<Template | null>(null);
+  const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home');
   const [tab, setTab] = useState<'ai' | 'props' | 'check'>('ai');
   const [save, setSave] = useState<SaveState>('saved');
   const [showVersions, setShowVersions] = useState(false);
   const [present, setPresent] = useState<number | null>(null);
   const [issueSlides, setIssueSlides] = useState<Set<string>>(new Set());
+
+  // 可拖拽伸缩的底部演讲者备注栏
+  const [notesOpen, setNotesOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('pptw:notesOpen');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [notesHeight, setNotesHeight] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('pptw:notesHeight'));
+      return Number.isFinite(n) && n >= 44 && n <= 340 ? n : 84;
+    } catch {
+      return 84;
+    }
+  });
+
   const updatedAt = useRef<string>('');
   const cfg = useAsync(() => api.config(), []);
   const state = useEditor();
-  const { deck, dirty, past, future, proposal, selected } = state;
-  const fileRef = useRef<HTMLInputElement>(null);
-  const clipboard = useRef<SlideElement[]>([]);
+  const { deck, dirty, past, future, proposal, zoom } = state;
+
+  const toggleNotes = () => {
+    setNotesOpen((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem('pptw:notesOpen', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const startResizeNotes = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = notesHeight;
+    let latestH = startH;
+    const move = (ev: MouseEvent) => {
+      latestH = Math.max(44, Math.min(340, startH + (startY - ev.clientY)));
+      setNotesHeight(latestH);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      try {
+        localStorage.setItem('pptw:notesHeight', String(Math.round(latestH)));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
 
   // 载入项目
   useEffect(() => {
@@ -49,7 +106,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     );
   }, [projectId]);
 
-  // 自动保存（防抖 + 串行）：同一时刻只有一个保存请求，避免并发请求互相触发 409
+  // 自动保存（防抖 + 串行）
   const saving = useRef<Promise<boolean> | null>(null);
   const conflict = useRef(false);
   const flush = useCallback(async (force = false): Promise<boolean> => {
@@ -63,7 +120,6 @@ export function Workbench({ projectId }: { projectId: string }) {
         const r = await api.updateProject(projectId, { deck: d, baseUpdatedAt: force ? undefined : updatedAt.current });
         updatedAt.current = r.updatedAt;
         conflict.current = false;
-        // 保存期间又有新修改：保持“未保存”状态，由防抖再次触发
         setSave(useEditor.getState().deck === d ? 'saved' : 'dirty');
         return true;
       } catch (e) {
@@ -84,12 +140,14 @@ export function Workbench({ projectId }: { projectId: string }) {
       saving.current = null;
     }
   }, [projectId]);
+
   useEffect(() => {
     if (!dirty) return;
     setSave('dirty');
     const t = setTimeout(() => flush(), 900);
     return () => clearTimeout(t);
   }, [dirty, flush]);
+
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
       if (save !== 'saved') e.preventDefault();
@@ -104,11 +162,10 @@ export function Workbench({ projectId }: { projectId: string }) {
       const p = useEditor.getState().proposal;
       if (!p) return;
       if (p.scope.type === 'deck') {
-        // 整份修改前留一个版本，便于整体回退
         try {
           if (await flush()) await api.saveVersion(projectId, `AI 整体修改前：${p.instruction.slice(0, 30)}`, 'ai');
         } catch {
-          /* 版本记录失败不阻塞 */
+          /* ignore */
         }
       }
       useEditor.getState().apply(p.ops, `AI：${p.instruction.slice(0, 20)}`);
@@ -143,6 +200,10 @@ export function Workbench({ projectId }: { projectId: string }) {
         void flush();
         return;
       }
+      if (e.key === 'Escape' && st.formatBrush) {
+        st.setFormatBrush(null);
+        return;
+      }
       if (st.proposal || !slide) return;
       const sel = slide.elements.filter((x) => st.selected.includes(x.id));
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
@@ -162,10 +223,10 @@ export function Workbench({ projectId }: { projectId: string }) {
         st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '复制元素');
         st.select(c.map((x) => x.id));
       } else if (mod && e.key.toLowerCase() === 'c' && sel.length) {
-        clipboard.current = sel.map((x) => structuredClone(x));
-      } else if (mod && e.key.toLowerCase() === 'v' && clipboard.current.length) {
+        st.setClipboard(sel.map((x) => structuredClone(x)));
+      } else if (mod && e.key.toLowerCase() === 'v' && st.clipboard.length) {
         e.preventDefault();
-        const c = clipboard.current.map((x) => cloneElement(x));
+        const c = st.clipboard.map((x) => cloneElement(x));
         st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '粘贴元素');
         st.select(c.map((x) => x.id));
       } else if (e.key === 'Escape') st.select([]);
@@ -178,9 +239,10 @@ export function Workbench({ projectId }: { projectId: string }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [flush]);
 
-  // 选中元素时自动切到属性页？保持用户当前 tab，仅首次选中时提示
   if (!project || !deck) return <div className="empty">加载中…</div>;
   const slide = currentSlide(state);
+  const slideIndex = slide ? deck.slides.indexOf(slide) : 0;
+
   const insert = (el: SlideElement) => {
     if (!slide) return;
     state.apply([{ op: 'add_element', slideId: slide.id, element: el }], '插入元素');
@@ -188,146 +250,247 @@ export function Workbench({ projectId }: { projectId: string }) {
     setTab('props');
   };
 
+  const stepZoom = (delta: 1 | -1) => {
+    const cur = zoom === 'fit' ? 1 : zoom;
+    const next = delta > 0 ? ZOOM_STEPS.find((z) => z > cur + 0.01) ?? 2 : [...ZOOM_STEPS].reverse().find((z) => z < cur - 0.01) ?? 0.5;
+    state.setZoom(next);
+  };
+
   const exportPptx = async () => {
-    // 先保存再导出：保存失败时中止，避免导出旧内容
     if (!(await flush())) {
       toast(conflict.current ? '项目在其他窗口被修改，请先处理冲突再导出' : '保存失败，已取消导出');
       return;
     }
-    const a = document.createElement('a');
-    a.href = api.exportUrl(projectId);
-    a.download = `${useEditor.getState().deck?.title ?? 'presentation'}.pptx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    try {
+      const { blob, filename, warning } = await api.exportProjectPptx(projectId, useEditor.getState().deck?.title ?? 'presentation');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      if (warning) toast(warning);
+    } catch (err) {
+      toastError(err);
+    }
   };
+
+  const saveLabel = {
+    saved: '已保存',
+    saving: '保存中…',
+    dirty: '未保存',
+    error: '保存失败',
+    conflict: '保存冲突',
+  }[save];
 
   return (
     <div className="wb">
       <div className="wb-top">
-        <button className="btn ghost sm" onClick={() => navigate('/')}>
-          ← 项目
-        </button>
-        <input
-          className="title-input"
-          defaultValue={deck.title}
-          key={deck.title}
-          onBlur={(e) => e.target.value.trim() && e.target.value !== deck.title && state.apply([{ op: 'update_deck', set: { title: e.target.value.trim() } }], '修改标题')}
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-        />
-        <span className={`small ${save === 'error' || save === 'conflict' ? 'err' : 'faint'}`}>{{ saved: '已保存', saving: '保存中…', dirty: '有未保存修改', error: '保存失败', conflict: '保存冲突' }[save]}</span>
-        {save === 'conflict' && (
-          <span className="conflict-bar small">
-            项目已在其他窗口被修改
-            <button className="btn sm" onClick={() => location.reload()}>载入最新版</button>
-            <button className="btn sm danger" onClick={() => void flush(true)}>用当前内容覆盖</button>
-          </span>
-        )}
-        <span className="spacer" style={{ flex: 1 }} />
-        <button className="btn sm ghost" disabled={!past.length || !!proposal} onClick={state.undo} title={past.length ? `撤销：${past[past.length - 1].label}（Ctrl+Z）` : '撤销'}>
-          ↶ 撤销
-        </button>
-        <button className="btn sm ghost" disabled={!future.length || !!proposal} onClick={state.redo} title={future.length ? `恢复：${future[0].label}（Ctrl+Y）` : '恢复'}>
-          ↷ 恢复
-        </button>
-        <span className="sep" />
-        <button className="btn sm" onClick={() => setShowVersions(true)}>
-          版本记录
-        </button>
-        <button className="btn sm" onClick={() => setPresent(slide ? deck.slides.indexOf(slide) : 0)} title="从当前页开始演示（F5 从头）">
-          ▶ 演示
-        </button>
-        <button className="btn sm primary" onClick={exportPptx}>
-          导出 PPTX
-        </button>
-      </div>
-      <div className="wb-main">
-        <SlideList template={template} issueSlides={issueSlides} />
-        <div className="wb-center">
-          <div className="toolbar">
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newText())}>
-              T 文本
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newShape('rect'))}>
-              ▭ 矩形
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newShape('roundRect'))}>
-              ▢ 圆角
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newShape('ellipse'))}>
-              ◯ 圆形
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newShape('chevron'))}>
-              ➤ 箭头
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newShape('line'))}>
-              ─ 线条
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => fileRef.current?.click()}>
-              🖼 图片
-            </button>
-            <button className="btn sm ghost" disabled={!!proposal} onClick={() => insert(newTable())}>
-              ▦ 表格
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (!f) return;
-                try {
-                  const [r] = await api.uploadFiles(projectId, [f]);
-                  if ('error' in r) throw new Error(r.error);
-                  const img = new Image();
-                  img.onload = () => insert(newImage(r.url, img.naturalWidth || 800, img.naturalHeight || 600, f.name));
-                  img.onerror = () => insert(newImage(r.url, 800, 600, f.name));
-                  img.src = r.url;
-                } catch (err) {
-                  toastError(err);
-                }
-              }}
-            />
-            <span style={{ flex: 1 }} />
-            <span className="small faint">
-              {selected.length ? `已选 ${selected.length} 个元素 · 双击编辑文字 · Shift 多选 · Alt 拖动不吸附` : '点击元素选中，选中后可在右侧用 AI 修改'}
+        <div className="wb-top-left">
+          <button className="btn ghost sm" onClick={() => navigate('/')} title="返回项目列表">
+            <Icon name="arrowLeft" size={14} />
+            项目
+          </button>
+          <span className="sep" />
+          <div className="wb-title-group">
+            <span className="wb-doc-badge" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="14" rx="2" />
+                <path d="M8 21h8M12 18v3" />
+              </svg>
             </span>
+            <input
+              className="title-input"
+              defaultValue={deck.title}
+              key={deck.title}
+              title="点击重命名演示文稿"
+              onBlur={(e) => e.target.value.trim() && e.target.value !== deck.title && state.apply([{ op: 'update_deck', set: { title: e.target.value.trim() } }], '修改标题')}
+              onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+            />
+            <button
+              type="button"
+              className={`save-pill ${save}`}
+              onClick={() => (save === 'dirty' || save === 'error') && void flush()}
+              title={save === 'dirty' || save === 'error' ? '点击立即保存 (Ctrl+S)' : '所有更改已自动同步'}
+            >
+              <span className="save-dot" />
+              <span>{saveLabel}</span>
+            </button>
           </div>
-          <Canvas />
-          {slide ? (
-            <div className="notes">
+          {save === 'conflict' && (
+            <span className="conflict-bar small">
+              冲突
+              <button className="btn sm" onClick={() => location.reload()}>载入</button>
+              <button className="btn sm danger" onClick={() => void flush(true)}>覆盖</button>
+            </span>
+          )}
+          <span className="sep" />
+          <div className="wb-qat">
+            <button className="btn sm ghost icon" disabled={!past.length || !!proposal} onClick={state.undo} title={past.length ? `撤销：${past[past.length - 1].label}（Ctrl+Z）` : '撤销 (Ctrl+Z)'}>
+              <Icon name="undo" size={14} />
+            </button>
+            <button className="btn sm ghost icon" disabled={!future.length || !!proposal} onClick={state.redo} title={future.length ? `恢复：${future[0].label}（Ctrl+Y）` : '恢复 (Ctrl+Y)'}>
+              <Icon name="redo" size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="wb-top-center">
+          {(
+            [
+              ['home', '开始'],
+              ['insert', '插入'],
+              ['design', '设计'],
+              ['transition', '切换'],
+              ['review', '审阅'],
+            ] as [RibbonTab, string][]
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={`rb-tab ${ribbonTab === k ? 'active' : ''}`}
+              onClick={() => setRibbonTab(k)}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="rb-tab-sep" />
+          <button
+            type="button"
+            className={`rb-ai-pill ${tab === 'ai' ? 'active' : ''}`}
+            onClick={() => setTab('ai')}
+            title="打开右侧 AI 助手精改当前对象"
+          >
+            <Icon name="sparkles" size={12} />
+            <span>AI 助手</span>
+          </button>
+        </div>
+
+        <div className="wb-top-right">
+          <ThemeSwitcher variant="pill" />
+          <span className="sep" />
+          <button className="btn sm" onClick={() => setShowVersions(true)}>
+            <Icon name="history" size={13} />
+            版本记录
+          </button>
+          <button className="btn sm" onClick={() => setPresent(slide ? deck.slides.indexOf(slide) : 0)} title="从当前页开始演示（F5 从头）">
+            <Icon name="play" size={13} />
+            演示
+          </button>
+          <button className="btn sm primary" onClick={exportPptx}>
+            <Icon name="download" size={13} />
+            导出 PPTX
+          </button>
+        </div>
+      </div>
+
+      {/* 第二行：当前选中标签对应的紧凑工具条 */}
+      <Ribbon
+        activeTab={ribbonTab}
+        template={template}
+        onInsert={insert}
+        onPresent={(fromCurrent) => setPresent(fromCurrent ? slideIndex : 0)}
+        onOpenVersions={() => setShowVersions(true)}
+        onSwitchRightTab={(t) => setTab(t)}
+      />
+
+      <div className="wb-main">
+        <SlideList
+          template={template}
+          issueSlides={issueSlides}
+          onPresentSlide={(idx) => setPresent(idx)}
+          onAiSlide={() => setTab('ai')}
+        />
+        <div className="wb-center">
+          <Canvas onAiElement={() => setTab('ai')} />
+
+          {/* 可上下拖拽伸缩的底部演讲者备注面板 */}
+          {slide && notesOpen ? (
+            <div className="notes-drawer" style={{ height: notesHeight }}>
+              <div
+                className="notes-resizer"
+                title="上下拖拽调整演讲者备注区高度"
+                onMouseDown={startResizeNotes}
+              >
+                <span className="notes-grip" />
+              </div>
               <textarea
-                placeholder="演讲者备注（导出到 PPTX 备注页）"
+                placeholder="在此输入本页演讲稿 / 备注（支持多行，导出时 1:1 写入 PPTX 备注页，WPS / PowerPoint 原生显示）"
                 value={slide.notes ?? ''}
                 disabled={!!proposal}
                 onChange={(e) => state.apply([{ op: 'update_slide', slideId: slide.id, set: { notes: e.target.value } }], '编辑备注')}
               />
             </div>
           ) : null}
+
+          {/* WPS 风格底部状态栏：页码、备注抽屉开关、画布缩放 */}
+          <div className="wb-status">
+            <span className="wb-st-info">
+              幻灯片 {slideIndex + 1} / {deck.slides.length}
+              {slide?.transition && slide.transition.type !== 'none' ? ` · 切换：${slide.transition.type}` : ''}
+            </span>
+            <span style={{ flex: 1 }} />
+            <button type="button" className={`wb-st-btn ${notesOpen ? 'active' : ''}`} onClick={toggleNotes}>
+              <Icon name="fileText" size={12} />
+              备注{slide?.notes?.trim() ? ` (${slide.notes.trim().length}字)` : ''}
+            </button>
+            <span className="wb-st-sep" />
+            <div className="wb-zoom">
+              <button type="button" className="wb-st-btn" onClick={() => stepZoom(-1)} title="缩小">−</button>
+              <input
+                type="range"
+                min={50}
+                max={200}
+                step={5}
+                value={zoom === 'fit' ? 100 : Math.round(zoom * 100)}
+                onChange={(e) => state.setZoom(Number(e.target.value) / 100)}
+              />
+              <button type="button" className="wb-st-btn" onClick={() => stepZoom(1)} title="放大">+</button>
+              <button
+                type="button"
+                className={`wb-st-btn ${zoom === 'fit' ? 'active' : ''}`}
+                onClick={() => state.setZoom('fit')}
+                title="适应窗口"
+              >
+                <Icon name="maximize" size={11} />
+                {zoom === 'fit' ? '适应' : `${Math.round(zoom * 100)}%`}
+              </button>
+            </div>
+          </div>
         </div>
         <div className="wb-right">
           <div className="tabs">
             <button className={tab === 'ai' ? 'active' : ''} onClick={() => setTab('ai')}>
+              <Icon name="sparkles" size={14} />
               AI 助手
             </button>
             <button className={tab === 'props' ? 'active' : ''} onClick={() => setTab('props')}>
+              <Icon name="sliders" size={14} />
               属性
             </button>
             <button className={tab === 'check' ? 'active' : ''} onClick={() => setTab('check')}>
+              <Icon name="shieldCheck" size={14} />
               检查
             </button>
           </div>
-          {tab === 'ai' ? <AiPanel offline={!!cfg.data?.offline} /> : null}
+          {tab === 'ai' ? <AiPanel offline={!!cfg.data?.offline} activeModel={cfg.data?.activeModel ?? null} /> : null}
           {tab === 'props' ? <Inspector template={template} /> : null}
           {tab === 'check' ? <CheckPanel libreoffice={!!cfg.data?.libreoffice} onIssues={(iss) => setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)))} /> : null}
         </div>
       </div>
-      {showVersions ? <Versions projectId={projectId} onClose={() => setShowVersions(false)} flush={flush} onRestored={(d, at) => {
-        updatedAt.current = at;
-        useEditor.getState().replaceDeck(d, '恢复版本');
-      }} /> : null}
+      {showVersions ? (
+        <Versions
+          projectId={projectId}
+          onClose={() => setShowVersions(false)}
+          flush={flush}
+          onRestored={(d, at) => {
+            updatedAt.current = at;
+            useEditor.getState().replaceDeck(d, '恢复版本');
+          }}
+        />
+      ) : null}
       {present !== null ? <Present start={present} onClose={() => setPresent(null)} /> : null}
     </div>
   );
@@ -434,10 +597,18 @@ function Present({ start, onClose }: { start: number; onClose: () => void }) {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined);
     };
   }, [n]);
+
   const width = Math.min(size.w, (size.h * SLIDE_W) / SLIDE_H);
+  const slide = deck.slides[i];
+  const tr = slide.transition;
+  const trClass = tr && tr.type !== 'none' ? `present-tr-${tr.type}${tr.direction ? ` dir-${tr.direction}` : ''}` : '';
+  const trStyle: React.CSSProperties = tr && tr.type !== 'none' ? { animationDuration: `${tr.durationMs ?? 500}ms` } : {};
+
   return (
     <div className="present" onClick={() => setI((x) => Math.min(deck.slides.length - 1, x + 1))} onContextMenu={(e) => { e.preventDefault(); setI((x) => Math.max(0, x - 1)); }}>
-      <SlideView deck={deck} slide={deck.slides[i]} index={i} width={width} />
+      <div key={`${slide.id}-${i}`} className={`present-stage ${trClass}`} style={trStyle}>
+        <SlideView deck={deck} slide={slide} index={i} width={width} />
+      </div>
       <div className="hint">
         {i + 1} / {deck.slides.length} · ←/→ 翻页 · Esc 退出
       </div>

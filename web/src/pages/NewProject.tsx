@@ -1,6 +1,6 @@
 /** 新建 PPT 向导：需求 → 模板/风格与流程 → 大纲（生成、确认、编辑）→ 生成 PPT（实时进度） */
 import { useEffect, useRef, useState } from 'react';
-import type { Deck, LayoutId, Outline, SlideContent } from '@pptw/core';
+import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from '@pptw/core';
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
@@ -61,7 +61,7 @@ const textToItems = (t: string) =>
     });
 const USES_ITEMS: LayoutId[] = ['agenda', 'cards', 'process', 'kpi'];
 
-function OutlineEditor({ outline, onChange }: { outline: Outline; onChange: (o: Outline) => void }) {
+function OutlineEditor({ outline, onChange, nativeSlides }: { outline: Outline; onChange: (o: Outline) => void; nativeSlides?: NativeTemplateSlide[] }) {
   const setSlide = (i: number, s: SlideContent) => onChange({ ...outline, slides: outline.slides.map((x, k) => (k === i ? s : x)) });
   const move = (i: number, d: number) => {
     const s = [...outline.slides];
@@ -87,6 +87,22 @@ function OutlineEditor({ outline, onChange }: { outline: Outline; onChange: (o: 
                   </option>
                 ))}
               </select>
+              {nativeSlides?.length ? (
+                <select
+                  className="select"
+                  style={{ flex: 'none', width: 210 }}
+                  value={s.templateSlideIndex ?? ''}
+                  onChange={(e) => setSlide(i, { ...s, templateSlideIndex: e.target.value === '' ? undefined : Number(e.target.value) })}
+                  title="指定复用原 PPTX 模板的哪一页版式"
+                >
+                  <option value="">模板页：自动匹配</option>
+                  {nativeSlides.map((ns) => (
+                    <option key={ns.index} value={ns.index}>
+                      {ns.name} [{ns.archetype}]
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <input className="input" value={s.title} placeholder="页面标题" onChange={(e) => setSlide(i, { ...s, title: e.target.value })} />
             </div>
             {['cover', 'section', 'quote', 'closing', 'bullets', 'cards', 'process', 'kpi', 'two-column', 'table', 'image-text'].includes(s.layout) ? (
@@ -132,7 +148,7 @@ function TemplatePick({ id, name, desc, active, recommended, onClick }: { id: st
   }, [id]);
   return (
     <div className={`tpl-card ${active ? 'active' : ''}`} onClick={onClick}>
-      {deck ? <SlideView deck={deck} slide={deck.slides[0]} index={0} width={260} /> : <div style={{ width: 260, height: 146, background: '#f2f4f7' }} />}
+      {deck ? <SlideView deck={deck} slide={deck.slides[0]} index={0} width={260} /> : <div style={{ width: 260, height: 146, background: 'var(--panel-muted)' }} />}
       <div className="meta">
         <b>{name}</b> {recommended ? <span className="tag brand">推荐</span> : null}
         <div className="small muted" style={{ marginTop: 2 }}>{desc}</div>
@@ -148,7 +164,37 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const templates = useAsync(() => api.templates(), []);
   const pipelines = useAsync(() => api.pipelines(), []);
   const qs = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
-  const [brief, setBrief] = useState<Brief>({ topic: '', scenario: qs.get('scenario') ?? 'project-report', pageCount: 10, templateId: null, pipelineId: 'standard' });
+  const [brief, setBrief] = useState<Brief>(() => {
+    let draft: Partial<Brief> = {};
+    if (!initialId) {
+      try {
+        const raw = window.sessionStorage.getItem('pptw:draftBrief');
+        if (raw) draft = JSON.parse(raw) as Partial<Brief>;
+        else {
+          const legacyTopic = window.sessionStorage.getItem('pptw:draftTopic');
+          if (legacyTopic) draft = { topic: legacyTopic };
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    return {
+      topic: draft.topic ?? '',
+      scenario: draft.scenario ?? qs.get('scenario') ?? 'project-report',
+      pageCount: draft.pageCount ?? 10,
+      templateId: draft.templateId ?? null,
+      pipelineId: draft.pipelineId ?? 'standard',
+    };
+  });
+  useEffect(() => {
+    if (initialId) return;
+    try {
+      window.sessionStorage.removeItem('pptw:draftBrief');
+      window.sessionStorage.removeItem('pptw:draftTopic');
+    } catch {
+      /* ignore */
+    }
+  }, [initialId]);
   const [useTemplate, setUseTemplate] = useState(true);
   const [files, setFiles] = useState<File[]>([]);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
@@ -408,7 +454,11 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
             {outline ? (
               <>
                 <div className="notice info" style={{ marginBottom: 12 }}>请检查并修改大纲：可调整每页版式、标题与要点，增删和排序页面。确认后再生成完整 PPT。</div>
-                <OutlineEditor outline={outline} onChange={setOutline} />
+                <OutlineEditor
+                  outline={outline}
+                  onChange={setOutline}
+                  nativeSlides={useTemplate ? templates.data?.find((t) => t.id === brief.templateId)?.nativeSlides : undefined}
+                />
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button className="btn" onClick={() => setStep(2)}>上一步</button>

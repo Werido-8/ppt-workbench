@@ -1,72 +1,788 @@
-import { useState } from 'react';
-import { api } from '../api';
-import { Modal, fmtTime, navigate, toastError, useAsync } from '../ui';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Template } from '@pptw/core';
+import { api, type Brief } from '../api';
+import { Icon } from '../components/Icons';
+import { HomeAmbientCanvas } from '../components/HomeAmbient';
+import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
+import { useTheme } from '../theme';
+import { Modal, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
 
-const STATUS: Record<string, [string, string]> = { draft: ['填写需求中', 'warn'], outlined: ['待确认大纲', 'brand'], generated: ['已生成', 'ok'] };
+const STATUS: Record<string, [string, string]> = {
+  draft: ['填写需求中', 'warn'],
+  outlined: ['待确认大纲', 'brand'],
+  generated: ['已生成', 'ok'],
+};
+
+const QUICK_PROMPTS = [
+  '600MW 智能电厂 AI 监盘与异常预警改造方案',
+  '集团级零售电力语义中台建设蓝图',
+  'Q4 研发中心效能复盘与下季路线图',
+];
+
+const PAGE_CHOICES = [6, 8, 10, 12, 15, 20];
+
+interface SlashCmd {
+  id: string;
+  cmd: string;
+  label: string;
+  desc: string;
+  badge?: string;
+}
+
+const SLASH_COMMANDS: SlashCmd[] = [
+  { id: 'upload', cmd: '/上传文档', label: '上传参考文档', desc: '附加 Word / PDF / Markdown / 图片作为内容依据', badge: '文件' },
+  { id: 'template', cmd: '/选择模板', label: '选择 PPT 母版', desc: '复用原 PPTX 底包或内置商务模板（也可直接输入 @）', badge: '@' },
+  { id: 'scenario', cmd: '/汇报场景', label: '指定汇报场景', desc: '切换项目汇报、售前方案、产品介绍、技术方案等', badge: '场景' },
+  { id: 'pages', cmd: '/页数', label: '指定目标页数', desc: '设置期望生成页数（6–20 页）', badge: '页数' },
+  { id: 'blank', cmd: '/空白演示', label: '新建空白演示', desc: '跳过大纲，直接进入三栏工作台自由编辑', badge: '新建' },
+  { id: 'sample', cmd: '/示例', label: '填入示例主题', desc: '快速加载一份典型汇报主题用于体验', badge: '示例' },
+];
+
+type TriggerState =
+  | { kind: 'at'; start: number; end: number; query: string }
+  | { kind: 'slash'; start: number; end: number; query: string }
+  | null;
+
+function detectTrigger(text: string, caret: number): TriggerState {
+  const before = text.slice(0, caret);
+  const m = before.match(/(^|\s)([@/])([^\s@/]*)$/);
+  if (!m) return null;
+  const symbol = m[2];
+  const query = m[3] ?? '';
+  const start = caret - query.length - 1;
+  return { kind: symbol === '@' ? 'at' : 'slash', start, end: caret, query };
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function Home() {
   const list = useAsync(() => api.projects(), []);
   const templates = useAsync(() => api.templates(), []);
+  const scenarios = useAsync(() => api.scenarios(), []);
+  const { theme } = useTheme();
+
+  // 空白演示弹窗
   const [blank, setBlank] = useState(false);
   const [title, setTitle] = useState('');
   const [tpl, setTpl] = useState('');
+
+  // Agent 智能输入框状态
+  const [prompt, setPrompt] = useState('');
+  const [selectedTplId, setSelectedTplId] = useState<string | null>(null);
+  const [selectedScenario, setSelectedScenario] = useState<string>('project-report');
+  const [pageCount, setPageCount] = useState<number>(10);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [trigger, setTrigger] = useState<TriggerState>(null);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [plusSub, setPlusSub] = useState<'main' | 'scenario' | 'pages'>('main');
+  const [dragOver, setDragOver] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  // 落雪氛围开关（仅首页 Hero，默认开启，可随时关闭）
+  const [snow, setSnow] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('pptw:snow');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleSnow = () => {
+    setSnow((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem('pptw:snow', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  // 画廊筛选
+  const [filter, setFilter] = useState<'all' | 'generated' | 'draft'>('all');
+  const [q, setQ] = useState('');
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+
+  // 点击外部关闭菜单
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
+        setTrigger(null);
+        setPlusOpen(false);
+        setPlusSub('main');
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  // 原生 PPTX 模板优先排序
+  const sortedTemplates = useMemo<Template[]>(() => {
+    const arr = [...(templates.data ?? [])];
+    return arr.sort((a, b) => {
+      const an = a.kind === 'native-pptx' ? 0 : 1;
+      const bn = b.kind === 'native-pptx' ? 0 : 1;
+      return an - bn;
+    });
+  }, [templates.data]);
+
+  const atTemplates = useMemo(() => {
+    if (trigger?.kind !== 'at') return [];
+    const kw = trigger.query.trim().toLowerCase();
+    return sortedTemplates.filter(
+      (t) => !kw || t.name.toLowerCase().includes(kw) || t.description.toLowerCase().includes(kw) || (t.tags ?? []).some((x) => x.toLowerCase().includes(kw)),
+    );
+  }, [trigger, sortedTemplates]);
+
+  const slashItems = useMemo(() => {
+    if (trigger?.kind !== 'slash') return [];
+    const kw = trigger.query.trim().toLowerCase();
+    return SLASH_COMMANDS.filter((c) => !kw || c.cmd.toLowerCase().includes(kw) || c.label.toLowerCase().includes(kw) || c.desc.toLowerCase().includes(kw));
+  }, [trigger]);
+
+  const popoverCount = trigger?.kind === 'at' ? atTemplates.length : trigger?.kind === 'slash' ? slashItems.length : 0;
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [trigger?.kind, trigger?.query]);
+
+  const selectedTpl = useMemo(() => sortedTemplates.find((t) => t.id === selectedTplId) ?? null, [sortedTemplates, selectedTplId]);
+  const selectedScenarioObj = useMemo(() => scenarios.data?.find((s) => s.id === selectedScenario) ?? null, [scenarios.data, selectedScenario]);
+
+  const filtered = useMemo(() => {
+    const items = list.data ?? [];
+    const kw = q.trim().toLowerCase();
+    return items.filter((p) => {
+      if (filter === 'generated' && p.status !== 'generated') return false;
+      if (filter === 'draft' && p.status === 'generated') return false;
+      if (kw && !p.title.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+  }, [list.data, filter, q]);
+
+  const stripTriggerToken = (tr: TriggerState) => {
+    if (!tr) return;
+    const next = (prompt.slice(0, tr.start) + prompt.slice(tr.end)).replace(/\s{2,}/g, ' ');
+    setPrompt(next);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(tr.start, tr.start);
+      }
+    });
+  };
+
+  const pickTemplate = (t: Template) => {
+    setSelectedTplId(t.id);
+    if (trigger) stripTriggerToken(trigger);
+    setTrigger(null);
+    setPlusOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const runSlash = (cmd: SlashCmd) => {
+    const prevTrigger = trigger;
+    if (prevTrigger) stripTriggerToken(prevTrigger);
+    setTrigger(null);
+    switch (cmd.id) {
+      case 'upload':
+        fileRef.current?.click();
+        break;
+      case 'template':
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          const base = prevTrigger ? prompt.slice(0, prevTrigger.start) + prompt.slice(prevTrigger.end) : prompt;
+          const sep = base && !/\s$/.test(base) ? ' ' : '';
+          const next = `${base}${sep}@`;
+          setPrompt(next);
+          setTrigger({ kind: 'at', start: next.length - 1, end: next.length, query: '' });
+          el.focus();
+        });
+        break;
+      case 'scenario':
+        setPlusOpen(true);
+        setPlusSub('scenario');
+        break;
+      case 'pages':
+        setPlusOpen(true);
+        setPlusSub('pages');
+        break;
+      case 'blank':
+        setBlank(true);
+        break;
+      case 'sample':
+        setPrompt(QUICK_PROMPTS[Math.floor(Math.random() * QUICK_PROMPTS.length)]);
+        textareaRef.current?.focus();
+        break;
+    }
+  };
+
+  const addFiles = (incoming: FileList | File[]) => {
+    const arr = Array.from(incoming);
+    if (!arr.length) return;
+    setAttachedFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      const deduped = arr.filter((f) => !seen.has(`${f.name}:${f.size}`));
+      return [...prev, ...deduped];
+    });
+  };
+
+  const startFromComposer = async () => {
+    if (submitting) return;
+    const text = prompt.trim();
+    const draftBrief: Brief = {
+      topic: text,
+      scenario: selectedScenario,
+      pageCount,
+      templateId: selectedTplId,
+      pipelineId: 'standard',
+    };
+
+    // 若用户已在首页附带本地参考文档，先建项目并上传文件，避免跨页跳转丢失 File 对象
+    if (attachedFiles.length > 0) {
+      setSubmitting(true);
+      try {
+        const topicFallback = text || attachedFiles[0].name.replace(/\.[^.]+$/, '');
+        const created = await api.createProject({ ...draftBrief, topic: topicFallback });
+        const uploaded = await api.uploadFiles(created.id, attachedFiles);
+        const errs = uploaded.filter((x) => 'error' in x) as { filename: string; error: string }[];
+        if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
+        else toast(`已上传 ${attachedFiles.length} 份参考文档`);
+        navigate(`/new/${created.id}`);
+      } catch (err) {
+        toastError(err);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    try {
+      window.sessionStorage.setItem('pptw:draftBrief', JSON.stringify(draftBrief));
+      if (text) window.sessionStorage.setItem('pptw:draftTopic', text);
+    } catch {
+      /* ignore */
+    }
+    navigate('/new');
+  };
+
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setPrompt(val);
+    const caret = e.target.selectionStart ?? val.length;
+    const detected = detectTrigger(val, caret);
+    setTrigger(detected);
+    if (detected) setPlusOpen(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (trigger && popoverCount > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIdx((i) => (i + 1) % popoverCount);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIdx((i) => (i - 1 + popoverCount) % popoverCount);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        if (trigger.kind === 'at' && atTemplates[activeIdx]) pickTemplate(atTemplates[activeIdx]);
+        else if (trigger.kind === 'slash' && slashItems[activeIdx]) runSlash(slashItems[activeIdx]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTrigger(null);
+        return;
+      }
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void startFromComposer();
+    }
+  };
+
+  const triggerAtPicker = () => {
+    setPlusOpen(false);
+    const el = textareaRef.current;
+    const sep = prompt && !/\s$/.test(prompt) ? ' ' : '';
+    const next = `${prompt}${sep}@`;
+    setPrompt(next);
+    setTrigger({ kind: 'at', start: next.length - 1, end: next.length, query: '' });
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(next.length, next.length);
+    });
+  };
+
+  const triggerSlashMenu = () => {
+    setPlusOpen(false);
+    const el = textareaRef.current;
+    const sep = prompt && !/\s$/.test(prompt) ? ' ' : '';
+    const next = `${prompt}${sep}/`;
+    setPrompt(next);
+    setTrigger({ kind: 'slash', start: next.length - 1, end: next.length, query: '' });
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(next.length, next.length);
+    });
+  };
+
+  const hasContextPills = !!selectedTpl || attachedFiles.length > 0 || selectedScenario !== 'project-report' || pageCount !== 10;
+
   return (
-    <div className="container">
-      <div className="page-title">
-        <h1>我的 PPT 项目</h1>
-        <span className="desc">AI 生成、在线编辑、局部 AI 修改、导出可编辑 PPTX</span>
-        <div className="actions">
-          <button className="btn" onClick={() => setBlank(true)}>
-            新建空白
-          </button>
-          <button className="btn primary" onClick={() => navigate('/new')}>
-            ＋ AI 生成 PPT
-          </button>
-        </div>
-      </div>
-      {list.loading && !list.data ? <div className="empty">加载中…</div> : null}
-      {list.data?.length === 0 ? (
-        <div className="card empty">
-          还没有项目。<a onClick={() => navigate('/new')} style={{ cursor: 'pointer' }}>输入需求，AI 生成第一份 PPT →</a>
-        </div>
-      ) : null}
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' }}>
-        {list.data?.map((p) => (
-          <div key={p.id} className="card card-body" style={{ cursor: 'pointer' }} onClick={() => navigate(p.status === 'generated' ? `/p/${p.id}` : `/new/${p.id}`)}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-              <span className={`tag ${STATUS[p.status]?.[1] ?? ''}`}>{STATUS[p.status]?.[0] ?? p.status}</span>
-              <span className="faint small">{p.slides ? `${p.slides} 页` : ''}</span>
-              <button
-                className="btn ghost sm danger"
-                style={{ marginLeft: 'auto' }}
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  if (!confirm(`删除项目「${p.title}」？此操作不可恢复。`)) return;
-                  try {
-                    await api.deleteProject(p.id);
-                    list.reload();
-                  } catch (err) {
-                    toastError(err);
-                  }
+    <div className={`home-stage theme-${theme}`}>
+      <HomeAmbientCanvas enabled />
+      <div className="container home-content">
+      <section className={`home-hero ${snow ? 'snow-on' : ''}`}>
+        <HeroSnowfall enabled={snow} />
+        <div className="home-hero-inner">
+          <div className="home-kicker">
+            <i />
+            <span>企业母版无损继承 · 原生图表表格 · 作用域锁定精改</span>
+          </div>
+          <h1 className="home-title">把复杂方案，雕琢成克制有力的演示</h1>
+
+          <div
+            ref={composerRef}
+            className={`composer-wrap ${snow ? 'has-snow' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
+            }}
+          >
+            <ComposerSnowCap enabled={snow} />
+            <div className={`composer ${dragOver ? 'drag-over' : ''}`}>
+              {hasContextPills ? (
+                <div className="composer-context">
+                  {selectedTpl ? (
+                    <span className="ctx-pill tpl">
+                      <span className="ctx-swatch" style={{ background: `#${selectedTpl.theme.colors.primary}` }} />
+                      <span>@{selectedTpl.name}</span>
+                      {selectedTpl.kind === 'native-pptx' ? <em className="ctx-badge">原生</em> : null}
+                      <button type="button" className="ctx-x" onClick={() => setSelectedTplId(null)} title="移除模板">
+                        ✕
+                      </button>
+                    </span>
+                  ) : null}
+                  {selectedScenario !== 'project-report' && selectedScenarioObj ? (
+                    <span className="ctx-pill">
+                      <span>场景：{selectedScenarioObj.name}</span>
+                      <button type="button" className="ctx-x" onClick={() => setSelectedScenario('project-report')} title="重置场景">
+                        ✕
+                      </button>
+                    </span>
+                  ) : null}
+                  {pageCount !== 10 ? (
+                    <span className="ctx-pill">
+                      <span>约 {pageCount} 页</span>
+                      <button type="button" className="ctx-x" onClick={() => setPageCount(10)} title="重置页数">
+                        ✕
+                      </button>
+                    </span>
+                  ) : null}
+                  {attachedFiles.map((f, idx) => (
+                    <span key={`${f.name}-${idx}`} className="ctx-pill file" title={`${f.name} (${fmtBytes(f.size)})`}>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                      </svg>
+                      <span className="ctx-fname">{f.name}</span>
+                      <span className="ctx-fsize">{fmtBytes(f.size)}</span>
+                      <button
+                        type="button"
+                        className="ctx-x"
+                        onClick={() => setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        title="移除文件"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              <textarea
+                ref={textareaRef}
+                value={prompt}
+                onChange={handleTextareaChange}
+                onKeyDown={handleKeyDown}
+                onClick={(e) => {
+                  const caret = (e.target as HTMLTextAreaElement).selectionStart ?? prompt.length;
+                  setTrigger(detectTrigger(prompt, caret));
                 }}
-              >
-                删除
-              </button>
-            </div>
-            <div style={{ fontWeight: 700, marginBottom: 6, lineHeight: 1.4 }}>{p.title}</div>
-            <div className="small faint">
-              {templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId ? p.templateId : '自定义风格')} · 更新于 {fmtTime(p.updatedAt)}
+                placeholder="描述你的汇报主题……输入 @ 选用母版，输入 / 唤起命令，或直接拖入参考文档，⌘↵ 生成大纲"
+              />
+
+              <div className="composer-bar">
+                <div className="composer-plus-wrap">
+                  <button
+                    type="button"
+                    className={`composer-plus ${plusOpen ? 'open' : ''}`}
+                    title="添加文件、母版或参数"
+                    onClick={() => {
+                      setTrigger(null);
+                      setPlusOpen((o) => !o);
+                      setPlusSub('main');
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
+                  </button>
+                  {plusOpen ? (
+                    <div className="composer-popover plus-menu">
+                      {plusSub === 'main' ? (
+                        <>
+                          <div className="pop-head">添加上下文与参数</div>
+                          <button type="button" className="pop-item" onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}>
+                            <span className="pop-ico">📎</span>
+                            <div className="pop-txt">
+                              <b>上传参考文档 / 图片</b>
+                              <span>Word · PDF · PPTX · Markdown · CSV · 图片</span>
+                            </div>
+                            <span className="pop-kbd">/上传</span>
+                          </button>
+                          <button type="button" className="pop-item" onClick={triggerAtPicker}>
+                            <span className="pop-ico">@</span>
+                            <div className="pop-txt">
+                              <b>引用模板母版</b>
+                              <span>{sortedTemplates.length} 套可选（支持原生 PPTX 底包）</span>
+                            </div>
+                            <span className="pop-kbd">@</span>
+                          </button>
+                          <button type="button" className="pop-item" onClick={() => setPlusSub('scenario')}>
+                            <span className="pop-ico">🧭</span>
+                            <div className="pop-txt">
+                              <b>汇报场景</b>
+                              <span>当前：{selectedScenarioObj?.name ?? '项目汇报'}</span>
+                            </div>
+                            <span className="pop-kbd">›</span>
+                          </button>
+                          <button type="button" className="pop-item" onClick={() => setPlusSub('pages')}>
+                            <span className="pop-ico">#</span>
+                            <div className="pop-txt">
+                              <b>期望页数</b>
+                              <span>当前：{pageCount} 页</span>
+                            </div>
+                            <span className="pop-kbd">›</span>
+                          </button>
+                          <div className="pop-sep" />
+                          <button type="button" className="pop-item" onClick={() => { setPlusOpen(false); setBlank(true); }}>
+                            <span className="pop-ico">＋</span>
+                            <div className="pop-txt">
+                              <b>新建空白演示</b>
+                              <span>直接进入工作台自由排版</span>
+                            </div>
+                          </button>
+                        </>
+                      ) : plusSub === 'scenario' ? (
+                        <>
+                          <div className="pop-head">
+                            <button type="button" className="pop-back" onClick={() => setPlusSub('main')}>← 返回</button>
+                            <span>选择汇报场景</span>
+                          </div>
+                          {(scenarios.data ?? []).map((sc) => (
+                            <button
+                              key={sc.id}
+                              type="button"
+                              className={`pop-item ${selectedScenario === sc.id ? 'active' : ''}`}
+                              onClick={() => {
+                                setSelectedScenario(sc.id);
+                                setPageCount(sc.defaultPages);
+                                setPlusOpen(false);
+                                setPlusSub('main');
+                              }}
+                            >
+                              <div className="pop-txt">
+                                <b>{sc.name}</b>
+                                <span>{sc.description}</span>
+                              </div>
+                              <span className="pop-kbd">{sc.defaultPages}页</span>
+                            </button>
+                          ))}
+                        </>
+                      ) : (
+                        <>
+                          <div className="pop-head">
+                            <button type="button" className="pop-back" onClick={() => setPlusSub('main')}>← 返回</button>
+                            <span>选择期望页数</span>
+                          </div>
+                          <div className="pop-pages-grid">
+                            {PAGE_CHOICES.map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                className={`btn sm ${pageCount === n ? 'primary' : ''}`}
+                                onClick={() => {
+                                  setPageCount(n);
+                                  setPlusOpen(false);
+                                  setPlusSub('main');
+                                }}
+                              >
+                                {n} 页
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+
+                <input
+                  ref={fileRef}
+                  type="file"
+                  hidden
+                  multiple
+                  accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*"
+                  onChange={(e) => {
+                    if (e.target.files?.length) addFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+
+                <button type="button" className="composer-pill" onClick={triggerAtPicker} title="输入 @ 选择母版">
+                  <Icon name="atSign" size={13} className="pill-ico" />
+                  {selectedTpl ? selectedTpl.name : `选择母版 (${sortedTemplates.length})`}
+                </button>
+                <button type="button" className="composer-pill" onClick={triggerSlashMenu} title="输入 / 查看快捷命令">
+                  <Icon name="terminal" size={13} className="pill-ico" />
+                  命令
+                </button>
+                <button type="button" className="composer-pill" onClick={() => fileRef.current?.click()} title="附加参考资料">
+                  <Icon name="paperclip" size={13} />
+                  附带资料{attachedFiles.length ? ` (${attachedFiles.length})` : ''}
+                </button>
+                <span style={{ flex: 1 }} />
+                <button
+                  type="button"
+                  className={`composer-snow-btn ${snow ? 'active' : ''}`}
+                  onClick={toggleSnow}
+                  title={snow ? '关闭顶部落雪氛围' : '开启顶部落雪氛围'}
+                  aria-label="切换落雪动效"
+                >
+                  <Icon name="snowflake" size={14} />
+                </button>
+                <button type="button" className="btn primary sm" disabled={submitting} onClick={() => void startFromComposer()}>
+                  <Icon name="sparkles" size={13} />
+                  {submitting ? '准备中…' : '生成大纲'}{' '}
+                  <span style={{ opacity: 0.72, fontFamily: 'var(--font-mono)', fontSize: 11 }}>⌘↵</span>
+                </button>
+              </div>
+
+              {/* @ 模板联想浮层 */}
+              {trigger?.kind === 'at' ? (
+                <div className="composer-popover trigger-menu">
+                  <div className="pop-head">
+                    <span>@ 选择模板母版</span>
+                    <span className="faint">↑↓ 选择 · Enter 确认 · Esc 关闭</span>
+                  </div>
+                  {atTemplates.length === 0 ? (
+                    <div className="pop-empty">没有匹配「{trigger.query}」的模板</div>
+                  ) : (
+                    atTemplates.map((t, idx) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`pop-item ${idx === activeIdx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          pickTemplate(t);
+                        }}
+                      >
+                        <span
+                          className="pop-tpl-mini"
+                          style={{
+                            background: `linear-gradient(135deg, #${t.theme.colors.primary} 0%, #${t.theme.colors.secondary} 100%)`,
+                          }}
+                        >
+                          <i style={{ background: `#${t.theme.colors.accent}` }} />
+                        </span>
+                        <div className="pop-txt">
+                          <b>
+                            {t.name}
+                            {t.kind === 'native-pptx' ? (
+                              <span className="tag brand" style={{ height: 18, fontSize: 10, padding: '0 6px', marginLeft: 6 }}>
+                                原生 PPTX · {t.nativeSlides?.length ?? 0} 页
+                              </span>
+                            ) : (
+                              <span className="tag" style={{ height: 18, fontSize: 10, padding: '0 6px', marginLeft: 6 }}>
+                                内置
+                              </span>
+                            )}
+                          </b>
+                          <span>{t.description}</span>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : null}
+
+              {/* / 命令联想浮层 */}
+              {trigger?.kind === 'slash' ? (
+                <div className="composer-popover trigger-menu">
+                  <div className="pop-head">
+                    <span>/ 快捷指令</span>
+                    <span className="faint">↑↓ 选择 · Enter 执行</span>
+                  </div>
+                  {slashItems.length === 0 ? (
+                    <div className="pop-empty">没有匹配「/{trigger.query}」的命令</div>
+                  ) : (
+                    slashItems.map((c, idx) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`pop-item ${idx === activeIdx ? 'active' : ''}`}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          runSlash(c);
+                        }}
+                      >
+                        <div className="pop-txt">
+                          <b>
+                            <code className="pop-cmd">{c.cmd}</code> {c.label}
+                          </b>
+                          <span>{c.desc}</span>
+                        </div>
+                        {c.badge ? <span className="pop-kbd">{c.badge}</span> : null}
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
-        ))}
+
+          <div className="composer-prompts">
+            {QUICK_PROMPTS.map((item) => (
+              <button key={item} type="button" className="chip" onClick={() => setPrompt(item)}>
+                {item}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <div className="gallery-bar">
+        <button type="button" className={`gallery-tab ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>
+          最近演示 ({list.data?.length ?? 0})
+        </button>
+        <button type="button" className={`gallery-tab ${filter === 'generated' ? 'active' : ''}`} onClick={() => setFilter('generated')}>
+          已生成 ({list.data?.filter((p) => p.status === 'generated').length ?? 0})
+        </button>
+        <button type="button" className={`gallery-tab ${filter === 'draft' ? 'active' : ''}`} onClick={() => setFilter('draft')}>
+          大纲与草稿 ({list.data?.filter((p) => p.status !== 'generated').length ?? 0})
+        </button>
+        <div className="gallery-search">
+          <div className="input-icon-wrap">
+            <Icon name="search" size={13} className="input-lead-ico" />
+            <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索项目标题…" style={{ height: 30, fontSize: 12 }} />
+            {q ? (
+              <button type="button" className="input-clear-btn" onClick={() => setQ('')} title="清空搜索">
+                <Icon name="x" size={12} />
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
+
+      {list.loading && !list.data ? <div className="empty">加载中…</div> : null}
+      {!list.loading && filtered.length === 0 ? (
+        <div className="card empty">
+          {list.data?.length ? '没有匹配当前筛选条件的演示项目。' : '还没有演示项目。'}
+          <a onClick={() => navigate('/new')} style={{ cursor: 'pointer', marginLeft: 6 }}>
+            立即生成第一份 PPT →
+          </a>
+        </div>
+      ) : null}
+
+      <div className="gallery-grid">
+        {filtered.map((p, idx) => {
+          const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId || '自定义风格');
+          const [stLabel, stTone] = STATUS[p.status] ?? [p.status, ''];
+          return (
+            <article
+              key={p.id}
+              className="deck-card"
+              onClick={() => navigate(p.status === 'generated' ? `/p/${p.id}` : `/new/${p.id}`)}
+            >
+              <div className={`deck-cover tone-${idx % 4}`}>
+                <div className="deck-cover-kicker">
+                  <span>{tplName}</span>
+                  <span>NO.{String(idx + 1).padStart(2, '0')}</span>
+                </div>
+                <div className="deck-cover-title">{p.title}</div>
+                <div className="deck-cover-foot">
+                  <span>{p.slides ? `${p.slides} SLIDES` : 'DRAFT'}</span>
+                  <span className="deck-cover-bar" />
+                </div>
+              </div>
+              <div className="deck-meta">
+                <div className="deck-meta-text">
+                  <div className="deck-meta-name">{p.title}</div>
+                  <div className="deck-meta-sub">
+                    {tplName} · 更新于 {fmtTime(p.updatedAt)}
+                  </div>
+                </div>
+                <span className={`tag ${stTone}`}>{stLabel}</span>
+                <button
+                  type="button"
+                  className="btn ghost sm danger"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (!confirm(`删除项目「${p.title}」？此操作不可恢复。`)) return;
+                    try {
+                      await api.deleteProject(p.id);
+                      list.reload();
+                    } catch (err) {
+                      toastError(err);
+                    }
+                  }}
+                >
+                  <Icon name="trash" size={13} />
+                  删除
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
       {blank ? (
         <Modal
           title="新建空白演示文稿"
           onClose={() => setBlank(false)}
           footer={
             <>
-              <button className="btn" onClick={() => setBlank(false)}>取消</button>
+              <button className="btn" onClick={() => setBlank(false)}>
+                取消
+              </button>
               <button
                 className="btn primary"
                 onClick={async () => {
@@ -91,12 +807,15 @@ export function Home() {
             <label>模板</label>
             <select className="select" value={tpl} onChange={(e) => setTpl(e.target.value)}>
               {templates.data?.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
               ))}
             </select>
           </div>
         </Modal>
       ) : null}
+      </div>
     </div>
   );
 }

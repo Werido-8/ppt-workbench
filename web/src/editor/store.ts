@@ -1,8 +1,8 @@
 /**
- * 编辑器状态：所有修改（手工与 AI）都以 Patch 形式进入，统一支持撤销/恢复与自动保存。
+ * 编辑器状态：所有修改（手工与 AI）都以 Patch 形式进入，统一支持撤销/恢复、格式刷、缩放与自动保存。
  */
 import { create } from 'zustand';
-import type { Deck, EditScope, PatchOp, Slide, SlideElement } from '@pptw/core';
+import type { Deck, EditScope, GradientFill, PatchOp, ShadowSpec, ShapeElement, Slide, SlideElement, TextPadding, TextStyle } from '@pptw/core';
 import { applyPatch } from '@pptw/core';
 import type { EditProposal } from '../api';
 
@@ -17,6 +17,19 @@ export interface Proposal extends EditProposal {
   previewDeck: Deck;
 }
 
+/** 格式刷携带的视觉样式快照 */
+export interface FormatBrush {
+  locked?: boolean; // 双击格式刷可连续刷多个对象
+  style?: Partial<TextStyle>;
+  bullets?: boolean;
+  padding?: TextPadding;
+  fill?: string | null;
+  fillOpacity?: number;
+  gradient?: GradientFill | null;
+  stroke?: ShapeElement['stroke'];
+  shadow?: ShadowSpec | null;
+}
+
 interface EditorState {
   projectId: string;
   deck: Deck | null;
@@ -28,6 +41,12 @@ interface EditorState {
   proposal: Proposal | null;
   /** 拖拽/缩放进行中的快照（结束时一次性入历史） */
   transient: Deck | null;
+  /** 画布缩放：'fit' 或具体比例（0.5 ~ 2.0） */
+  zoom: number | 'fit';
+  /** 格式刷状态 */
+  formatBrush: FormatBrush | null;
+  /** 剪贴板元素（供 Ribbon 与 Ctrl+C/V 共享） */
+  clipboard: SlideElement[];
   init(projectId: string, deck: Deck): void;
   replaceDeck(deck: Deck, label: string): void;
   apply(ops: PatchOp[], label: string): void;
@@ -39,6 +58,9 @@ interface EditorState {
   selectSlide(id: string | null): void;
   select(ids: string[]): void;
   setProposal(p: Proposal | null): void;
+  setZoom(z: number | 'fit'): void;
+  setFormatBrush(b: FormatBrush | null): void;
+  setClipboard(els: SlideElement[]): void;
 }
 
 const LIMIT = 100;
@@ -55,8 +77,21 @@ export const useEditor = create<EditorState>((set, get) => ({
   dirty: 0,
   proposal: null,
   transient: null,
+  zoom: 'fit',
+  formatBrush: null,
+  clipboard: [],
   init(projectId, deck) {
-    set({ projectId, deck, slideId: deck.slides[0]?.id ?? null, selected: [], past: [], future: [], proposal: null, dirty: 0 });
+    set({
+      projectId,
+      deck,
+      slideId: deck.slides[0]?.id ?? null,
+      selected: [],
+      past: [],
+      future: [],
+      proposal: null,
+      dirty: 0,
+      formatBrush: null,
+    });
   },
   replaceDeck(deck, label) {
     const cur = get().deck;
@@ -138,6 +173,15 @@ export const useEditor = create<EditorState>((set, get) => ({
   setProposal(p) {
     set({ proposal: p });
   },
+  setZoom(zoom) {
+    set({ zoom });
+  },
+  setFormatBrush(formatBrush) {
+    set({ formatBrush });
+  },
+  setClipboard(clipboard) {
+    set({ clipboard });
+  },
 }));
 
 export function currentSlide(s: { deck: Deck | null; slideId: string | null }): Slide | null {
@@ -147,4 +191,52 @@ export function currentSlide(s: { deck: Deck | null; slideId: string | null }): 
 export function selectedElements(s: { deck: Deck | null; slideId: string | null; selected: string[] }): SlideElement[] {
   const sl = currentSlide(s);
   return sl ? sl.elements.filter((e) => s.selected.includes(e.id)) : [];
+}
+
+/** 提取元素样式作为格式刷载荷 */
+export function extractFormatBrush(el: SlideElement, locked = false): FormatBrush {
+  const brush: FormatBrush = { locked };
+  if (el.type === 'text') {
+    brush.style = { ...el.style };
+    brush.bullets = el.bullets;
+    brush.padding = el.padding ? { ...el.padding } : undefined;
+    brush.fill = el.fill ?? null;
+  } else if (el.type === 'shape') {
+    brush.fill = el.fill ?? null;
+    brush.fillOpacity = el.fillOpacity;
+    brush.gradient = el.gradient ? structuredClone(el.gradient) : null;
+    brush.stroke = el.stroke ? { ...el.stroke } : null;
+    brush.shadow = el.shadow ? { ...el.shadow } : null;
+    if (el.style) brush.style = { ...el.style };
+    if (el.padding) brush.padding = { ...el.padding };
+  } else if (el.type === 'table') {
+    brush.style = { ...el.style };
+  } else if (el.type === 'image') {
+    brush.shadow = el.shadow ? { ...el.shadow } : null;
+  }
+  return brush;
+}
+
+/** 将格式刷载荷转换为目标元素的 Patch set */
+export function buildFormatBrushSet(target: SlideElement, brush: FormatBrush): Record<string, unknown> | null {
+  const set: Record<string, unknown> = {};
+  if (target.type === 'text') {
+    if (brush.style) set.style = brush.style;
+    if (brush.bullets !== undefined) set.bullets = brush.bullets;
+    if (brush.padding) set.padding = brush.padding;
+    if (brush.fill !== undefined) set.fill = brush.fill;
+  } else if (target.type === 'shape') {
+    if (brush.fill !== undefined) set.fill = brush.fill;
+    if (brush.fillOpacity !== undefined) set.fillOpacity = brush.fillOpacity;
+    if (brush.gradient !== undefined) set.gradient = brush.gradient;
+    if (brush.stroke !== undefined) set.stroke = brush.stroke;
+    if (brush.shadow !== undefined) set.shadow = brush.shadow;
+    if (brush.style && target.text) set.style = brush.style;
+    if (brush.padding && target.text) set.padding = brush.padding;
+  } else if (target.type === 'table') {
+    if (brush.style) set.style = brush.style;
+  } else if (target.type === 'image') {
+    if (brush.shadow !== undefined) set.shadow = brush.shadow;
+  }
+  return Object.keys(set).length ? set : null;
 }

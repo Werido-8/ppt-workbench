@@ -1,12 +1,15 @@
 /**
- * 可交互编辑画布：选中、多选（Shift）、拖拽移动（带中线/边距吸附）、8 向缩放、双击编辑文字。
- * 画布本身只负责交互，渲染完全复用 SlideView，保证"所见即导出"。
+ * 可交互编辑画布：选中、多选（Shift）、拖拽移动（带中线/边距吸附）、8 向缩放、旋转手柄、
+ * 格式刷应用、选中悬浮快捷工具条、双击编辑文字、自定义缩放。
+ * 渲染完全复用 SlideView，保证"所见即导出"。
  */
 import React, { useEffect, useRef, useState } from 'react';
 import type { PatchOp, SlideElement, TextElement } from '@pptw/core';
 import { SLIDE_H, SLIDE_W } from '@pptw/core';
 import { SlideView, textCss } from '../render/SlideView';
-import { currentSlide, useEditor } from './store';
+import { toast } from '../ui';
+import { cloneElement } from './factory';
+import { buildFormatBrushSet, currentSlide, useEditor } from './store';
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 type Handle = (typeof HANDLES)[number];
@@ -24,8 +27,8 @@ function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, { w: numb
   return [ref, s];
 }
 
-export function Canvas() {
-  const { deck: realDeck, slideId, selected, proposal } = useEditor();
+export function Canvas({ onAiElement }: { onAiElement?: () => void }) {
+  const { deck: realDeck, slideId, selected, proposal, zoom, formatBrush } = useEditor();
   const deck = proposal?.previewDeck ?? realDeck;
   const store = useEditor.getState;
   const [ref, size] = useSize<HTMLDivElement>();
@@ -34,7 +37,8 @@ export function Canvas() {
   const slide = deck ? currentSlide({ deck, slideId }) : null;
   if (!deck || !slide) return <div className="stage" ref={ref} />;
   const index = deck.slides.indexOf(slide);
-  const width = Math.max(200, Math.min(size.w - 48, ((size.h - 48) * SLIDE_W) / SLIDE_H));
+  const fitWidth = Math.max(200, Math.min(size.w - 64, ((size.h - 48) * SLIDE_W) / SLIDE_H));
+  const width = zoom === 'fit' ? fitWidth : Math.max(200, Math.round(SLIDE_W * zoom));
   const scale = width / SLIDE_W;
   const readOnly = !!proposal;
   const highlight = proposal ? new Set(proposal.touched) : undefined;
@@ -42,6 +46,23 @@ export function Canvas() {
   const startDrag = (e: React.MouseEvent, el: SlideElement) => {
     if (readOnly || e.button !== 0) return;
     e.stopPropagation();
+
+    // 格式刷模式：点击即应用样式
+    if (formatBrush) {
+      if (!el.locked) {
+        const set = buildFormatBrushSet(el, formatBrush);
+        if (set) {
+          store().apply([{ op: 'update_element', slideId: slide.id, elementId: el.id, set }], '格式刷应用样式');
+          toast('已应用格式刷样式');
+        }
+      } else {
+        toast('该元素已锁定，无法应用格式刷');
+      }
+      store().select([el.id]);
+      if (!formatBrush.locked) store().setFormatBrush(null);
+      return;
+    }
+
     let ids = selected;
     if (e.shiftKey) {
       ids = selected.includes(el.id) ? selected.filter((x) => x !== el.id) : [...selected, el.id];
@@ -73,7 +94,6 @@ export function Canvas() {
       const gx: number[] = [];
       const gy: number[] = [];
       if (!ev.altKey) {
-        // 吸附：选中框的左/中/右边与参考线对齐
         for (const [off, arr, g, isX] of [
           [0, xs, gx, true],
           [bw / 2, xs, gx, true],
@@ -146,13 +166,44 @@ export function Canvas() {
     window.addEventListener('mouseup', up);
   };
 
+  const startRotate = (e: React.MouseEvent, el: SlideElement) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const frame = (e.currentTarget as HTMLElement).closest('.slide-frame')?.getBoundingClientRect();
+    if (!frame) return;
+    const cx = frame.left + (el.x + el.w / 2) * scale;
+    const cy = frame.top + (el.y + el.h / 2) * scale;
+    store().beginTransient();
+    const move = (ev: MouseEvent) => {
+      let deg = (Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180) / Math.PI + 90;
+      deg = ((deg % 360) + 360) % 360;
+      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      else deg = Math.round(deg);
+      store().applyTransient([{ op: 'update_element', slideId: slide.id, elementId: el.id, set: { rotation: deg === 360 ? 0 : deg } }]);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      store().commitTransient('旋转元素');
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
   const sel = slide.elements.filter((e) => selected.includes(e.id));
+  const singleSel = sel.length === 1 && !editing ? sel[0] : null;
   const editEl = editing ? (slide.elements.find((e) => e.id === editing) as SlideElement | undefined) : undefined;
   const hs = 9 / scale;
 
+  const reorderSingle = (delta: 1 | -1) => {
+    if (!singleSel) return;
+    const idx = slide.elements.findIndex((e) => e.id === singleSel.id);
+    const to = Math.max(0, Math.min(slide.elements.length - 1, idx + delta));
+    if (to !== idx) store().apply([{ op: 'reorder_element', slideId: slide.id, elementId: singleSel.id, toIndex: to }], '调整层级');
+  };
+
   const overlay = (
     <>
-      {/* 点击空白处取消选择 */}
       <div style={{ position: 'absolute', inset: 0 }} onMouseDown={() => !readOnly && store().select([])} />
       {slide.elements.map((el) => (
         <div
@@ -160,17 +211,36 @@ export function Canvas() {
           title={el.name}
           onMouseDown={(e) => startDrag(e, el)}
           onDoubleClick={() => {
-            if (readOnly) return;
+            if (readOnly || formatBrush) return;
             if (el.type === 'text' || (el.type === 'shape' && el.text !== undefined && el.style)) setEditing(el.id);
           }}
-          style={{ position: 'absolute', left: el.x, top: el.h < 6 ? el.y - 6 : el.y, width: el.w, height: Math.max(el.h, 12), cursor: readOnly ? 'default' : el.locked ? 'not-allowed' : 'move' }}
+          style={{
+            position: 'absolute',
+            left: el.x,
+            top: el.h < 6 ? el.y - 6 : el.y,
+            width: el.w,
+            height: Math.max(el.h, 12),
+            cursor: readOnly ? 'default' : formatBrush ? 'crosshair' : el.locked ? 'not-allowed' : 'move',
+          }}
         />
       ))}
       {!readOnly &&
         sel.map((el) => (
-          <div key={`sel-${el.id}`} className={`sel-box ${sel.length > 1 ? 'multi' : ''}`} style={{ left: el.x, top: el.y, width: el.w, height: Math.max(el.h, 1), borderWidth: 1.5 / scale }}>
-            {sel.length === 1 && !el.locked
-              ? HANDLES.filter((h) => !(el.type === 'shape' && el.shape === 'line' && h !== 'e' && h !== 'w')).map((h) => {
+          <div
+            key={`sel-${el.id}`}
+            className={`sel-box ${sel.length > 1 ? 'multi' : ''}`}
+            style={{
+              left: el.x,
+              top: el.y,
+              width: el.w,
+              height: Math.max(el.h, 1),
+              borderWidth: 1.5 / scale,
+              transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+            }}
+          >
+            {sel.length === 1 && !el.locked ? (
+              <>
+                {HANDLES.filter((h) => !(el.type === 'shape' && el.shape === 'line' && h !== 'e' && h !== 'w')).map((h) => {
                   const pos: React.CSSProperties = {
                     width: hs,
                     height: hs,
@@ -180,10 +250,80 @@ export function Canvas() {
                     cursor: `${h}-resize`,
                   };
                   return <div key={h} className="handle" style={pos} onMouseDown={(e) => startResize(e, el, h)} />;
-                })
-              : null}
+                })}
+                {/* 顶部旋转手柄 */}
+                <div
+                  className="rot-stem"
+                  style={{ left: el.w / 2 - 0.75 / scale, top: -22 / scale, width: 1.5 / scale, height: 22 / scale }}
+                />
+                <div
+                  className="rot-handle"
+                  title="拖拽旋转（按住 Shift 以 15° 吸附）"
+                  style={{
+                    width: 14 / scale,
+                    height: 14 / scale,
+                    borderWidth: 1.5 / scale,
+                    left: el.w / 2 - 7 / scale,
+                    top: -29 / scale,
+                  }}
+                  onMouseDown={(e) => startRotate(e, el)}
+                />
+              </>
+            ) : null}
           </div>
         ))}
+
+      {/* WPS 风格选中元素侧边悬浮快捷操作栏 */}
+      {!readOnly && singleSel ? (
+        <div
+          className="el-float-rail"
+          style={{
+            left: singleSel.x + singleSel.w + 14 / scale < SLIDE_W - 40 / scale ? singleSel.x + singleSel.w + 10 / scale : Math.max(8, singleSel.x - 38 / scale),
+            top: Math.max(8, Math.min(SLIDE_H - 180 / scale, singleSel.y)),
+            transform: `scale(${1 / scale})`,
+            transformOrigin: 'top left',
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button type="button" title="上移一层" onClick={() => reorderSingle(1)}>↑</button>
+          <button type="button" title="下移一层" onClick={() => reorderSingle(-1)}>↓</button>
+          <button
+            type="button"
+            title="复制元素 (Ctrl+D)"
+            onClick={() => {
+              const c = cloneElement(singleSel);
+              store().apply([{ op: 'add_element', slideId: slide.id, element: c }], '复制元素');
+              store().select([c.id]);
+            }}
+          >
+            ⧉
+          </button>
+          <button
+            type="button"
+            className={singleSel.locked ? 'on' : ''}
+            title={singleSel.locked ? '解锁元素' : '锁定元素'}
+            onClick={() =>
+              store().apply(
+                [{ op: 'update_element', slideId: slide.id, elementId: singleSel.id, set: { locked: !singleSel.locked } }],
+                singleSel.locked ? '解锁元素' : '锁定元素',
+              )
+            }
+          >
+            {singleSel.locked ? '🔒' : '🔓'}
+          </button>
+          <button type="button" className="ai" title="AI 精改此元素" onClick={() => onAiElement?.()}>✦</button>
+          <button
+            type="button"
+            className="danger"
+            disabled={!!singleSel.locked}
+            title={singleSel.locked ? '请先解锁再删除' : '删除元素 (Del)'}
+            onClick={() => store().apply([{ op: 'remove_element', slideId: slide.id, elementId: singleSel.id }], '删除元素')}
+          >
+            ✕
+          </button>
+        </div>
+      ) : null}
+
       {guides.x.map((x) => (
         <div key={`gx${x}`} style={{ position: 'absolute', left: x, top: 0, bottom: 0, width: 1 / scale, background: '#F04438' }} />
       ))}
@@ -195,7 +335,7 @@ export function Canvas() {
   );
 
   return (
-    <div className="stage" ref={ref}>
+    <div className={`stage ${zoom !== 'fit' ? 'zoomed' : ''} ${formatBrush ? 'brush-mode' : ''}`} ref={ref}>
       {proposal ? (
         <div className="preview-banner">
           <span>
@@ -224,6 +364,7 @@ function TextEditor({ el, slideId, onDone }: { el: SlideElement; slideId: string
     ref.current?.select();
   }, []);
   const style = (el as TextElement).style;
+  const pad = (el as TextElement).padding;
   const commit = () => {
     if (v !== initial) useEditor.getState().apply([{ op: 'update_element', slideId, elementId: el.id, set: { text: v } }], '编辑文字');
     onDone();
@@ -241,7 +382,14 @@ function TextEditor({ el, slideId, onDone }: { el: SlideElement; slideId: string
         if (e.key === 'Escape') onDone();
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commit();
       }}
-      style={{ left: el.x, top: el.y, width: el.w, height: Math.max(el.h, 40), ...textCss(style, deck.theme, el.role) }}
+      style={{
+        left: el.x,
+        top: el.y,
+        width: el.w,
+        height: Math.max(el.h, 40),
+        padding: pad ? `${pad.top}px ${pad.right}px ${pad.bottom}px ${pad.left}px` : undefined,
+        ...textCss(style, deck.theme, el.role),
+      }}
     />
   );
 }
