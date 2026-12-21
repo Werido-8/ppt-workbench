@@ -425,8 +425,9 @@ export function contentFromSlide(s: Slide): SlideContent | null {
 }
 
 export function measureOverflow(el: TextElement): { overflow: boolean; ratio: number; orphanLines: number } {
-  const m = measureText(el.text, el.w, { fontSize: el.style.fontSize, lineHeight: el.style.lineHeight ?? 1.2, bold: el.style.bold, bullets: el.bullets, paraSpace: el.style.paraSpace });
-  return { overflow: m.heightPx > el.h * 1.02, ratio: m.heightPx / el.h, orphanLines: m.orphanLines };
+  const st = el.style ?? { fontSize: 14, color: 'theme:text' };
+  const m = measureText(el.text ?? '', el.w, { fontSize: st.fontSize ?? 14, lineHeight: st.lineHeight ?? 1.2, bold: st.bold, bullets: el.bullets, paraSpace: st.paraSpace });
+  return { overflow: m.heightPx > el.h * 1.02, ratio: m.heightPx / Math.max(1, el.h), orphanLines: m.orphanLines };
 }
 
 /** 用户自行添加的元素（重新排版/套用模板时原样保留，叠加在新版式之上） */

@@ -370,7 +370,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         if (o.json && p.jsonMode !== false) generationConfig.responseMimeType = 'application/json';
         if (effort === 'none') generationConfig.thinkingConfig = { thinkingBudget: 0 };
         else if (effort === 'low' || effort === 'medium' || effort === 'high') {
-          generationConfig.thinkingConfig = { thinkingLevel: effort.toUpperCase() };
+          generationConfig.thinkingConfig = { thinkingLevel: effort.toUpperCase(), includeThoughts: true };
         }
         const body: Record<string, unknown> = { contents, generationConfig };
         if (sysText.trim()) body.systemInstruction = { parts: [{ text: sysText }] };

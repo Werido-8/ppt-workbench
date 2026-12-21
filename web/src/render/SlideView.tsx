@@ -53,16 +53,17 @@ const DASH_ARRAY: Record<string, string | undefined> = {
 
 const FONT_FALLBACK = `, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei", sans-serif`;
 
-export function textCss(style: TextStyle, theme: Theme, role?: SlideElement['role']): React.CSSProperties {
+export function textCss(style: TextStyle | undefined, theme: Theme, role?: SlideElement['role']): React.CSSProperties {
+  const st = style ?? { fontSize: 14, color: 'theme:text' };
   return {
-    fontFamily: `"${resolveFont(style, theme, role)}"${FONT_FALLBACK}`,
-    fontSize: `${style.fontSize}pt`,
-    color: c(style.color, theme),
-    fontWeight: style.bold ? 700 : 400,
-    fontStyle: style.italic ? 'italic' : 'normal',
-    textDecoration: style.underline ? 'underline' : 'none',
-    textAlign: style.align ?? 'left',
-    lineHeight: style.lineHeight ?? 1.2,
+    fontFamily: `"${resolveFont(st, theme, role)}"${FONT_FALLBACK}`,
+    fontSize: `${st.fontSize ?? 14}pt`,
+    color: c(st.color ?? 'theme:text', theme),
+    fontWeight: st.bold ? 700 : 400,
+    fontStyle: st.italic ? 'italic' : 'normal',
+    textDecoration: st.underline ? 'underline' : 'none',
+    textAlign: st.align ?? 'left',
+    lineHeight: st.lineHeight ?? 1.2,
   };
 }
 

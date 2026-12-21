@@ -314,5 +314,10 @@ describe('原生 PPTX 模型校验与安全边界', () => {
     expect(typos.length).toBeGreaterThanOrEqual(3);
     expect(typos[0].fix).toBeDefined();
     expect(issues.some((i) => i.code === 'missing-notes')).toBe(true);
+
+    // 防御缺失 style 的外部新增文本元素不会导致 checkDeck / measureOverflow 崩溃
+    const partialDeck = structuredClone(d);
+    partialDeck.slides[0].elements.push({ id: 'no_style', type: 'text', x: 80, y: 260, w: 300, h: 40, text: '无 style 的新增元素' } as unknown as typeof d.slides[0]['elements'][number]);
+    expect(() => checkDeck(partialDeck)).not.toThrow();
   });
 });

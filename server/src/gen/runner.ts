@@ -368,30 +368,60 @@ export async function runPhase(phase: 'outline' | 'deck', st: GenState, pipeline
   const pipeline = getPipeline(pipelineId);
   const steps = pipeline.steps.filter((s) => (phase === 'outline' ? PHASE_A.includes(s.stage) : !PHASE_A.includes(s.stage)));
   const log: GenLogEntry[] = [];
-  for (const step of steps) {
-    if (env.signal?.aborted) throw Object.assign(new Error('用户已中止生成'), { log, aborted: true });
+
+  const execStep = async (step: Pipeline['steps'][number], quietStream = false): Promise<GenLogEntry> => {
     const task = step.stage === 'outline' ? 'outline' : step.stage === 'review' ? 'review' : step.stage === 'style' ? 'style' : 'default';
     const rawLlm = step.model ? (await import('../llm')).getLlmByRef(step.model) ?? getLlm(task) : getLlm(task);
-    const relay = createStreamRelay(step.stage, env);
-    const llm = relay.wrap(rawLlm);
+    const relay = quietStream ? null : createStreamRelay(step.stage, env);
+    const llm = relay ? relay.wrap(rawLlm) : rawLlm;
     const entry: GenLogEntry = { stage: step.stage, label: STAGE_LABEL[step.stage], status: 'running', skills: step.skills, model: llm?.label ?? '本地规则兜底', at: new Date().toISOString() };
     env.emit({ type: 'stage', entry: { ...entry } });
     const t0 = Date.now();
     try {
       const r = await STAGES[step.stage](st, step, env, llm);
-      relay.flush();
+      relay?.flush();
       if (env.signal?.aborted) throw new Error('用户已中止生成');
       Object.assign(entry, { status: 'done', summary: r.summary, detail: r.detail, ms: Date.now() - t0 });
+      env.emit({ type: 'stage', entry });
+      return entry;
     } catch (e) {
-      relay.flush();
+      relay?.flush();
       const msg = env.signal?.aborted ? '用户已中止生成' : (e as Error).message;
       Object.assign(entry, { status: 'error', summary: msg, ms: Date.now() - t0 });
-      log.push(entry);
       if (!env.signal?.aborted) env.emit({ type: 'stage', entry });
-      throw Object.assign(new Error(msg), { log, aborted: !!env.signal?.aborted });
+      throw Object.assign(new Error(msg), { entry, aborted: !!env.signal?.aborted });
     }
-    log.push(entry);
-    env.emit({ type: 'stage', entry });
+  };
+
+  for (let i = 0; i < steps.length; i++) {
+    if (env.signal?.aborted) throw Object.assign(new Error('用户已中止生成'), { log, aborted: true });
+    const step = steps[i];
+    const next = steps[i + 1];
+    // 需求理解与参考资料分析互不依赖，并行执行节省一半耗时
+    if (phase === 'outline' && step.stage === 'understand' && next?.stage === 'analyze_refs' && st.refs.length > 0) {
+      const settled = await Promise.allSettled([execStep(step, false), execStep(next, true)]);
+      let firstErr: Error | null = null;
+      for (const r of settled) {
+        if (r.status === 'fulfilled') log.push(r.value);
+        else {
+          const errObj = r.reason as { entry?: GenLogEntry; message: string };
+          if (errObj.entry) log.push(errObj.entry);
+          if (!firstErr) firstErr = errObj instanceof Error ? errObj : new Error(String(errObj));
+        }
+      }
+      if (firstErr) throw Object.assign(firstErr, { log, aborted: !!env.signal?.aborted });
+      i++;
+      continue;
+    }
+
+    try {
+      const entry = await execStep(step, false);
+      log.push(entry);
+    } catch (e) {
+      const errObj = e as { entry?: GenLogEntry; message: string; aborted?: boolean };
+      if (errObj.entry) log.push(errObj.entry);
+      throw Object.assign(new Error(errObj.message), { log, aborted: !!errObj.aborted });
+    }
   }
   return log;
 }

@@ -353,11 +353,56 @@ export async function fillSingleNativeSlide(
       }
     }
 
-    // 4) 内容超出模板容量时支持补充风格一致的元素
+    // 4) 内容超出模板容量时支持补充风格一致的元素（强制补全必填几何与字体样式，避免渲染/检查空指针）
     if (Array.isArray(res.addElements)) {
       for (const rawEl of res.addElements.slice(0, 12)) {
         if (!rawEl || typeof rawEl !== 'object' || !['text', 'shape'].includes(String(rawEl.type))) continue;
-        slide.elements.push({ ...rawEl, id: newId('e') } as SlideElement);
+        const r = rawEl as Record<string, unknown>;
+        const x = typeof r.x === 'number' && Number.isFinite(r.x) ? r.x : 80;
+        const y = typeof r.y === 'number' && Number.isFinite(r.y) ? r.y : 140;
+        const w = typeof r.w === 'number' && Number.isFinite(r.w) ? Math.max(20, r.w) : 320;
+        const h = typeof r.h === 'number' && Number.isFinite(r.h) ? Math.max(16, r.h) : 48;
+        const rawStyle = (r.style && typeof r.style === 'object' ? r.style : {}) as Record<string, unknown>;
+        const fontSize =
+          typeof rawStyle.fontSize === 'number' && Number.isFinite(rawStyle.fontSize)
+            ? rawStyle.fontSize
+            : typeof r.fontSize === 'number' && Number.isFinite(r.fontSize)
+              ? (r.fontSize as number)
+              : 14;
+        const color =
+          typeof rawStyle.color === 'string' && rawStyle.color
+            ? rawStyle.color
+            : typeof r.color === 'string' && r.color
+              ? (r.color as string)
+              : 'theme:text';
+        const normStyle = { ...rawStyle, fontSize, color };
+        if (r.type === 'text') {
+          slide.elements.push({
+            ...r,
+            id: newId('e'),
+            type: 'text',
+            role: (typeof r.role === 'string' ? r.role : 'body') as SlideElement['role'],
+            x,
+            y,
+            w,
+            h,
+            text: typeof r.text === 'string' ? r.text : String(r.text ?? ''),
+            style: normStyle,
+          } as SlideElement);
+        } else {
+          slide.elements.push({
+            ...r,
+            id: newId('e'),
+            type: 'shape',
+            shape: (typeof r.shape === 'string' ? r.shape : 'roundRect') as 'rect' | 'roundRect',
+            role: (typeof r.role === 'string' ? r.role : 'other') as SlideElement['role'],
+            x,
+            y,
+            w,
+            h,
+            ...(r.text !== undefined ? { text: String(r.text ?? ''), style: normStyle } : {}),
+          } as SlideElement);
+        }
       }
     }
 

@@ -134,6 +134,7 @@ export function checkSlide(deck: Deck, slide: Slide, slideIndex: number): Issue[
   }
   for (const [e, idx] of texts) {
     const label = e.name ?? e.id;
+    const st = e.style ?? { fontSize: 14, color: 'theme:text' };
     if (!e.text.trim()) {
       add({ elementId: e.id, severity: 'medium', code: 'empty', message: `「${label}」为空文本` });
       continue;
@@ -143,13 +144,14 @@ export function checkSlide(deck: Deck, slide: Slide, slideIndex: number): Issue[
     const m = measureOverflow(e);
     if (m.overflow) add({ elementId: e.id, severity: 'high', code: 'overflow', message: `「${label}」文字可能溢出（约 ${Math.round(m.ratio * 100)}% 高度）` });
     if (m.orphanLines) add({ elementId: e.id, severity: 'medium', code: 'orphan', message: `「${label}」有单字/标点独占一行的风险` });
+    const fontSize = st.fontSize ?? 14;
     const isCaptionZone = e.role === 'footer' || e.role === 'caption' || e.y >= SLIDE_H - 65 || e.y <= 60;
-    if (!isCaptionZone && e.style.fontSize < 9) {
-      add({ elementId: e.id, severity: 'medium', code: 'small-font', message: `「${label}」正文/标签字号 ${e.style.fontSize}pt 过小` });
+    if (!isCaptionZone && fontSize < 9) {
+      add({ elementId: e.id, severity: 'medium', code: 'small-font', message: `「${label}」正文/标签字号 ${fontSize}pt 过小` });
     }
     const bg = e.fill ? resolveColor(e.fill, deck.theme) : backdrop(deck, slide, e, idx);
     if (bg) {
-      const cr = contrastRatio(resolveColor(e.style.color, deck.theme), bg);
+      const cr = contrastRatio(resolveColor(st.color ?? 'theme:text', deck.theme), bg);
       if (cr < 3) add({ elementId: e.id, severity: 'high', code: 'low-contrast', message: `「${label}」文字与背景对比度过低（${cr.toFixed(1)}:1）` });
     }
   }
