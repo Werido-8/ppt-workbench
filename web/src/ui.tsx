@@ -1,6 +1,7 @@
 /** 通用 UI：路由、弹窗、提示、基础 hooks */
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
+import { Icon, type IconName } from './components/Icons';
 
 // ---------- 极简 hash 路由 ----------
 function subscribe(cb: () => void) {
@@ -45,7 +46,21 @@ export function Toasts() {
 }
 
 // ---------- 弹窗 ----------
-export function Modal({ title, onClose, children, footer, wide }: { title: React.ReactNode; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode; wide?: boolean }) {
+export function Modal({
+  title,
+  icon = 'sparkles',
+  onClose,
+  children,
+  footer,
+  wide,
+}: {
+  title: React.ReactNode;
+  icon?: IconName;
+  onClose: () => void;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  wide?: boolean;
+}) {
   // 用 ref 保存回调：避免每次渲染重新绑定监听（同步重渲染时会导致本次 Esc 事件丢失）
   const closeRef = React.useRef(onClose);
   closeRef.current = onClose;
@@ -58,9 +73,12 @@ export function Modal({ title, onClose, children, footer, wide }: { title: React
     <div className="modal-mask" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? 'wide' : ''}`}>
         <div className="modal-head">
-          {title}
+          <span className="modal-title-ico">
+            <Icon name={icon} size={15} />
+          </span>
+          <div className="modal-title-txt">{title}</div>
           <button className="btn ghost icon x" onClick={onClose} aria-label="关闭">
-            ✕
+            <Icon name="x" size={14} />
           </button>
         </div>
         <div className="modal-body">{children}</div>

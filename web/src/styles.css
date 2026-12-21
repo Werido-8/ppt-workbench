@@ -265,7 +265,10 @@ a { color: var(--brand); text-decoration: none; }
 .textarea { resize: vertical; min-height: 76px; line-height: 1.55; }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
-.field > label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.field > label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.field > label svg { color: var(--faint); transition: color 0.15s ease; }
+.field:focus-within > label { color: var(--text); }
+.field:focus-within > label svg { color: var(--accent); }
 .field > label b { color: var(--danger); font-weight: 500; margin-left: 2px; }
 .row { display: flex; gap: 12px; }
 .row > * { flex: 1; }
@@ -735,7 +738,19 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 .modal-mask { position: fixed; inset: 0; background: rgba(10, 10, 12, 0.56); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; z-index: 100; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: min(720px, 92vw); max-height: 88vh; display: flex; flex-direction: column; box-shadow: var(--shadow-md); }
 .modal.wide { width: min(1100px, 95vw); }
-.modal-head { padding: 15px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; font-weight: 600; font-size: 15px; }
+.modal-head { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+.modal-title-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.modal-title-txt { min-width: 0; flex: 1; }
 .modal-head .x { margin-left: auto; }
 .modal-body { padding: 20px; overflow: auto; }
 .modal-foot { padding: 13px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }

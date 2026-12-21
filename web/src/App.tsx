@@ -38,9 +38,12 @@ function TokenGate() {
     location.reload();
   };
   return (
-    <Modal title="需要访问令牌" onClose={() => setOpen(false)} footer={<button className="btn primary" onClick={ok}>确定</button>}>
+    <Modal title="需要访问令牌" icon="key" onClose={() => setOpen(false)} footer={<button className="btn primary" onClick={ok}><Icon name="check" size={14} />确定</button>}>
       <p className="small muted">本服务已开启访问控制，请输入管理员提供的访问令牌（PPTW_ACCESS_TOKEN）。令牌仅保存在本浏览器。</p>
-      <input className="input" type="password" autoFocus value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok()} style={{ width: '100%' }} />
+      <div className="field" style={{ marginBottom: 0 }}>
+        <label><Icon name="key" size={13} />访问令牌</label>
+        <input className="input" type="password" autoFocus value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok()} style={{ width: '100%' }} />
+      </div>
     </Modal>
   );
 }

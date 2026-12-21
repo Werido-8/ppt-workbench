@@ -777,10 +777,12 @@ export function Home() {
       {blank ? (
         <Modal
           title="新建空白演示文稿"
+          icon="filePlus"
           onClose={() => setBlank(false)}
           footer={
             <>
               <button className="btn" onClick={() => setBlank(false)}>
+                <Icon name="x" size={13} />
                 取消
               </button>
               <button
@@ -794,17 +796,18 @@ export function Home() {
                   }
                 }}
               >
+                <Icon name="plus" size={13} />
                 创建
               </button>
             </>
           }
         >
           <div className="field">
-            <label>标题</label>
+            <label><Icon name="type" size={13} />标题</label>
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="未命名演示文稿" />
           </div>
           <div className="field">
-            <label>模板</label>
+            <label><Icon name="layout" size={13} />模板</label>
             <select className="select" value={tpl} onChange={(e) => setTpl(e.target.value)}>
               {templates.data?.map((t) => (
                 <option key={t.id} value={t.id}>

@@ -67,7 +67,7 @@ export function CheckPanel({ libreoffice, onIssues }: { libreoffice: boolean; on
         ))
       )}
       {compare && renders ? (
-        <Modal title="网页渲染 vs 导出 PPTX（LibreOffice 渲染）对照" wide onClose={() => setCompare(false)}>
+        <Modal title="网页渲染 vs 导出 PPTX（LibreOffice 渲染）对照" icon="columns" wide onClose={() => setCompare(false)}>
           <div className="small muted" style={{ marginBottom: 10 }}>
             左：浏览器实时渲染；右：导出的 PPTX 经 LibreOffice 渲染。LibreOffice 会替换服务器上没有的字体，字形差异属正常，重点核对位置、换行与溢出。
           </div>

@@ -513,22 +513,26 @@ function Versions({ projectId, onClose, flush, onRestored }: { projectId: string
   const [preview, setPreview] = useState<{ id: number; deck: import('@pptw/core').Deck } | null>(null);
   const SRC: Record<string, string> = { manual: '手动', generate: '生成', ai: 'AI 修改前', restore: '恢复前备份' };
   return (
-    <Modal title="版本记录" wide onClose={onClose}>
-      <div className="row" style={{ marginBottom: 14 }}>
-        <input className="input" placeholder="版本说明，如：领导审阅前" value={label} onChange={(e) => setLabel(e.target.value)} />
-        <button
-          className="btn primary"
-          style={{ flex: 'none' }}
-          onClick={async () => {
-            if (!(await flush())) return toast('当前修改未能保存，已取消创建版本');
-            await api.saveVersion(projectId, label || '手动保存');
-            setLabel('');
-            list.reload();
-            toast('已保存版本');
-          }}
-        >
-          保存当前为新版本
-        </button>
+    <Modal title="版本记录" icon="history" wide onClose={onClose}>
+      <div className="field" style={{ marginBottom: 14 }}>
+        <label><Icon name="tag" size={13} />新版本说明</label>
+        <div className="row">
+          <input className="input" placeholder="版本说明，如：领导审阅前" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <button
+            className="btn primary"
+            style={{ flex: 'none' }}
+            onClick={async () => {
+              if (!(await flush())) return toast('当前修改未能保存，已取消创建版本');
+              await api.saveVersion(projectId, label || '手动保存');
+              setLabel('');
+              list.reload();
+              toast('已保存版本');
+            }}
+          >
+            <Icon name="save" size={13} />
+            保存当前为新版本
+          </button>
+        </div>
       </div>
       <div style={{ display: 'flex', gap: 16 }}>
         <div style={{ width: 340, flex: 'none' }}>

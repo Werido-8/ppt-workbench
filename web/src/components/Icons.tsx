@@ -37,7 +37,17 @@ export type IconName =
   | 'outline'
   | 'check'
   | 'wand'
-  | 'copyAll';
+  | 'copyAll'
+  | 'key'
+  | 'tag'
+  | 'folder'
+  | 'upload'
+  | 'hash'
+  | 'compass'
+  | 'workflow'
+  | 'bookOpen'
+  | 'columns'
+  | 'save';
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   const props: React.SVGProps<SVGSVGElement> = {
@@ -324,6 +334,80 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: nu
         <svg {...props}>
           <rect x="8" y="8" width="12" height="12" rx="2" />
           <path d="M4 16V6a2 2 0 0 1 2-2h10" />
+        </svg>
+      );
+    case 'key':
+      return (
+        <svg {...props}>
+          <circle cx="7.5" cy="15.5" r="4.5" />
+          <path d="m21 2-9.6 9.6M15.5 7.5 19 11" />
+        </svg>
+      );
+    case 'tag':
+      return (
+        <svg {...props}>
+          <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l6.59-6.59a1 1 0 0 0 0-1.41L12 2Z" />
+          <circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'folder':
+      return (
+        <svg {...props}>
+          <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+        </svg>
+      );
+    case 'upload':
+      return (
+        <svg {...props}>
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" y1="3" x2="12" y2="15" />
+        </svg>
+      );
+    case 'hash':
+      return (
+        <svg {...props}>
+          <line x1="4" y1="9" x2="20" y2="9" />
+          <line x1="4" y1="15" x2="20" y2="15" />
+          <line x1="10" y1="3" x2="8" y2="21" />
+          <line x1="16" y1="3" x2="14" y2="21" />
+        </svg>
+      );
+    case 'compass':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="9" />
+          <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+        </svg>
+      );
+    case 'workflow':
+      return (
+        <svg {...props}>
+          <rect x="3" y="3" width="6" height="6" rx="1.5" />
+          <rect x="15" y="15" width="6" height="6" rx="1.5" />
+          <path d="M9 6h4a2 2 0 0 1 2 2v7" />
+        </svg>
+      );
+    case 'bookOpen':
+      return (
+        <svg {...props}>
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+        </svg>
+      );
+    case 'columns':
+      return (
+        <svg {...props}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+        </svg>
+      );
+    case 'save':
+      return (
+        <svg {...props}>
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+          <polyline points="17 21 17 13 7 13 7 21" />
+          <polyline points="7 3 7 8 15 8" />
         </svg>
       );
   }

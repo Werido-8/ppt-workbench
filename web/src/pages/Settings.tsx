@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Modal, toast, toastError, useAsync } from '../ui';
+import { Icon } from '../components/Icons';
 import { api } from '../api';
 import type { AppConfig, Pipeline, SkillInfo } from '../api';
 import './pages.css';
@@ -117,7 +118,7 @@ function SkillTable({ skills, stages }: { skills: SkillInfo[]; stages: Record<st
         </table>
       </div>
       {view ? (
-        <Modal title={`${view.name}（${view.id}）`} onClose={() => setView(null)}>
+        <Modal title={`${view.name}（${view.id}）`} icon="bookOpen" onClose={() => setView(null)}>
           {doc.error ? <div className="err">{doc.error.message}</div> : <pre className="code" style={{ maxHeight: '60vh' }}>{doc.loading ? '加载中…' : (doc.data?.doc ?? '')}</pre>}
         </Modal>
       ) : null}
@@ -204,16 +205,20 @@ function PipelineEditor({ init, isNew, stages, skills, onClose, onSaved }: { ini
   return (
     <Modal
       wide
+      icon="workflow"
       title={isNew ? '新建流程' : `编辑流程：${init.name}`}
       onClose={onClose}
-      footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" disabled={busy} onClick={save}>保存</button></>}
+      footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={busy} onClick={save}><Icon name="save" size={13} />保存</button></>}
     >
       <div className="notice info" style={{ marginBottom: 10 }}>
         steps 为按顺序执行的阶段数组：<span className="mono">{'{ "stage": "阶段ID", "skills": ["skill-id"], "model": "供应商:模型（可选）" }'}</span>。修改 id 即另存为新流程。
       </div>
       <div className="small muted" style={{ marginBottom: 6 }}>可用阶段：{Object.entries(stages).map(([k, v]) => `${k}（${v}）`).join('、')}</div>
       <div className="small muted" style={{ marginBottom: 8 }}>可用 Skills：{skills.map((s) => s.id).join('、')}</div>
-      <textarea className="textarea mono" style={{ minHeight: 340 }} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
+      <div className="field" style={{ marginBottom: 0 }}>
+        <label><Icon name="terminal" size={13} />流程定义 JSON</label>
+        <textarea className="textarea mono" style={{ minHeight: 340 }} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
+      </div>
       {!parsed.ok ? <div className="err" style={{ marginTop: 6 }}>JSON 格式错误：{parsed.msg}</div> : null}
       {err ? <div className="err" style={{ marginTop: 6 }}>{err}</div> : null}
     </Modal>
