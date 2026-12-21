@@ -177,9 +177,13 @@ async function upload<T>(url: string, files: File[], fields: Record<string, stri
   return data as T;
 }
 
-/** POST + SSE 流式读取生成进度 */
-export async function stream(url: string, onEvent: (e: { type: string; entry?: GenLogEntry; data?: unknown; message?: string }) => void): Promise<void> {
-  const res = await fetch(url, { method: 'POST', headers: headers(false) });
+/** POST + SSE 流式读取生成进度（支持 AbortSignal 中断） */
+export async function stream(
+  url: string,
+  onEvent: (e: { type: string; entry?: GenLogEntry; data?: unknown; message?: string }) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(url, { method: 'POST', headers: headers(false), signal });
   if (!res.ok || !res.body) {
     const t = await res.text();
     throw new Error((t && JSON.parse(t).error) || `请求失败（${res.status}）`);
@@ -230,6 +234,9 @@ export const api = {
   createProject: (brief: Brief) => req<Project>('POST', '/api/projects', { brief }),
   createBlank: (title: string, templateId: string) => req<Project>('POST', '/api/projects', { blank: true, title, templateId }),
   updateProject: (id: string, body: { brief?: Brief; outline?: Outline; deck?: Deck; title?: string; baseUpdatedAt?: string }) => req<{ ok: boolean; updatedAt: string }>('PATCH', `/api/projects/${id}`, body),
+  cancelGen: (id: string) => req<{ ok: boolean; cancelled: boolean }>('POST', `/api/projects/${id}/generate/cancel`),
+  outlineChat: (id: string, body: { message: string; outline?: Outline | null; history?: { role: 'user' | 'assistant'; content: string }[] }) =>
+    req<{ ok: boolean; refused: boolean; reply: string; outline?: Outline; updatedPages: number[] }>('POST', `/api/projects/${id}/outline/chat`, body),
   deleteProject: (id: string) => req('DELETE', `/api/projects/${id}`),
   uploadFiles: (id: string, files: File[]) => upload<({ id: string; filename: string; kind: string; chars: number; url: string } | { filename: string; error: string })[]>(`/api/projects/${id}/uploads`, files),
   deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),

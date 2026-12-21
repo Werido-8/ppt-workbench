@@ -1,5 +1,5 @@
 /** 新建 PPT 向导：需求 → 模板/风格与流程 → 大纲（生成、确认、编辑）→ 生成 PPT（实时进度） */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from '@pptw/core';
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
@@ -7,7 +7,7 @@ import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
-import { navigate, toastError, useAsync } from '../ui';
+import { navigate, toast, toastError, useAsync } from '../ui';
 
 function Timeline({ log }: { log: GenLogEntry[] }) {
   return (
@@ -51,7 +51,22 @@ function upsert(log: GenLogEntry[], e: GenLogEntry): GenLogEntry[] {
   return [...log, e];
 }
 
-// ---------- 大纲编辑 ----------
+/** 从阶段一「需求理解」Markdown 提取待确认问题 */
+function extractPendingQuestions(detail?: string): string[] {
+  if (!detail) return [];
+  const idx = detail.search(/待确认问题|需确认/);
+  if (idx < 0) return [];
+  const slice = detail.slice(idx);
+  const qs: string[] = [];
+  for (const line of slice.split('\n')) {
+    const m = line.match(/^\s*(?:\d+[.、]|[-*])\s+\*{0,2}([^：:*]+)\*{0,2}[：:]\s*(.+)/);
+    if (m) qs.push(`${m[1].trim()}：${m[2].replace(/\*+/g, '').trim()}`);
+    if (qs.length >= 4) break;
+  }
+  return qs;
+}
+
+// ---------- 大纲编辑（一屏联动：纵向页码导航 + 右侧卡片） ----------
 const itemsToText = (items?: SlideContent['items']) => (items ?? []).map((i) => [i.title, i.body ?? '', i.value ?? ''].join('｜').replace(/｜+$/, '')).join('\n');
 const textToItems = (t: string) =>
   t
@@ -64,76 +79,188 @@ const textToItems = (t: string) =>
     });
 const USES_ITEMS: LayoutId[] = ['agenda', 'cards', 'process', 'kpi'];
 
-function OutlineEditor({ outline, onChange, nativeSlides }: { outline: Outline; onChange: (o: Outline) => void; nativeSlides?: NativeTemplateSlide[] }) {
+function OutlineEditor({
+  outline,
+  onChange,
+  nativeSlides,
+  activeIdx,
+  onSelectIdx,
+  highlightPages,
+}: {
+  outline: Outline;
+  onChange: (o: Outline) => void;
+  nativeSlides?: NativeTemplateSlide[];
+  activeIdx: number;
+  onSelectIdx: (idx: number) => void;
+  highlightPages: number[];
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const lockingScroll = useRef(false);
+  const fromScroll = useRef(false);
+
+  useEffect(() => {
+    if (fromScroll.current) {
+      fromScroll.current = false;
+      return;
+    }
+    const card = cardRefs.current[activeIdx];
+    if (!card) return;
+    lockingScroll.current = true;
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const t = setTimeout(() => {
+      lockingScroll.current = false;
+    }, 360);
+    return () => clearTimeout(t);
+  }, [activeIdx]);
+
   const setSlide = (i: number, s: SlideContent) => onChange({ ...outline, slides: outline.slides.map((x, k) => (k === i ? s : x)) });
   const move = (i: number, d: number) => {
     const s = [...outline.slides];
     const [x] = s.splice(i, 1);
-    s.splice(Math.max(0, Math.min(s.length, i + d)), 0, x);
+    const target = Math.max(0, Math.min(s.length, i + d));
+    s.splice(target, 0, x);
     onChange({ ...outline, slides: s });
+    onSelectIdx(target);
   };
+
+  const jumpTo = (i: number) => {
+    onSelectIdx(i);
+    const card = cardRefs.current[i];
+    if (!card) return;
+    lockingScroll.current = true;
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      lockingScroll.current = false;
+    }, 380);
+  };
+
+  const handleScroll = () => {
+    if (lockingScroll.current || !scrollRef.current) return;
+    const boxTop = scrollRef.current.getBoundingClientRect().top;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < outline.slides.length; i++) {
+      const el = cardRefs.current[i];
+      if (!el) continue;
+      const dist = Math.abs(el.getBoundingClientRect().top - boxTop - 12);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    if (best !== activeIdx) {
+      fromScroll.current = true;
+      onSelectIdx(best);
+    }
+  };
+
   return (
-    <div>
-      <div className="field">
-        <label>PPT 标题</label>
-        <input className="input" value={outline.title} onChange={(e) => onChange({ ...outline, title: e.target.value })} />
-      </div>
-      {outline.slides.map((s, i) => (
-        <div className="outline-item" key={i}>
-          <div className="no">{i + 1}</div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="row" style={{ marginBottom: 6 }}>
-              <Select
-                style={{ flex: 'none', width: 130 }}
-                value={s.layout}
-                onChange={(v) => setSlide(i, { ...s, layout: v as LayoutId })}
-                options={LAYOUT_IDS.map((l) => ({ value: l, label: LAYOUT_INFO[l].name }))}
-              />
-              {nativeSlides?.length ? (
-                <Select
-                  style={{ flex: 'none', width: 220 }}
-                  value={s.templateSlideIndex === undefined ? '' : String(s.templateSlideIndex)}
-                  onChange={(v) => setSlide(i, { ...s, templateSlideIndex: v === '' ? undefined : Number(v) })}
-                  title="指定复用原 PPTX 模板的哪一页版式"
-                  options={[
-                    { value: '', label: '模板页：自动匹配' },
-                    ...nativeSlides.map((ns) => ({ value: String(ns.index), label: ns.name, badge: ns.archetype })),
-                  ]}
-                />
-              ) : null}
-              <input className="input" value={s.title} placeholder="页面标题" onChange={(e) => setSlide(i, { ...s, title: e.target.value })} />
-            </div>
-            {['cover', 'section', 'quote', 'closing', 'bullets', 'cards', 'process', 'kpi', 'two-column', 'table', 'image-text'].includes(s.layout) ? (
-              <input className="input" style={{ marginBottom: 6 }} value={s.subtitle ?? ''} placeholder="副标题 / 导语（可选）" onChange={(e) => setSlide(i, { ...s, subtitle: e.target.value || undefined })} />
-            ) : null}
-            {USES_ITEMS.includes(s.layout) ? (
-              <textarea className="textarea" rows={Math.max(3, s.items?.length ?? 3)} placeholder={s.layout === 'kpi' ? '每行一项：指标名｜说明｜数值（仅填真实数据）' : '每行一项：小标题｜说明'} value={itemsToText(s.items)} onChange={(e) => setSlide(i, { ...s, items: textToItems(e.target.value) })} />
-            ) : s.layout === 'two-column' ? (
-              <div className="row">
-                {(['left', 'right'] as const).map((k) => (
-                  <div key={k}>
-                    <input className="input" style={{ marginBottom: 4 }} placeholder={k === 'left' ? '左栏标题' : '右栏标题'} value={s[k]?.heading ?? ''} onChange={(e) => setSlide(i, { ...s, [k]: { heading: e.target.value, bullets: s[k]?.bullets ?? [] } })} />
-                    <textarea className="textarea" rows={3} placeholder="每行一个要点" value={(s[k]?.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, [k]: { heading: s[k]?.heading ?? '', bullets: e.target.value.split('\n') } })} />
-                  </div>
-                ))}
-              </div>
-            ) : s.layout === 'table' ? (
-              <textarea className="textarea" rows={4} placeholder="每行一行，单元格用 | 分隔，第一行为表头" value={(s.table ?? []).map((r) => r.join(' | ')).join('\n')} onChange={(e) => setSlide(i, { ...s, table: e.target.value.split('\n').filter(Boolean).map((r) => r.split(/[|｜]/).map((c) => c.trim())) })} />
-            ) : s.layout === 'cover' || s.layout === 'closing' ? (
-              <input className="input" placeholder={s.layout === 'cover' ? '汇报人 / 日期' : '联系方式（可选）'} value={s.meta ?? ''} onChange={(e) => setSlide(i, { ...s, meta: e.target.value || undefined })} />
-            ) : s.layout === 'section' ? null : (
-              <textarea className="textarea" rows={Math.max(3, s.bullets?.length ?? 3)} placeholder="每行一个要点" value={(s.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, bullets: e.target.value.split('\n') })} />
-            )}
-            {s.notes ? <div className="small faint" style={{ marginTop: 4 }}>讲稿：{s.notes}</div> : null}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <button className="btn sm ghost" title="上移" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-            <button className="btn sm ghost" title="下移" disabled={i === outline.slides.length - 1} onClick={() => move(i, 1)}>↓</button>
-            <button className="btn sm ghost" title="在下方插入" onClick={() => onChange({ ...outline, slides: [...outline.slides.slice(0, i + 1), { layout: 'bullets', title: '新页面', bullets: ['要点'] }, ...outline.slides.slice(i + 1)] })}>＋</button>
-            <button className="btn sm ghost danger" title="删除" disabled={outline.slides.length <= 1} onClick={() => onChange({ ...outline, slides: outline.slides.filter((_, k) => k !== i) })}>✕</button>
-          </div>
+    <div className="outline-split">
+      <aside className="outline-vnav" aria-label="大纲页面导航">
+        <div className="outline-vnav-list">
+          {outline.slides.map((s, i) => {
+            const isAct = i === activeIdx;
+            const isUpd = highlightPages.includes(i + 1);
+            return (
+              <button
+                key={i}
+                type="button"
+                className={`outline-vnav-item ${isAct ? 'active' : ''} ${isUpd ? 'updated' : ''}`}
+                onClick={() => jumpTo(i)}
+                title={s.title || `第 ${i + 1} 页`}
+              >
+                <span className="outline-vnav-no">{String(i + 1).padStart(2, '0')}</span>
+                <div className="outline-vnav-txt">
+                  <span className="outline-vnav-title">{s.title || '未命名页面'}</span>
+                  <span className="outline-vnav-meta">{LAYOUT_INFO[s.layout]?.name ?? s.layout}</span>
+                </div>
+                {isUpd ? <span className="outline-vnav-dot" title="AI 已更新此页" /> : null}
+              </button>
+            );
+          })}
         </div>
-      ))}
+        <button
+          type="button"
+          className="btn sm outline-vnav-add"
+          onClick={() => {
+            const next = [...outline.slides, { layout: 'bullets' as LayoutId, title: '新增页面', bullets: ['核心要点'] }];
+            onChange({ ...outline, slides: next });
+            setTimeout(() => jumpTo(next.length - 1), 40);
+          }}
+        >
+          <Icon name="plus" size={12} />
+          添加页面
+        </button>
+      </aside>
+
+      <div className="outline-scroll" ref={scrollRef} onScroll={handleScroll}>
+        {outline.slides.map((s, i) => (
+          <div
+            key={i}
+            ref={(el) => {
+              cardRefs.current[i] = el;
+            }}
+            className={`outline-item ${i === activeIdx ? 'active' : ''} ${highlightPages.includes(i + 1) ? 'ai-updated' : ''}`}
+            onMouseDown={() => i !== activeIdx && onSelectIdx(i)}
+          >
+            <div className="no">{String(i + 1).padStart(2, '0')}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="row" style={{ marginBottom: 6 }}>
+                <Select
+                  size="sm"
+                  style={{ flex: 'none', width: 122 }}
+                  value={s.layout}
+                  onChange={(v) => setSlide(i, { ...s, layout: v as LayoutId })}
+                  options={LAYOUT_IDS.map((l) => ({ value: l, label: LAYOUT_INFO[l].name }))}
+                />
+                {nativeSlides?.length ? (
+                  <Select
+                    size="sm"
+                    style={{ flex: 'none', width: 205 }}
+                    value={s.templateSlideIndex === undefined ? '' : String(s.templateSlideIndex)}
+                    onChange={(v) => setSlide(i, { ...s, templateSlideIndex: v === '' ? undefined : Number(v) })}
+                    title="指定复用原 PPTX 模板的哪一页版式"
+                    options={[
+                      { value: '', label: '模板页：自动匹配' },
+                      ...nativeSlides.map((ns) => ({ value: String(ns.index), label: ns.name, badge: ns.archetype })),
+                    ]}
+                  />
+                ) : null}
+                <input className="input" style={{ height: 30, fontSize: 13, fontWeight: 600 }} value={s.title} placeholder="页面标题" onChange={(e) => setSlide(i, { ...s, title: e.target.value })} />
+              </div>
+              {['cover', 'section', 'quote', 'closing', 'bullets', 'cards', 'process', 'kpi', 'two-column', 'table', 'image-text'].includes(s.layout) ? (
+                <input className="input" style={{ marginBottom: 6, height: 30, fontSize: 12.5 }} value={s.subtitle ?? ''} placeholder="副标题 / 导语（可选）" onChange={(e) => setSlide(i, { ...s, subtitle: e.target.value || undefined })} />
+              ) : null}
+              {USES_ITEMS.includes(s.layout) ? (
+                <textarea className="textarea" rows={Math.max(3, s.items?.length ?? 3)} placeholder={s.layout === 'kpi' ? '每行一项：指标名｜说明｜数值（仅填真实数据）' : '每行一项：小标题｜说明'} value={itemsToText(s.items)} onChange={(e) => setSlide(i, { ...s, items: textToItems(e.target.value) })} />
+              ) : s.layout === 'two-column' ? (
+                <div className="row">
+                  {(['left', 'right'] as const).map((k) => (
+                    <div key={k}>
+                      <input className="input" style={{ marginBottom: 4 }} placeholder={k === 'left' ? '左栏标题' : '右栏标题'} value={s[k]?.heading ?? ''} onChange={(e) => setSlide(i, { ...s, [k]: { heading: e.target.value, bullets: s[k]?.bullets ?? [] } })} />
+                      <textarea className="textarea" rows={3} placeholder="每行一个要点" value={(s[k]?.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, [k]: { heading: s[k]?.heading ?? '', bullets: e.target.value.split('\n') } })} />
+                    </div>
+                  ))}
+                </div>
+              ) : s.layout === 'table' ? (
+                <textarea className="textarea" rows={4} placeholder="每行一行，单元格用 | 分隔，第一行为表头" value={(s.table ?? []).map((r) => r.join(' | ')).join('\n')} onChange={(e) => setSlide(i, { ...s, table: e.target.value.split('\n').filter(Boolean).map((r) => r.split(/[|｜]/).map((c) => c.trim())) })} />
+              ) : s.layout === 'cover' || s.layout === 'closing' ? (
+                <input className="input" placeholder={s.layout === 'cover' ? '汇报人 / 日期' : '联系方式（可选）'} value={s.meta ?? ''} onChange={(e) => setSlide(i, { ...s, meta: e.target.value || undefined })} />
+              ) : s.layout === 'section' ? null : (
+                <textarea className="textarea" rows={Math.max(3, s.bullets?.length ?? 3)} placeholder="每行一个要点" value={(s.bullets ?? []).join('\n')} onChange={(e) => setSlide(i, { ...s, bullets: e.target.value.split('\n') })} />
+              )}
+              {s.notes ? <div className="small faint" style={{ marginTop: 4 }}>讲稿：{s.notes}</div> : null}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <button className="btn sm ghost" title="上移" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+              <button className="btn sm ghost" title="下移" disabled={i === outline.slides.length - 1} onClick={() => move(i, 1)}>↓</button>
+              <button className="btn sm ghost" title="在下方插入" onClick={() => { onChange({ ...outline, slides: [...outline.slides.slice(0, i + 1), { layout: 'bullets', title: '新页面', bullets: ['要点'] }, ...outline.slides.slice(i + 1)] }); jumpTo(i + 1); }}>＋</button>
+              <button className="btn sm ghost danger" title="删除" disabled={outline.slides.length <= 1} onClick={() => onChange({ ...outline, slides: outline.slides.filter((_, k) => k !== i) })}>✕</button>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -219,7 +346,34 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [done, setDone] = useState<{ slides: number; issues: number } | null>(null);
   const [dropOver, setDropOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const genAbortRef = useRef<AbortController | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [aborted, setAborted] = useState(false);
+
+  // Step 3 一屏联动与大纲互动助手状态
+  const [leftTab, setLeftTab] = useState<'progress' | 'chat'>('progress');
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [highlightPages, setHighlightPages] = useState<number[]>([]);
+  const [chatMsgs, setChatMsgs] = useState<{ role: 'user' | 'assistant'; text: string; refused?: boolean; updatedPages?: number[] }[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
   const sc = scenarios.data?.find((s) => s.id === brief.scenario);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const t0 = Date.now();
+    const timer = setInterval(() => setElapsedSec((Date.now() - t0) / 1000), 200);
+    return () => clearInterval(timer);
+  }, [busy]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMsgs, leftTab]);
 
   // 继续未完成的项目
   useEffect(() => {
@@ -283,42 +437,101 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const genOutline = async () => {
     if (useTemplate && !brief.templateId) return setError('请选择模板，或改为描述风格');
     if (!useTemplate && !brief.styleDescription?.trim()) return setError('请描述期望的设计风格');
+    genAbortRef.current?.abort();
+    const ac = new AbortController();
+    genAbortRef.current = ac;
     setError(null);
+    setAborted(false);
     setBusy(true);
     setStep(3);
+    setLeftTab('progress');
     setOutline(null);
     setLog([]);
+    setHighlightPages([]);
     let stageDone = 0;
     petTaskStart('outline', '生成大纲', brief.topic.slice(0, 18), 15);
     try {
       const id = await saveBrief();
-      await stream(`/api/projects/${id}/generate/outline`, (e) => {
-        if (e.type === 'stage' && e.entry) {
-          setLog((l) => upsert(l, e.entry!));
-          if (e.entry.status === 'done') stageDone++;
-          petTaskProgress('outline', '生成大纲', e.entry.label, Math.min(92, 20 + stageDone * 24));
-        }
-        if (e.type === 'result') {
-          const o = (e.data as { outline: Outline }).outline;
-          setOutline(o);
-          petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
-        }
-        if (e.type === 'error') {
-          setError(e.message ?? '生成失败');
-          petTaskError('outline', '大纲生成', e.message ?? '生成失败');
-        }
-      });
+      await stream(
+        `/api/projects/${id}/generate/outline`,
+        (e) => {
+          if (e.type === 'stage' && e.entry) {
+            setLog((l) => upsert(l, e.entry!));
+            if (e.entry.status === 'done') stageDone++;
+            petTaskProgress('outline', '生成大纲', e.entry.label, Math.min(92, 20 + stageDone * 24));
+          }
+          if (e.type === 'result') {
+            const o = (e.data as { outline: Outline }).outline;
+            setOutline(o);
+            setActiveSlideIdx(0);
+            setLeftTab('chat');
+            petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
+          }
+          if (e.type === 'error') {
+            setError(e.message ?? '生成失败');
+            petTaskError('outline', '大纲生成', e.message ?? '生成失败');
+          }
+        },
+        ac.signal,
+      );
     } catch (e) {
-      setError((e as Error).message);
-      petTaskError('outline', '大纲生成', (e as Error).message);
+      if (ac.signal.aborted || (e as Error).name === 'AbortError') {
+        setAborted(true);
+        toast('已打断大纲生成，可返回修改需求或重试');
+      } else {
+        setError((e as Error).message);
+        petTaskError('outline', '大纲生成', (e as Error).message);
+      }
     } finally {
+      if (genAbortRef.current === ac) genAbortRef.current = null;
       setBusy(false);
+    }
+  };
+
+  const abortGeneration = async () => {
+    genAbortRef.current?.abort();
+    setAborted(true);
+    setBusy(false);
+    if (pid) {
+      try {
+        await api.cancelGen(pid);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  const sendOutlineChat = async (textOverride?: string) => {
+    const msg = (textOverride ?? chatInput).trim();
+    if (!pid || !msg || chatBusy) return;
+    setChatBusy(true);
+    setChatMsgs((m) => [...m, { role: 'user', text: msg }]);
+    if (!textOverride) setChatInput('');
+    try {
+      const history = chatMsgs.slice(-8).map((m) => ({ role: m.role, content: m.text }));
+      const r = await api.outlineChat(pid, { message: msg, outline, history });
+      setChatMsgs((m) => [...m, { role: 'assistant', text: r.reply, refused: r.refused, updatedPages: r.updatedPages }]);
+      if (!r.refused && r.outline) {
+        setOutline(r.outline);
+        setHighlightPages(r.updatedPages ?? []);
+        if (r.updatedPages?.length) setActiveSlideIdx(Math.max(0, r.updatedPages[0] - 1));
+      }
+    } catch (e) {
+      setChatMsgs((m) => [...m, { role: 'assistant', text: `调整失败：${(e as Error).message}`, refused: true }]);
+      toastError(e);
+    } finally {
+      setChatBusy(false);
     }
   };
 
   const genDeck = async () => {
     if (!pid || !outline) return;
+    genAbortRef.current?.abort();
+    const ac = new AbortController();
+    genAbortRef.current = ac;
     setBusy(true);
+    setAborted(false);
+    setDone(null);
     setError(null);
     setStep(4);
     setDeckLog([]);
@@ -326,35 +539,54 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     petTaskStart('deck', '生成整份 PPT', `${outline.slides.length} 页`, 12);
     try {
       await api.updateProject(pid, { outline });
-      await stream(`/api/projects/${pid}/generate/deck`, (e) => {
-        if (e.type === 'stage' && e.entry) {
-          setDeckLog((l) => upsert(l, e.entry!));
-          if (e.entry.status === 'done') stageDone++;
-          petTaskProgress('deck', '生成整份 PPT', e.entry.label, Math.min(95, 16 + stageDone * 18));
-        }
-        if (e.type === 'result') {
-          const d = e.data as { deck: Deck; issues?: unknown[] };
-          setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
-          petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
-        }
-        if (e.type === 'error') {
-          setError(e.message ?? '生成失败');
-          petTaskError('deck', 'PPT 生成', e.message ?? '生成失败');
-        }
-      });
+      await stream(
+        `/api/projects/${pid}/generate/deck`,
+        (e) => {
+          if (e.type === 'stage' && e.entry) {
+            setDeckLog((l) => upsert(l, e.entry!));
+            if (e.entry.status === 'done') stageDone++;
+            petTaskProgress('deck', '生成整份 PPT', e.entry.label, Math.min(95, 16 + stageDone * 18));
+          }
+          if (e.type === 'result') {
+            const d = e.data as { deck: Deck; issues?: unknown[] };
+            setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
+            petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
+          }
+          if (e.type === 'error') {
+            setError(e.message ?? '生成失败');
+            petTaskError('deck', 'PPT 生成', e.message ?? '生成失败');
+          }
+        },
+        ac.signal,
+      );
     } catch (e) {
-      setError((e as Error).message);
-      petTaskError('deck', 'PPT 生成', (e as Error).message);
+      if (ac.signal.aborted || (e as Error).name === 'AbortError') {
+        setAborted(true);
+        toast('已打断生成，可返回大纲或修改需求后重试');
+      } else {
+        setError((e as Error).message);
+        petTaskError('deck', 'PPT 生成', (e as Error).message);
+      }
     } finally {
+      if (genAbortRef.current === ac) genAbortRef.current = null;
       setBusy(false);
     }
   };
 
+  const pendingQuestions = useMemo(
+    () => extractPendingQuestions(log.find((l) => l.stage === 'understand')?.detail),
+    [log],
+  );
+  const runningOutlineStage = [...log].reverse().find((l) => l.status === 'running');
+  const runningDeckStage = [...deckLog].reverse().find((l) => l.status === 'running');
   const pipeline = pipelines.data?.find((p) => p.id === brief.pipelineId);
+  const deckDoneCount = deckLog.filter((l) => l.status === 'done').length;
+  const deckTotalStages = Math.max(4, pipeline?.steps.filter((s) => !['understand', 'analyze_refs', 'outline'].includes(s.stage)).length ?? 6);
+  const deckProgressPct = done ? 100 : busy ? Math.min(94, 12 + Math.round((deckDoneCount / deckTotalStages) * 82)) : Math.round((deckDoneCount / deckTotalStages) * 100);
   const STEPS = ['填写需求', '模板与流程', '确认大纲', '生成 PPT'];
 
   return (
-    <div className="container" style={{ maxWidth: 1080 }}>
+    <div className="container" style={{ maxWidth: step === 3 ? 1320 : 1080 }}>
       <div className="page-title">
         <span className="page-title-ico">
           <Icon name="navNew" size={18} />
@@ -534,30 +766,171 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       ) : null}
 
       {step === 3 ? (
-        <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-          <div className="card card-body" style={{ width: 340, flex: 'none' }}>
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>生成进度</h3>
-            {log.length ? <Timeline log={log} /> : <div className="muted small">{busy ? '启动中…' : '尚未生成'}</div>}
+        <div className="gen-step3-grid">
+          <div className="card gen-left-card">
+            <div className="gen-left-tabs">
+              <button type="button" className={leftTab === 'chat' ? 'active' : ''} onClick={() => setLeftTab('chat')}>
+                <Icon name="sparkles" size={14} />
+                互动调大纲
+                {pendingQuestions.length > 0 && outline ? <span className="gen-tab-dot" title="有待补充问题" /> : null}
+              </button>
+              <button type="button" className={leftTab === 'progress' ? 'active' : ''} onClick={() => setLeftTab('progress')}>
+                <Icon name="workflow" size={14} />
+                生成进度
+              </button>
+            </div>
+
+            {leftTab === 'progress' ? (
+              <div className="gen-left-scroll">
+                {log.length ? <Timeline log={log} /> : <div className="muted small">{busy ? '启动中…' : '尚未生成'}</div>}
+                {pendingQuestions.length > 0 ? (
+                  <div className="gen-pending-hint">
+                    <div className="small" style={{ fontWeight: 600 }}>阶段一梳理了 {pendingQuestions.length} 项待确认点</div>
+                    <button type="button" className="btn sm primary" onClick={() => setLeftTab('chat')}>
+                      <Icon name="sparkles" size={12} />
+                      回复补充并调整大纲
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="ochat-pane">
+                <div className="ochat-guard">
+                  <Icon name="shieldCheck" size={13} />
+                  <span>仅限围绕《{brief.topic || '当前演示'}》及 PPT 大纲沟通</span>
+                </div>
+                {pendingQuestions.length > 0 && chatMsgs.length === 0 ? (
+                  <div className="ochat-pending">
+                    <div className="ochat-pending-h">点击快速回复阶段一待确认项：</div>
+                    {pendingQuestions.map((q, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="ochat-q-chip"
+                        onClick={() => setChatInput(`补充说明「${q.split('：')[0]}」：`)}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="ochat-msgs">
+                  {chatMsgs.length === 0 ? (
+                    <div className="ochat-empty">
+                      可补充汇报受众、核心指标或直接下达修改指令，例如：<br />
+                      “把第 3 页拆成对比结构，整体缩减到 8 页”
+                    </div>
+                  ) : (
+                    chatMsgs.map((m, idx) => (
+                      <div key={idx} className={`ochat-bubble ${m.role} ${m.refused ? 'refused' : ''}`}>
+                        <div>{m.text}</div>
+                        {m.updatedPages?.length ? (
+                          <div className="ochat-pages">
+                            {m.updatedPages.map((pg) => (
+                              <button key={pg} type="button" className="tag brand" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setActiveSlideIdx(Math.max(0, pg - 1))}>
+                                定位第 {pg} 页
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))
+                  )}
+                  {chatBusy ? <div className="ochat-bubble assistant">正在根据你的要求精修大纲…</div> : null}
+                  <div ref={chatEndRef} />
+                </div>
+                <div className="ochat-input-box">
+                  <textarea
+                    className="textarea"
+                    rows={2}
+                    placeholder={outline ? '回复待确认问题，或输入对当前 PPT 大纲的修改要求…' : '请等待大纲生成完成后对话调整…'}
+                    disabled={!outline || chatBusy}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void sendOutlineChat();
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn primary sm" disabled={!outline || chatBusy || !chatInput.trim()} onClick={() => void sendOutlineChat()}>
+                    <Icon name="arrowRight" size={13} />
+                    发送调整
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="card card-body" style={{ flex: 1, minWidth: 0 }}>
+
+          <div className="card gen-right-card">
             {outline ? (
               <>
-                <div className="notice info" style={{ marginBottom: 12 }}>请检查并修改大纲：可调整每页版式、标题与要点，增删和排序页面。确认后再生成完整 PPT。</div>
+                <div className="outline-bar">
+                  <div className="outline-bar-title">
+                    <Icon name="type" size={14} className="faint" />
+                    <input
+                      className="input"
+                      value={outline.title}
+                      onChange={(e) => setOutline({ ...outline, title: e.target.value })}
+                      placeholder="输入 PPT 标题"
+                    />
+                    <span className="tag brand">{outline.slides.length} 页</span>
+                  </div>
+                  <div className="outline-bar-actions">
+                    <button type="button" className="btn sm" onClick={() => setStep(2)}>上一步</button>
+                    <button type="button" className="btn sm" disabled={busy} onClick={genOutline}>重新生成</button>
+                    <button type="button" className="btn primary sm" disabled={busy} onClick={genDeck}>
+                      <Icon name="sparkles" size={13} />
+                      确认大纲，生成 PPT
+                    </button>
+                  </div>
+                </div>
                 <OutlineEditor
                   outline={outline}
                   onChange={setOutline}
                   nativeSlides={useTemplate ? templates.data?.find((t) => t.id === brief.templateId)?.nativeSlides : undefined}
+                  activeIdx={Math.min(activeSlideIdx, outline.slides.length - 1)}
+                  onSelectIdx={setActiveSlideIdx}
+                  highlightPages={highlightPages}
                 />
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button className="btn" onClick={() => setStep(2)}>上一步</button>
-                    <button className="btn" disabled={busy} onClick={genOutline}>重新生成大纲</button>
-                  </div>
-                  <button className="btn primary" disabled={busy} onClick={genDeck}>确认大纲，生成 PPT</button>
-                </div>
               </>
+            ) : busy ? (
+              <div className="gen-stage-loader">
+                <div className="gen-loader-head">
+                  <div className="gen-loader-badge"><Icon name="sparkles" size={20} /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="gen-loader-title">{runningOutlineStage ? `正在${runningOutlineStage.label}…` : '正在策划整份演示大纲…'}</div>
+                    <div className="small muted">AI 正在梳理汇报结构并匹配版式 · 已耗时 {elapsedSec.toFixed(1)}s</div>
+                  </div>
+                  <button type="button" className="btn sm danger" onClick={abortGeneration}>
+                    <Icon name="x" size={13} />
+                    打断调整
+                  </button>
+                </div>
+                <div className="gen-prog-bar"><span /></div>
+                <div className="gen-skel-list">
+                  {[0, 1, 2, 3].map((k) => (
+                    <div key={k} className="gen-skel-card" style={{ animationDelay: `${k * 0.14}s` }}>
+                      <div className="gen-skel-top">
+                        <span className="gen-skel-chip" />
+                        <span className="gen-skel-line" style={{ width: '48%' }} />
+                      </div>
+                      <span className="gen-skel-line" style={{ width: '82%' }} />
+                      <span className="gen-skel-line" style={{ width: '64%' }} />
+                    </div>
+                  ))}
+                </div>
+              </div>
             ) : (
-              <div className="empty">{busy ? '正在生成大纲…' : '大纲生成失败或未开始'}{!busy ? <div style={{ marginTop: 12 }}><button className="btn primary" onClick={genOutline}>生成大纲</button></div> : null}</div>
+              <div className="empty" style={{ margin: 'auto' }}>
+                {aborted ? '已停止生成大纲，你可以返回修改需求或重新生成' : '大纲生成未完成'}
+                <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center' }}>
+                  <button type="button" className="btn" onClick={() => setStep(1)}>修改需求</button>
+                  <button type="button" className="btn" onClick={() => setStep(2)}>调整模板</button>
+                  <button type="button" className="btn primary" onClick={genOutline}>重新生成大纲</button>
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -565,18 +938,61 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
       {step === 4 ? (
         <div className="card card-body">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>生成 PPT</h3>
-          <Timeline log={deckLog} />
-          {done ? (
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12 }}>
-              <span className="tag ok">已生成 {done.slides} 页</span>
-              {done.issues ? <span className="tag warn">渲染检查剩余 {done.issues} 个问题，可在工作台"检查"页查看</span> : null}
-              <button className="btn primary" onClick={() => navigate(`/p/${pid}`)}>打开工作台</button>
+          <div className="deck-gen-hero">
+            <div className={`deck-wire-anim ${done ? 'done' : busy ? 'running' : 'stopped'}`}>
+              <Icon name={done ? 'check' : busy ? 'sparkles' : 'sliders'} size={22} />
             </div>
-          ) : !busy ? (
-            <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-              <button className="btn" onClick={() => setStep(3)}>返回大纲</button>
-              <button className="btn primary" onClick={genDeck}>重试</button>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="deck-gen-title">
+                {done
+                  ? `已完成整份 PPT 生成（共 ${done.slides} 页）`
+                  : busy
+                    ? runningDeckStage
+                      ? `正在${runningDeckStage.label}…`
+                      : '正在组装幻灯片与版式…'
+                    : aborted
+                      ? '已打断 PPT 生成'
+                      : '生成中断'}
+              </div>
+              <div className="small muted">
+                {busy
+                  ? `已完成 ${deckDoneCount} 个环节 · 已耗时 ${elapsedSec.toFixed(1)}s · 支持随时打断调整大纲`
+                  : done
+                    ? '可在三栏工作台精调排版与 1:1 导出 PPTX'
+                    : '可返回调整大纲页面、模板或重新开始生成'}
+              </div>
+              <div className="deck-prog-track">
+                <div className={`deck-prog-fill ${busy ? 'moving' : ''}`} style={{ width: `${deckProgressPct}%` }} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
+              {busy ? (
+                <button type="button" className="btn danger" onClick={abortGeneration}>
+                  <Icon name="x" size={14} />
+                  打断调整
+                </button>
+              ) : done ? (
+                <>
+                  <button type="button" className="btn" onClick={() => setStep(3)}>返回微调大纲</button>
+                  <button type="button" className="btn primary" onClick={() => navigate(`/p/${pid}`)}>
+                    <Icon name="slides" size={14} />
+                    打开工作台
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn" onClick={() => setStep(3)}>返回调整大纲</button>
+                  <button type="button" className="btn" onClick={() => setStep(1)}>修改需求</button>
+                  <button type="button" className="btn primary" onClick={genDeck}>重新生成</button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <Timeline log={deckLog} />
+          {done?.issues ? (
+            <div className="notice info" style={{ marginTop: 12 }}>
+              渲染检查发现 {done.issues} 项排版提示，进入工作台后可在右侧「检查」面板一键定位处理。
             </div>
           ) : null}
         </div>

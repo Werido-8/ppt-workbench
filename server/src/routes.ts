@@ -20,6 +20,7 @@ import { OutlineSchema, runPhase, type GenState, type StageEnv } from './gen/run
 import { SAMPLE_OUTLINE } from './gen/sample';
 import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
+import { chatOutline } from './ai/outlineChat';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -450,15 +451,25 @@ export async function registerRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ---------------- 生成（SSE 实时进度） ----------------
+  // ---------------- 生成（SSE 实时进度 + 可打断） ----------------
   const running = new Set<string>();
-  async function runGen(phase: 'outline' | 'deck', id: string, reply: FastifyReply) {
+  const runningControllers = new Map<string, AbortController>();
+  async function runGen(phase: 'outline' | 'deck', id: string, req: { raw: NodeJS.EventEmitter }, reply: FastifyReply) {
     const p = Projects.get(id);
     if (!p?.brief) return reply.code(400).send({ error: '项目缺少需求信息' });
     if (phase === 'deck' && !p.outline) return reply.code(400).send({ error: '请先生成并确认大纲' });
     if (running.has(id)) return reply.code(409).send({ error: '该项目正在生成中' });
     running.add(id);
-    const send = sse(reply);
+    const ac = new AbortController();
+    runningControllers.set(id, ac);
+    const onClose = () => {
+      if (!reply.raw.writableEnded) ac.abort();
+    };
+    req.raw.on('close', onClose);
+    const safeSend = sse(reply);
+    const send: StageEnv['emit'] = (d) => {
+      if (!reply.raw.writableEnded && !ac.signal.aborted) safeSend(d);
+    };
     const assets = Assets.list(id);
     const st: GenState = {
       projectId: id,
@@ -467,7 +478,7 @@ export async function registerRoutes(app: FastifyInstance) {
       images: assets.filter((a) => a.kind === 'image').map((a) => `/assets/${id}/${a.stored}`),
       outline: phase === 'deck' ? structuredClone(p.outline!) : undefined,
     };
-    const env: StageEnv = { emit: send, resolveAsset, saveRender };
+    const env: StageEnv = { emit: send, resolveAsset, saveRender, signal: ac.signal };
     const prevLog = phase === 'deck' ? p.genLog.filter((l) => ['understand', 'analyze_refs', 'outline'].includes(l.stage)) : [];
     try {
       const log = await runPhase(phase, st, p.brief.pipelineId, env);
@@ -483,16 +494,60 @@ export async function registerRoutes(app: FastifyInstance) {
         send({ type: 'result', data: { deck, issues: st.issues, renders: st.renders } });
       }
     } catch (e) {
-      const log = (e as { log?: GenLogEntry[] }).log ?? [];
+      const errObj = e as { log?: GenLogEntry[]; aborted?: boolean; message: string };
+      const log = errObj.log ?? [];
       Projects.update(id, { genLog: [...prevLog, ...log] });
-      send({ type: 'error', message: (e as Error).message });
+      if (!errObj.aborted && !ac.signal.aborted) {
+        send({ type: 'error', message: errObj.message });
+      }
     } finally {
+      req.raw.off('close', onClose);
+      runningControllers.delete(id);
       running.delete(id);
-      reply.raw.end();
+      if (!reply.raw.writableEnded) reply.raw.end();
     }
   }
-  app.post('/api/projects/:id/generate/outline', async (req, reply) => runGen('outline', (req.params as { id: string }).id, reply));
-  app.post('/api/projects/:id/generate/deck', async (req, reply) => runGen('deck', (req.params as { id: string }).id, reply));
+  app.post('/api/projects/:id/generate/outline', async (req, reply) => runGen('outline', (req.params as { id: string }).id, req, reply));
+  app.post('/api/projects/:id/generate/deck', async (req, reply) => runGen('deck', (req.params as { id: string }).id, req, reply));
+  app.post('/api/projects/:id/generate/cancel', async (req) => {
+    const id = (req.params as { id: string }).id;
+    const ac = runningControllers.get(id);
+    if (ac) {
+      ac.abort();
+      return { ok: true, cancelled: true };
+    }
+    return { ok: true, cancelled: false };
+  });
+
+  // ---------------- 大纲互动精修对话（限定 PPT 与当前主题） ----------------
+  app.post('/api/projects/:id/outline/chat', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        message: z.string().min(1).max(2000),
+        outline: OutlineSchema.optional().nullable(),
+        history: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() })).optional(),
+      })
+      .safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    try {
+      const r = await chatOutline({
+        project: p,
+        message: b.data.message,
+        outline: (b.data.outline as Outline | null | undefined) ?? undefined,
+        history: b.data.history,
+      });
+      if (!r.refused && r.outline) {
+        Projects.update(id, { outline: r.outline, title: r.outline.title, status: p.status === 'generated' ? 'generated' : 'outlined' });
+      }
+      return { ok: true, ...r };
+    } catch (e) {
+      const msg = (e as Error).message;
+      return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
+    }
+  });
 
   // ---------------- AI 局部修改 ----------------
   app.post('/api/projects/:id/ai/edit', async (req, reply) => {
