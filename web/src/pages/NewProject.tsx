@@ -4,6 +4,7 @@ import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from 
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
+import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
 import { navigate, toastError, useAsync } from '../ui';
 
 function Timeline({ log }: { log: GenLogEntry[] }) {
@@ -274,15 +275,29 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     setStep(3);
     setOutline(null);
     setLog([]);
+    let stageDone = 0;
+    petTaskStart('outline', '生成大纲', brief.topic.slice(0, 18), 15);
     try {
       const id = await saveBrief();
       await stream(`/api/projects/${id}/generate/outline`, (e) => {
-        if (e.type === 'stage' && e.entry) setLog((l) => upsert(l, e.entry!));
-        if (e.type === 'result') setOutline((e.data as { outline: Outline }).outline);
-        if (e.type === 'error') setError(e.message ?? '生成失败');
+        if (e.type === 'stage' && e.entry) {
+          setLog((l) => upsert(l, e.entry!));
+          if (e.entry.status === 'done') stageDone++;
+          petTaskProgress('outline', '生成大纲', e.entry.label, Math.min(92, 20 + stageDone * 24));
+        }
+        if (e.type === 'result') {
+          const o = (e.data as { outline: Outline }).outline;
+          setOutline(o);
+          petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
+        }
+        if (e.type === 'error') {
+          setError(e.message ?? '生成失败');
+          petTaskError('outline', '大纲生成', e.message ?? '生成失败');
+        }
       });
     } catch (e) {
       setError((e as Error).message);
+      petTaskError('outline', '大纲生成', (e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -294,18 +309,29 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     setError(null);
     setStep(4);
     setDeckLog([]);
+    let stageDone = 0;
+    petTaskStart('deck', '生成整份 PPT', `${outline.slides.length} 页`, 12);
     try {
       await api.updateProject(pid, { outline });
       await stream(`/api/projects/${pid}/generate/deck`, (e) => {
-        if (e.type === 'stage' && e.entry) setDeckLog((l) => upsert(l, e.entry!));
+        if (e.type === 'stage' && e.entry) {
+          setDeckLog((l) => upsert(l, e.entry!));
+          if (e.entry.status === 'done') stageDone++;
+          petTaskProgress('deck', '生成整份 PPT', e.entry.label, Math.min(95, 16 + stageDone * 18));
+        }
         if (e.type === 'result') {
           const d = e.data as { deck: Deck; issues?: unknown[] };
           setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
+          petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
         }
-        if (e.type === 'error') setError(e.message ?? '生成失败');
+        if (e.type === 'error') {
+          setError(e.message ?? '生成失败');
+          petTaskError('deck', 'PPT 生成', e.message ?? '生成失败');
+        }
       });
     } catch (e) {
       setError((e as Error).message);
+      petTaskError('deck', 'PPT 生成', (e as Error).message);
     } finally {
       setBusy(false);
     }

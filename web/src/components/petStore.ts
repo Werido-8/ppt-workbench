@@ -1,0 +1,200 @@
+/**
+ * 桌面电子宠物（SlideBuddy）全局状态与任务/灵感总线：
+ *  - 接管大纲生成、PPT 生成、AI 精改、PPTX 导出等异步任务的进度与完成提示；
+ *  - 持久化随手灵感便签（localStorage），支持一键转为新 PPT、写入当前页备注或发送给 AI；
+ *  - 管理宠物情绪、气泡台词、拖拽偏移与休眠收起状态。
+ */
+import { create } from 'zustand';
+
+export type PetMood = 'idle' | 'happy' | 'working' | 'success' | 'error' | 'sleepy';
+
+export interface PetTask {
+  id: string;
+  title: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  progress?: number; // 0..100
+  updatedAt: number;
+}
+
+export interface PetIdea {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+interface PetPrefs {
+  minimized: boolean;
+  dx: number;
+  dy: number;
+}
+
+const IDEAS_KEY = 'pptw:pet-ideas';
+const PREFS_KEY = 'pptw:pet-prefs';
+
+function loadIdeas(): PetIdea[] {
+  try {
+    const raw = localStorage.getItem(IDEAS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveIdeas(ideas: PetIdea[]) {
+  try {
+    localStorage.setItem(IDEAS_KEY, JSON.stringify(ideas.slice(0, 40)));
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadPrefs(): PetPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<PetPrefs>;
+      return {
+        minimized: !!p.minimized,
+        dx: typeof p.dx === 'number' && Number.isFinite(p.dx) ? p.dx : 0,
+        dy: typeof p.dy === 'number' && Number.isFinite(p.dy) ? p.dy : 0,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { minimized: false, dx: 0, dy: 0 };
+}
+
+function savePrefs(p: PetPrefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
+}
+
+interface PetState {
+  mood: PetMood;
+  bubble: string | null;
+  tasks: PetTask[];
+  ideas: PetIdea[];
+  minimized: boolean;
+  dx: number;
+  dy: number;
+  setMood(mood: PetMood): void;
+  say(text: string | null, mood?: PetMood, durationMs?: number): void;
+  upsertTask(task: PetTask): void;
+  clearFinishedTasks(): void;
+  addIdea(text: string): void;
+  removeIdea(id: string): void;
+  setMinimized(v: boolean): void;
+  setOffset(dx: number, dy: number): void;
+  resetPosition(): void;
+}
+
+let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
+let moodTimer: ReturnType<typeof setTimeout> | null = null;
+
+const initPrefs = typeof window !== 'undefined' ? loadPrefs() : { minimized: false, dx: 0, dy: 0 };
+
+export const usePet = create<PetState>((set, get) => ({
+  mood: 'idle',
+  bubble: null,
+  tasks: [],
+  ideas: typeof window !== 'undefined' ? loadIdeas() : [],
+  minimized: initPrefs.minimized,
+  dx: initPrefs.dx,
+  dy: initPrefs.dy,
+  setMood(mood) {
+    set({ mood });
+  },
+  say(text, mood, durationMs = 3600) {
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    if (moodTimer) clearTimeout(moodTimer);
+    set((s) => ({ bubble: text, mood: mood ?? s.mood }));
+    if (text && durationMs > 0) {
+      bubbleTimer = setTimeout(() => {
+        set({ bubble: null });
+      }, durationMs);
+    }
+    if (mood && mood !== 'idle' && mood !== 'working' && mood !== 'sleepy' && durationMs > 0) {
+      moodTimer = setTimeout(() => {
+        const hasRunning = get().tasks.some((t) => t.status === 'running');
+        set({ mood: hasRunning ? 'working' : 'idle' });
+      }, durationMs);
+    }
+  },
+  upsertTask(task) {
+    set((s) => {
+      const idx = s.tasks.findIndex((t) => t.id === task.id);
+      const next = idx >= 0 ? s.tasks.map((t, i) => (i === idx ? task : t)) : [task, ...s.tasks].slice(0, 12);
+      return { tasks: next };
+    });
+  },
+  clearFinishedTasks() {
+    set((s) => ({ tasks: s.tasks.filter((t) => t.status === 'running') }));
+  },
+  addIdea(text) {
+    const clean = text.trim();
+    if (!clean) return;
+    const item: PetIdea = { id: `idea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, text: clean, createdAt: Date.now() };
+    set((s) => {
+      const next = [item, ...s.ideas].slice(0, 40);
+      saveIdeas(next);
+      return { ideas: next };
+    });
+  },
+  removeIdea(id) {
+    set((s) => {
+      const next = s.ideas.filter((x) => x.id !== id);
+      saveIdeas(next);
+      return { ideas: next };
+    });
+  },
+  setMinimized(minimized) {
+    set((s) => {
+      savePrefs({ minimized, dx: s.dx, dy: s.dy });
+      return { minimized };
+    });
+  },
+  setOffset(dx, dy) {
+    set((s) => {
+      savePrefs({ minimized: s.minimized, dx, dy });
+      return { dx, dy };
+    });
+  },
+  resetPosition() {
+    set((s) => {
+      savePrefs({ minimized: s.minimized, dx: 0, dy: 0 });
+      return { dx: 0, dy: 0 };
+    });
+  },
+}));
+
+/** 全局便捷触发器：在任何页面/API 调用中汇报进度给电子宠物 */
+export function petTaskStart(id: string, title: string, detail?: string, progress = 15) {
+  const st = usePet.getState();
+  st.upsertTask({ id, title, detail, status: 'running', progress, updatedAt: Date.now() });
+  st.say(detail ? `${title} · ${detail}` : `${title}…`, 'working', 0);
+}
+
+export function petTaskProgress(id: string, title: string, detail: string, progress: number) {
+  const st = usePet.getState();
+  st.upsertTask({ id, title, detail, status: 'running', progress: Math.max(5, Math.min(98, Math.round(progress))), updatedAt: Date.now() });
+  st.say(`${title} · ${detail}`, 'working', 0);
+}
+
+export function petTaskDone(id: string, title: string, detail?: string) {
+  const st = usePet.getState();
+  st.upsertTask({ id, title, detail, status: 'done', progress: 100, updatedAt: Date.now() });
+  st.say(detail ? `${title}：${detail}` : `${title}完成！`, 'success', 4200);
+}
+
+export function petTaskError(id: string, title: string, detail?: string) {
+  const st = usePet.getState();
+  st.upsertTask({ id, title, detail, status: 'error', updatedAt: Date.now() });
+  st.say(detail ? `${title}失败：${detail}` : `${title}遇到了一点问题`, 'error', 5000);
+}

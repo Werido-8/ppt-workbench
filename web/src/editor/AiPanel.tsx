@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { EditScope } from '@pptw/core';
 import { applyPatch, checkScope } from '@pptw/core';
 import { api } from '../api';
+import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { navigate, toast, toastError } from '../ui';
 import { currentSlide, useEditor } from './store';
 
@@ -212,6 +213,7 @@ export function AiPanel({ offline, activeModel }: { offline: boolean; activeMode
     setBusy(true);
     setMsgs((m) => [...m, { role: 'user', text, meta: scopeLabel }]);
     setInput('');
+    petTaskStart('ai-edit', 'AI 精改中', text.slice(0, 20), 40);
     try {
       const r = await api.aiEdit(projectId, scope, text, deck);
       const meta = `${r.mode === 'offline' ? '离线规则引擎' : r.model ?? 'AI 模型'} · ${r.ops.length} 项增量改动${r.rejected.length ? ` · 拦截 ${r.rejected.length} 项越界` : ''}`;
@@ -225,13 +227,27 @@ export function AiPanel({ offline, activeModel }: { offline: boolean; activeMode
         const first = pv.deck.slides.find((s) => pv.touched.includes(s.id) || s.elements.some((e) => pv.touched.includes(e.id)));
         if (first && scope.type === 'deck') useEditor.setState({ slideId: first.id });
       }
+      petTaskDone('ai-edit', 'AI 精改预览已生成', `${r.ops.length} 项改动待确认`);
     } catch (e) {
       setMsgs((m) => [...m, { role: 'sys', text: `执行失败：${(e as Error).message}` }]);
+      petTaskError('ai-edit', 'AI 精改', (e as Error).message);
       toastError(e);
     } finally {
       setBusy(false);
     }
   };
+
+  // 响应电子宠物便签「发给 AI」快捷事件
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    const onPetSend = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text;
+      if (text) void sendRef.current(text);
+    };
+    window.addEventListener('pptw:ai-send', onPetSend);
+    return () => window.removeEventListener('pptw:ai-send', onPetSend);
+  }, []);
 
   const cards = ACTION_CARDS[type];
 

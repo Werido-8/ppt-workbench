@@ -7,6 +7,7 @@ import { SlideView } from '../render/SlideView';
 import { Modal, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
 import { ThemeSwitcher } from '../theme';
 import { Icon } from '../components/Icons';
+import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { currentSlide, useEditor } from './store';
 import { Ribbon, type RibbonTab } from './Ribbon';
 import { Canvas } from './Canvas';
@@ -256,11 +257,19 @@ export function Workbench({ projectId }: { projectId: string }) {
     state.setZoom(next);
   };
 
+  // 监听来自电子宠物便签的「发给 AI」指令，自动切换到右侧 AI 标签
+  useEffect(() => {
+    const onPetAi = () => setTab('ai');
+    window.addEventListener('pptw:ai-send', onPetAi);
+    return () => window.removeEventListener('pptw:ai-send', onPetAi);
+  }, []);
+
   const exportPptx = async () => {
     if (!(await flush())) {
       toast(conflict.current ? '项目在其他窗口被修改，请先处理冲突再导出' : '保存失败，已取消导出');
       return;
     }
+    petTaskStart('export', '导出 PPTX', '正在打包高保真幻灯片与备注', 45);
     try {
       const { blob, filename, warning } = await api.exportProjectPptx(projectId, useEditor.getState().deck?.title ?? 'presentation');
       const url = URL.createObjectURL(blob);
@@ -271,8 +280,10 @@ export function Workbench({ projectId }: { projectId: string }) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
+      petTaskDone('export', 'PPTX 导出成功', filename);
       if (warning) toast(warning);
     } catch (err) {
+      petTaskError('export', 'PPTX 导出', (err as Error).message);
       toastError(err);
     }
   };

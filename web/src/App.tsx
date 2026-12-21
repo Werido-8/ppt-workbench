@@ -10,6 +10,7 @@ import { Workbench } from './editor/Workbench';
 import { SlideView } from './render/SlideView';
 import { ThemeSwitcher } from './theme';
 import { Icon } from './components/Icons';
+import { DeskPet } from './components/DeskPet';
 
 function RenderOnly({ projectId, index }: { projectId: string; index: number }) {
   const p = useAsync(() => api.project(projectId), [projectId]);
@@ -105,6 +106,7 @@ export function App() {
     return (
       <>
         <Workbench key={route[1]} projectId={route[1]} />
+        <DeskPet compact />
         <Toasts />
         <TokenGate />
       </>
@@ -177,6 +179,7 @@ export function App() {
         </header>
         <div className="page">{page}</div>
       </div>
+      <DeskPet compact={false} />
       <Toasts />
       <TokenGate />
     </div>
