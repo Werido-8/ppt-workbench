@@ -16,7 +16,7 @@ import { SlideList } from './SlideList';
 import { Inspector } from './Inspector';
 import { AiPanel } from './AiPanel';
 import { CheckPanel } from './CheckPanel';
-import { cloneElement } from './factory';
+import { cloneElement, cloneSlide } from './factory';
 
 type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'conflict';
 
@@ -261,30 +261,92 @@ export function Workbench({ projectId }: { projectId: string }) {
         return;
       }
       if (st.proposal || !slide) return;
+      const inAuxPane = !!t?.closest?.('.wb-right, .modal, .wb-notes');
+      const hasTextSelection = !window.getSelection()?.isCollapsed;
       const sel = slide.elements.filter((x) => st.selected.includes(x.id));
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
-        e.preventDefault();
-        const del = sel.filter((x) => !x.locked);
-        if (del.length < sel.length) toast('已锁定的元素不会被删除');
-        if (del.length) st.apply(del.map((x) => ({ op: 'remove_element', slideId: slide.id, elementId: x.id })), '删除元素');
-      } else if (e.key.startsWith('Arrow') && sel.length) {
-        e.preventDefault();
-        const d = e.shiftKey ? 10 : 1;
-        const dx = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0;
-        const dy = e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0;
-        st.apply(sel.map((x) => ({ op: 'update_element', slideId: slide.id, elementId: x.id, set: { x: x.x + dx, y: x.y + dy } })), '微调位置');
-      } else if (mod && e.key.toLowerCase() === 'd' && sel.length) {
-        e.preventDefault();
-        const c = sel.map((x) => cloneElement(x));
-        st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '复制元素');
-        st.select(c.map((x) => x.id));
-      } else if (mod && e.key.toLowerCase() === 'c' && sel.length) {
-        st.setClipboard(sel.map((x) => structuredClone(x)));
-      } else if (mod && e.key.toLowerCase() === 'v' && st.clipboard.length) {
-        e.preventDefault();
-        const c = st.clipboard.map((x) => cloneElement(x));
-        st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '粘贴元素');
-        st.select(c.map((x) => x.id));
+      const key = e.key.toLowerCase();
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !inAuxPane) {
+        if (sel.length) {
+          e.preventDefault();
+          const del = sel.filter((x) => !x.locked);
+          if (del.length < sel.length) toast('已锁定的元素不会被删除');
+          if (del.length) st.apply(del.map((x) => ({ op: 'remove_element', slideId: slide.id, elementId: x.id })), '删除元素');
+        } else if (st.focusPane === 'slides') {
+          e.preventDefault();
+          if (st.deck!.slides.length <= 1) toast('至少保留一页幻灯片');
+          else st.apply([{ op: 'remove_slide', slideId: slide.id }], '删除页面');
+        }
+      } else if (e.key.startsWith('Arrow') && !inAuxPane) {
+        if (sel.length) {
+          e.preventDefault();
+          const d = e.shiftKey ? 10 : 1;
+          const dx = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0;
+          const dy = e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0;
+          st.apply(sel.map((x) => ({ op: 'update_element', slideId: slide.id, elementId: x.id, set: { x: x.x + dx, y: x.y + dy } })), '微调位置');
+        } else if (st.focusPane === 'slides' && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          e.preventDefault();
+          const cur = st.deck!.slides.findIndex((s) => s.id === slide.id);
+          const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+          const next = Math.max(0, Math.min(st.deck!.slides.length - 1, cur + step));
+          if (next !== cur) st.selectSlide(st.deck!.slides[next].id);
+        }
+      } else if (mod && key === 'd' && !inAuxPane) {
+        if (sel.length) {
+          e.preventDefault();
+          const c = sel.map((x) => cloneElement(x));
+          st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '复制元素');
+          st.select(c.map((x) => x.id));
+        } else if (st.focusPane === 'slides') {
+          e.preventDefault();
+          const c = cloneSlide(slide);
+          st.apply([{ op: 'add_slide', slide: c, afterSlideId: slide.id }], '复制页面');
+          st.selectSlide(c.id);
+        }
+      } else if (mod && key === 'x' && !inAuxPane && !hasTextSelection) {
+        if (sel.length) {
+          e.preventDefault();
+          st.setClipboard(sel.map((x) => structuredClone(x)));
+          const del = sel.filter((x) => !x.locked);
+          if (del.length < sel.length) toast('已复制，但已锁定的元素不会被剪切移除');
+          if (del.length) {
+            st.apply(del.map((x) => ({ op: 'remove_element', slideId: slide.id, elementId: x.id })), '剪切元素');
+            toast(`已剪切 ${del.length} 个元素`);
+          }
+        } else if (st.focusPane === 'slides') {
+          e.preventDefault();
+          if (st.deck!.slides.length <= 1) toast('至少保留一页幻灯片，无法剪切最后一页');
+          else {
+            st.setSlideClipboard(structuredClone(slide));
+            st.apply([{ op: 'remove_slide', slideId: slide.id }], '剪切页面');
+            toast('已剪切当前页面');
+          }
+        }
+      } else if (mod && key === 'c' && !inAuxPane && !hasTextSelection) {
+        if (sel.length) {
+          e.preventDefault();
+          st.setClipboard(sel.map((x) => structuredClone(x)));
+          toast(`已复制 ${sel.length} 个元素`);
+        } else if (st.focusPane === 'slides') {
+          e.preventDefault();
+          st.setSlideClipboard(structuredClone(slide));
+          toast('已复制当前页面');
+        }
+      } else if (mod && key === 'v' && !inAuxPane) {
+        const preferSlide =
+          !!st.slideClipboard &&
+          ((st.focusPane === 'slides' && st.lastCopied !== 'element') || st.lastCopied === 'slide' || !st.clipboard.length);
+        if (preferSlide && st.slideClipboard) {
+          e.preventDefault();
+          const c = cloneSlide(st.slideClipboard);
+          st.apply([{ op: 'add_slide', slide: c, afterSlideId: slide.id }], '粘贴页面');
+          st.selectSlide(c.id);
+          toast('已粘贴页面');
+        } else if (st.clipboard.length) {
+          e.preventDefault();
+          const c = st.clipboard.map((x) => cloneElement(x));
+          st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '粘贴元素');
+          st.select(c.map((x) => x.id));
+        }
       } else if (e.key === 'PageDown' || e.key === 'PageUp') {
         e.preventDefault();
         const cur = st.deck!.slides.findIndex((s) => s.id === slide.id);

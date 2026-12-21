@@ -386,7 +386,11 @@ export function Canvas({ onAiElement }: { onAiElement?: () => void }) {
   );
 
   return (
-    <div className={`stage ${zoom !== 'fit' ? 'zoomed' : ''} ${formatBrush ? 'brush-mode' : ''}`} ref={ref}>
+    <div
+      className={`stage ${zoom !== 'fit' ? 'zoomed' : ''} ${formatBrush ? 'brush-mode' : ''}`}
+      ref={ref}
+      onMouseDown={() => store().setFocusPane('canvas')}
+    >
       {proposal ? (
         <div className="preview-banner">
           <span>

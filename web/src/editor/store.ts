@@ -47,6 +47,12 @@ interface EditorState {
   formatBrush: FormatBrush | null;
   /** 剪贴板元素（供 Ribbon 与 Ctrl+C/V 共享） */
   clipboard: SlideElement[];
+  /** 页面剪贴板（供左侧缩略图/大纲 Ctrl+X/C/V 共享） */
+  slideClipboard: Slide | null;
+  /** 最近一次复制的类型（无元素选中时决定 Ctrl+V 粘贴元素还是页面） */
+  lastCopied: 'element' | 'slide' | null;
+  /** 当前操作焦点区（区分画布编辑与左侧页面列表快捷键） */
+  focusPane: 'slides' | 'canvas';
   init(projectId: string, deck: Deck): void;
   replaceDeck(deck: Deck, label: string): void;
   apply(ops: PatchOp[], label: string): void;
@@ -61,6 +67,8 @@ interface EditorState {
   setZoom(z: number | 'fit'): void;
   setFormatBrush(b: FormatBrush | null): void;
   setClipboard(els: SlideElement[]): void;
+  setSlideClipboard(s: Slide | null): void;
+  setFocusPane(p: 'slides' | 'canvas'): void;
 }
 
 const LIMIT = 100;
@@ -80,6 +88,9 @@ export const useEditor = create<EditorState>((set, get) => ({
   zoom: 'fit',
   formatBrush: null,
   clipboard: [],
+  slideClipboard: null,
+  lastCopied: null,
+  focusPane: 'canvas',
   init(projectId, deck) {
     set({
       projectId,
@@ -91,6 +102,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       proposal: null,
       dirty: 0,
       formatBrush: null,
+      focusPane: 'canvas',
     });
   },
   replaceDeck(deck, label) {
@@ -112,14 +124,20 @@ export const useEditor = create<EditorState>((set, get) => ({
     const now = Date.now();
     const merge = /^编辑/.test(label) && last.label === label && last.key === key && now - last.at < 1500 && get().past.length > 0;
     last = { label, at: now, key };
-    set((s) => ({
-      deck,
-      past: merge ? s.past : [...s.past, { deck: cur, label }].slice(-LIMIT),
-      future: [],
-      dirty: s.dirty + 1,
-      slideId: deck.slides.some((x) => x.id === s.slideId) ? s.slideId : deck.slides[0]?.id ?? null,
-      selected: s.selected.filter((id) => deck.slides.some((sl) => sl.elements.some((e) => e.id === id))),
-    }));
+    set((s) => {
+      const prevIdx = Math.max(0, cur.slides.findIndex((x) => x.id === s.slideId));
+      const nextSlideId = deck.slides.some((x) => x.id === s.slideId)
+        ? s.slideId
+        : deck.slides[Math.min(prevIdx, Math.max(0, deck.slides.length - 1))]?.id ?? null;
+      return {
+        deck,
+        past: merge ? s.past : [...s.past, { deck: cur, label }].slice(-LIMIT),
+        future: [],
+        dirty: s.dirty + 1,
+        slideId: nextSlideId,
+        selected: s.selected.filter((id) => deck.slides.some((sl) => sl.elements.some((e) => e.id === id))),
+      };
+    });
   },
   beginTransient() {
     set({ transient: get().deck });
@@ -168,7 +186,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ slideId: id, selected: [] });
   },
   select(ids) {
-    set({ selected: ids });
+    set({ selected: ids, ...(ids.length > 0 ? { focusPane: 'canvas' as const } : {}) });
   },
   setProposal(p) {
     set({ proposal: p });
@@ -180,7 +198,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ formatBrush });
   },
   setClipboard(clipboard) {
-    set({ clipboard });
+    set({ clipboard, ...(clipboard.length ? { lastCopied: 'element' as const } : {}) });
+  },
+  setSlideClipboard(slideClipboard) {
+    set({ slideClipboard, ...(slideClipboard ? { lastCopied: 'slide' as const } : {}) });
+  },
+  setFocusPane(focusPane) {
+    set({ focusPane });
   },
 }));
 
