@@ -713,11 +713,11 @@ export function Home() {
       </div>
 
       {list.loading && !list.data ? <div className="empty">加载中…</div> : null}
-      {!list.loading && filtered.length === 0 ? (
-        <div className="card empty">
-          {list.data?.length ? '没有匹配当前筛选条件的演示项目。' : '还没有演示项目。'}
-          <a onClick={() => navigate('/new')} style={{ cursor: 'pointer', marginLeft: 6 }}>
-            立即生成第一份 PPT →
+      {!list.loading && filtered.length === 0 && list.data && list.data.length > 0 ? (
+        <div className="card empty" style={{ marginBottom: 18 }}>
+          没有匹配当前筛选条件的演示项目。
+          <a onClick={() => { setQ(''); setFilter('all'); }} style={{ cursor: 'pointer', marginLeft: 6 }}>
+            重置筛选 →
           </a>
         </div>
       ) : null}
@@ -772,6 +772,29 @@ export function Home() {
             </article>
           );
         })}
+
+        {/* 虚线占位新增卡片：点击即进入新建演示，也可一键建空白稿 */}
+        {!list.loading ? (
+          <div
+            role="button"
+            tabIndex={0}
+            className="ghost-add-card"
+            onClick={() => navigate('/new')}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && navigate('/new')}
+          >
+            <span className="ghost-add-circle">
+              <Icon name="plus" size={20} />
+            </span>
+            <div className="ghost-add-title">新建演示文稿</div>
+            <div className="ghost-add-sub">AI 匹配企业母版生成大纲与全套幻灯片</div>
+            <div className="ghost-add-actions" onClick={(e) => e.stopPropagation()}>
+              <button type="button" className="btn sm" onClick={() => setBlank(true)}>
+                <Icon name="filePlus" size={12} />
+                新建空白稿
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {blank ? (

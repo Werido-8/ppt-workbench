@@ -18,19 +18,24 @@ export function Settings() {
   return (
     <div className="container">
       <div className="page-title">
-        <h1>模型与流程</h1>
-        <span className="desc">模型供应商、Skills 与生成流程的配置总览</span>
+        <span className="page-title-ico">
+          <Icon name="navSettings" size={18} />
+        </span>
+        <div className="page-title-group">
+          <h1>模型与流程</h1>
+          <span className="desc">模型供应商、Skills 技能与自动化生成流程的配置总览</span>
+        </div>
       </div>
       {cfg.error ? <div className="err">{cfg.error.message}</div> : null}
       {cfg.data ? <Providers cfg={cfg.data} /> : null}
 
-      <div className="section-h"><h2>Skills（技能）</h2><span className="muted small">按阶段绑定到生成流程，指令类 Skill 注入提示词，检查类 Skill 由程序执行</span></div>
+      <div className="section-h"><Icon name="bookOpen" size={16} className="section-h-ico" /><h2>Skills（技能）</h2><span className="muted small">按阶段绑定到生成流程，指令类 Skill 注入提示词，检查类 Skill 由程序执行</span></div>
       <SkillTable skills={skills.data ?? []} stages={stages} />
 
-      <div className="section-h"><h2>生成流程</h2><span className="muted small">流程 = 阶段链；每个阶段可绑定 Skills</span></div>
+      <div className="section-h"><Icon name="workflow" size={16} className="section-h-ico" /><h2>生成流程</h2><span className="muted small">流程 = 阶段链；每个阶段可绑定 Skills</span></div>
       <Pipelines pipelines={pipes.data ?? []} stages={stages} skills={skills.data ?? []} reload={pipes.reload} />
 
-      <div className="section-h"><h2>模板 ↔ 流程 ↔ Skills 关联</h2><span className="muted small">新建 PPT 选择模板后，默认使用模板推荐的流程</span></div>
+      <div className="section-h"><Icon name="layers" size={16} className="section-h-ico" /><h2>模板 ↔ 流程 ↔ Skills 关联</h2><span className="muted small">新建 PPT 选择模板后，默认使用模板推荐的流程</span></div>
       <Assoc templates={tpls.data ?? []} pipelines={pipes.data ?? []} skills={skills.data ?? []} />
     </div>
   );
@@ -51,6 +56,7 @@ function Providers({ cfg }: { cfg: AppConfig }) {
   return (
     <>
       <div className="section-h" style={{ marginTop: 0 }}>
+        <Icon name="cpu" size={16} className="section-h-ico" />
         <h2>模型供应商</h2>
         <span className={`tag ${cfg.offline ? 'warn' : 'ok'}`}>{cfg.offline ? '当前：离线规则模式' : `当前模型：${cfg.activeModel}`}</span>
         <span className={`tag ${cfg.libreoffice ? 'ok' : 'warn'}`} title="用于服务端渲染检查（PPTX → 图片）">LibreOffice {cfg.libreoffice ? '可用 ✓' : '未检测到 ✗'}</span>
@@ -111,7 +117,7 @@ function SkillTable({ skills, stages }: { skills: SkillInfo[]; stages: Record<st
                 <td>{MODE[s.mode] ?? s.mode}</td>
                 <td><div className="chips" style={{ gap: 4 }}>{s.stages.length ? s.stages.map((st) => <span key={st} className="tag">{stages[st] ?? st}</span>) : <span className="faint">—</span>}</div></td>
                 <td className="muted small" style={{ maxWidth: 360 }}>{s.description}</td>
-                <td><button className="btn sm" onClick={() => setView(s)}>查看</button></td>
+                <td><button className="btn sm" onClick={() => setView(s)}><Icon name="bookOpen" size={12} />查看</button></td>
               </tr>
             ))}
           </tbody>
@@ -159,8 +165,8 @@ function Pipelines({ pipelines, stages, skills, reload }: { pipelines: Pipeline[
               <b>{p.name}</b><span className="mono faint">{p.id}</span>
               {p.builtin ? <span className="tag">内置</span> : <span className="tag brand">自定义</span>}
               <span className="muted small" style={{ flex: 1 }}>{p.description}</span>
-              <button className="btn sm" onClick={() => setEdit({ p, isNew: false })}>编辑</button>
-              <button className="btn sm" onClick={() => duplicate(p)}>新建流程（复制此流程）</button>
+              <button className="btn sm" onClick={() => setEdit({ p, isNew: false })}><Icon name="sliders" size={12} />编辑</button>
+              <button className="btn sm" onClick={() => duplicate(p)}><Icon name="copy" size={12} />新建流程（复制此流程）</button>
             </div>
             <Flow p={p} stages={stages} />
           </div></div>

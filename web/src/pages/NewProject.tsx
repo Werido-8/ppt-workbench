@@ -4,6 +4,7 @@ import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from 
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
+import { Icon } from '../components/Icons';
 import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
 import { navigate, toastError, useAsync } from '../ui';
 
@@ -205,6 +206,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [deckLog, setDeckLog] = useState<GenLogEntry[]>([]);
   const [done, setDone] = useState<{ slides: number; issues: number } | null>(null);
+  const [dropOver, setDropOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const sc = scenarios.data?.find((s) => s.id === brief.scenario);
 
@@ -343,7 +345,13 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   return (
     <div className="container" style={{ maxWidth: 1080 }}>
       <div className="page-title">
-        <h1>新建 AI 生成 PPT</h1>
+        <span className="page-title-ico">
+          <Icon name="navNew" size={18} />
+        </span>
+        <div className="page-title-group">
+          <h1>新建 AI 生成 PPT</h1>
+          <span className="desc">填写核心汇报诉求与参考资料，自动匹配企业母版并生成可编辑大纲与演示文稿</span>
+        </div>
       </div>
       <div className="steps">
         {STEPS.map((s, i) => (
@@ -358,7 +366,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       {step === 1 ? (
         <div className="card card-body">
           <div className="field">
-            <label>使用场景</label>
+            <label><Icon name="compass" size={13} />使用场景</label>
             <div className="chips">
               {scenarios.data?.map((s) => (
                 <button key={s.id} className={`chip ${brief.scenario === s.id ? 'active' : ''}`} onClick={() => set('scenario', s.id)} title={s.description}>
@@ -370,57 +378,87 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
           </div>
           <div className="field">
             <label>
+              <Icon name="type" size={13} />
               PPT 主题<b>*</b>
             </label>
             <input className="input" value={brief.topic} placeholder="如：配电网智能运维平台一期建设汇报" onChange={(e) => set('topic', e.target.value)} />
           </div>
           <div className="row">
             <div className="field">
-              <label>用途 / 目标</label>
+              <label><Icon name="target" size={13} />用途 / 目标</label>
               <input className="input" value={brief.purpose ?? ''} placeholder="如：争取二期立项支持" onChange={(e) => set('purpose', e.target.value)} />
             </div>
             <div className="field">
-              <label>目标受众</label>
+              <label><Icon name="users" size={13} />目标受众</label>
               <input className="input" value={brief.audience ?? ''} placeholder="如：公司分管领导、业务部门负责人" onChange={(e) => set('audience', e.target.value)} />
             </div>
           </div>
           <div className="row">
             <div className="field">
-              <label>汇报人 / 单位</label>
-              <input className="input" value={brief.presenter ?? ''} onChange={(e) => set('presenter', e.target.value)} />
+              <label><Icon name="user" size={13} />汇报人 / 单位</label>
+              <input className="input" value={brief.presenter ?? ''} placeholder="如：数字化研究院 · 2026" onChange={(e) => set('presenter', e.target.value)} />
             </div>
             <div className="field">
-              <label>期望页数</label>
+              <label><Icon name="hash" size={13} />期望页数</label>
               <input className="input" type="number" min={3} max={40} value={brief.pageCount ?? 10} onChange={(e) => set('pageCount', Number(e.target.value))} />
             </div>
           </div>
           <div className="field">
-            <label>内容要求</label>
+            <label><Icon name="fileText" size={13} />内容要求</label>
             <textarea className="textarea" rows={5} value={brief.requirements ?? ''} placeholder="要讲什么、不讲什么、必须包含的数据或结论、领导的口头意见等" onChange={(e) => set('requirements', e.target.value)} />
           </div>
           <div className="field">
-            <label>参考资料（Word / PDF / PPT / Markdown / TXT / 图片，单个不超过 30MB）</label>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <button className="btn sm" onClick={() => fileRef.current?.click()}>选择文件</button>
-              <input ref={fileRef} type="file" hidden multiple accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*" onChange={(e) => setFiles((f) => [...f, ...Array.from(e.target.files ?? [])])} />
-              {files.map((f, i) => (
-                <span key={i} className="tag">
-                  {f.name}{' '}
-                  <a onClick={() => setFiles((x) => x.filter((_, k) => k !== i))} style={{ cursor: 'pointer', marginLeft: 4 }}>✕</a>
-                </span>
-              ))}
-              {assets.map((a) => (
-                <span key={a.id} className="tag ok" title={`已解析 ${a.chars} 字`}>
-                  {a.filename}（{a.kind === 'image' ? '图片素材' : `${a.chars} 字`}）
-                  <a style={{ cursor: 'pointer', marginLeft: 4 }} onClick={async () => { await api.deleteAsset(pid!, a.id); setAssets((x) => x.filter((y) => y.id !== a.id)); }}>✕</a>
-                </span>
-              ))}
+            <label><Icon name="paperclip" size={13} />参考资料（Word / PDF / PPT / Markdown / TXT / 图片，单个不超过 30MB）</label>
+            <div
+              className={`upload-drop ${dropOver ? 'over' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDropOver(true);
+              }}
+              onDragLeave={() => setDropOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDropOver(false);
+                if (e.dataTransfer.files?.length) setFiles((f) => [...f, ...Array.from(e.dataTransfer.files)]);
+              }}
+            >
+              <div className="upload-drop-row">
+                <button type="button" className="btn sm" onClick={() => fileRef.current?.click()}>
+                  <Icon name="upload" size={13} />
+                  选择或拖入文件
+                </button>
+                <input ref={fileRef} type="file" hidden multiple accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*" onChange={(e) => setFiles((f) => [...f, ...Array.from(e.target.files ?? [])])} />
+                <span className="small faint">资料仅保存在本平台服务器；解析文字用于大纲参考，图片将依次放入图文页。</span>
+              </div>
+              {(files.length > 0 || assets.length > 0) ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {files.map((f, i) => (
+                    <span key={i} className="tag">
+                      <Icon name="fileText" size={11} />
+                      {f.name}{' '}
+                      <a onClick={() => setFiles((x) => x.filter((_, k) => k !== i))} style={{ cursor: 'pointer', marginLeft: 4 }}>✕</a>
+                    </span>
+                  ))}
+                  {assets.map((a) => (
+                    <span key={a.id} className="tag ok" title={`已解析 ${a.chars} 字`}>
+                      <Icon name="check" size={11} />
+                      {a.filename}（{a.kind === 'image' ? '图片素材' : `${a.chars} 字`}）
+                      <a style={{ cursor: 'pointer', marginLeft: 4 }} onClick={async () => { await api.deleteAsset(pid!, a.id); setAssets((x) => x.filter((y) => y.id !== a.id)); }}>✕</a>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </div>
-            <div className="small faint">资料会被解析为文字供大纲生成参考；上传的图片会依次放入图文页。资料只保存在本平台服务器。</div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button className="btn" onClick={() => navigate('/')}>取消</button>
-            <button className="btn primary" disabled={busy} onClick={next1}>{busy ? '处理中…' : '下一步：选择模板'}</button>
+            <button className="btn" onClick={() => navigate('/')}>
+              <Icon name="x" size={13} />
+              取消
+            </button>
+            <button className="btn primary" disabled={busy} onClick={next1}>
+              {busy ? '处理中…' : '下一步：选择模板'}
+              <Icon name="arrowRight" size={14} />
+            </button>
           </div>
         </div>
       ) : null}

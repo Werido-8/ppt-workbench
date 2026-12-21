@@ -21,12 +21,49 @@ const COLOR_KEYS: [keyof Template['theme']['colors'], string][] = [
 const normHex = (v: string) => v.replace('#', '').toUpperCase();
 const isHex = (v: string) => /^[0-9A-Fa-f]{6}$/.test(v);
 
+const PAGE_SIZE = 9;
+
 function Cover({ id, version }: { id: string; version: number }) {
-  const { data } = useAsync(() => api.templatePreview(id), [id, version]);
   const [ref, w] = useWidth<HTMLDivElement>();
+  const [visible, setVisible] = useState(false);
+  const [deck, setDeck] = useState<Deck | null>(null);
+
+  // 视口附近才无感触发封面预览拉取，大模板库滑动零卡顿
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '220px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    api.templatePreview(id).then(
+      (d) => alive && setDeck(d),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [visible, id, version]);
+
   return (
     <div className="cover" ref={ref}>
-      {data && data.slides[0] && w > 0 ? <SlideView deck={data} slide={data.slides[0]} index={0} width={w} /> : null}
+      {deck && deck.slides[0] && w > 0 ? (
+        <SlideView deck={deck} slide={deck.slides[0]} index={0} width={w} />
+      ) : (
+        <div className="tpl-cover-skel" />
+      )}
     </div>
   );
 }
@@ -36,35 +73,88 @@ export function Templates() {
   const scen = useAsync(() => api.scenarios(), []);
   const pipes = useAsync(() => api.pipelines(), []);
   const [cat, setCat] = useState('全部');
+  const [q, setQ] = useState('');
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const [openId, setOpenId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const list = tpls.data ?? [];
   const cats = useMemo(() => ['全部', ...Array.from(new Set(list.map((t) => t.category)))], [list]);
-  const shown = list.filter((t) => cat === '全部' || t.category === cat);
+  const shown = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    return list.filter((t) => {
+      if (cat !== '全部' && t.category !== cat) return false;
+      if (kw && !t.name.toLowerCase().includes(kw) && !t.description.toLowerCase().includes(kw) && !t.tags.some((g) => g.toLowerCase().includes(kw))) return false;
+      return true;
+    });
+  }, [list, cat, q]);
+
+  useEffect(() => {
+    setLimit(PAGE_SIZE);
+  }, [cat, q]);
+
+  const hasMore = limit < shown.length;
+  // 底部哨兵：向下滚动靠近底部时自动无感加载下一批模板
+  useEffect(() => {
+    if (!hasMore || !sentinelRef.current) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setLimit((n) => n + PAGE_SIZE);
+      },
+      { rootMargin: '260px 0px' },
+    );
+    io.observe(sentinelRef.current);
+    return () => io.disconnect();
+  }, [hasMore, shown.length]);
+
+  const visibleItems = shown.slice(0, limit);
   const opened = list.find((t) => t.id === openId);
 
   return (
     <div className="container">
       <div className="page-title">
-        <h1>企业模板中心</h1>
-        <span className="desc">模板 = 可复用的设计资产（主题色、字体、版式风格、母版），可编辑、版本化、导入导出</span>
+        <span className="page-title-ico">
+          <Icon name="navTemplates" size={18} />
+        </span>
+        <div className="page-title-group">
+          <h1>企业模板中心</h1>
+          <span className="desc">可复用的原生 PPTX 底包与企业设计资产，支持 AI 选页填槽与 1:1 导出</span>
+        </div>
         <div className="actions">
-          <button className="btn primary" onClick={() => setImporting(true)}>导入模板</button>
+          <button className="btn primary" onClick={() => setImporting(true)}>
+            <Icon name="upload" size={14} />
+            导入模板
+          </button>
         </div>
       </div>
-      <div className="chips" style={{ marginBottom: 16 }}>
-        {cats.map((c) => (
-          <button key={c} className={`chip ${cat === c ? 'active' : ''}`} onClick={() => setCat(c)}>
-            {c}
-            {c === '全部' ? ` ${list.length}` : ` ${list.filter((t) => t.category === c).length}`}
-          </button>
-        ))}
+
+      <div className="tpl-toolbar">
+        <div className="chips">
+          {cats.map((c) => (
+            <button key={c} className={`chip ${cat === c ? 'active' : ''}`} onClick={() => setCat(c)}>
+              {c}
+              {c === '全部' ? ` ${list.length}` : ` ${list.filter((t) => t.category === c).length}`}
+            </button>
+          ))}
+        </div>
+        <div style={{ width: 220 }}>
+          <div className="input-icon-wrap">
+            <Icon name="search" size={13} className="input-lead-ico" />
+            <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索模板名称或标签…" style={{ height: 30, fontSize: 12 }} />
+            {q ? (
+              <button type="button" className="input-clear-btn" onClick={() => setQ('')} title="清空搜索">
+                <Icon name="x" size={12} />
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
+
       {tpls.error ? <div className="err">{tpls.error.message}</div> : null}
       {tpls.loading && !tpls.data ? <div className="empty">加载中…</div> : null}
       <div className="grid tpl-grid">
-        {shown.map((t) => (
+        {visibleItems.map((t) => (
           <div key={t.id} className="tpl-item" onClick={() => setOpenId(t.id)} data-id={t.id}>
             <Cover id={t.id} version={t.version} />
             <div className="info">
@@ -86,8 +176,31 @@ export function Templates() {
             </div>
           </div>
         ))}
+
+        {/* 虚线占位新增模板卡片 */}
+        {!tpls.loading ? (
+          <div
+            role="button"
+            tabIndex={0}
+            className="ghost-add-card"
+            onClick={() => setImporting(true)}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setImporting(true)}
+          >
+            <span className="ghost-add-circle">
+              <Icon name="plus" size={20} />
+            </span>
+            <div className="ghost-add-title">导入新 PPTX 模板</div>
+            <div className="ghost-add-sub">上传 16:9 .pptx / .potx 原生底包，完整保留版式与素材</div>
+          </div>
+        ) : null}
       </div>
-      {!tpls.loading && shown.length === 0 ? <div className="empty">该分类下暂无模板</div> : null}
+
+      {hasMore ? (
+        <div ref={sentinelRef} className="tpl-load-sentinel">
+          正在无感加载更多模板（已加载 {visibleItems.length} / {shown.length}）…
+        </div>
+      ) : null}
+      {!tpls.loading && shown.length === 0 && list.length > 0 ? <div className="empty">没有匹配的模板</div> : null}
       {opened ? (
         <TemplateDetail
           key={opened.id}
