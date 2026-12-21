@@ -244,7 +244,7 @@ a { color: var(--brand); text-decoration: none; }
 }
 .btn:hover:not(:disabled) { background: var(--panel-hover); border-color: var(--faint); transform: translateY(-1px); box-shadow: var(--shadow); }
 .btn:active:not(:disabled) { transform: translateY(0) scale(0.965); box-shadow: none; transition-duration: 0.06s; }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled { opacity: 0.45; cursor: default; }
 .btn.primary {
   background: var(--cta);
   border-color: var(--cta);
@@ -309,7 +309,7 @@ a { color: var(--brand); text-decoration: none; }
 }
 .c-sel-trigger:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 .c-sel-trigger.sm {
   height: 30px;
@@ -427,7 +427,7 @@ a { color: var(--brand); text-decoration: none; }
 }
 .c-sel-opt:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 .c-sel-opt-main {
   flex: 1;
@@ -1445,7 +1445,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   transition: background 0.14s ease, transform 0.12s ease;
 }
 .ai-send-btn:hover:not(:disabled) { background: var(--accent); color: #fff; transform: translateY(-1px); }
-.ai-send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.ai-send-btn:disabled { opacity: 0.35; cursor: default; }
 .quick { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
 .quick button { font-size: 11.5px; border: 1px solid var(--line); background: var(--panel-muted); border-radius: 99px; padding: 3px 9px; cursor: pointer; color: var(--muted); }
 .quick button:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
@@ -1626,7 +1626,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 .rb-btn.icon { min-width: 26px; padding: 0 6px; }
 .rb-btn:hover:not(:disabled) { background: var(--panel-muted); border-color: var(--line); }
 .rb-btn.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.rb-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.rb-btn:disabled { opacity: 0.38; cursor: default; }
 .rb-select {
   height: 26px;
   padding: 0 6px;
@@ -1818,7 +1818,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 .el-float-rail button.on { background: var(--accent-soft); color: var(--accent); }
 .el-float-rail button.ai { color: var(--accent); }
 .el-float-rail button.danger:hover:not(:disabled) { background: var(--danger-bg); color: var(--danger); }
-.el-float-rail button:disabled { opacity: 0.35; cursor: not-allowed; }
+.el-float-rail button:disabled { opacity: 0.35; cursor: default; }
 
 /* ---------- 底部可拖拽演讲稿抽屉 + 状态栏 ---------- */
 .notes-drawer {

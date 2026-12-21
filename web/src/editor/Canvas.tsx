@@ -220,7 +220,7 @@ export function Canvas({ onAiElement }: { onAiElement?: () => void }) {
             top: el.h < 6 ? el.y - 6 : el.y,
             width: el.w,
             height: Math.max(el.h, 12),
-            cursor: readOnly ? 'default' : formatBrush ? 'crosshair' : el.locked ? 'not-allowed' : 'move',
+            cursor: readOnly ? 'default' : formatBrush ? 'crosshair' : el.locked ? 'default' : 'move',
           }}
         />
       ))}
