@@ -10,6 +10,61 @@ import { useTheme } from '../theme';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
 
+const tplPreviewCache = new Map<string, Deck>();
+
+function TemplateMiniCover({ template }: { template: Template }) {
+  const nativeDeck = useMemo<Deck | null>(() => {
+    if (template.kind === 'native-pptx' && template.nativeSlides?.length) {
+      return {
+        id: `preview-${template.id}`,
+        title: template.name,
+        theme: template.theme,
+        templateId: template.id,
+        nativeTemplateId: template.id,
+        master: template.master,
+        slides: [template.nativeSlides[0].slide],
+      };
+    }
+    return null;
+  }, [template]);
+
+  const [fetched, setFetched] = useState<Deck | null>(() => tplPreviewCache.get(template.id) ?? null);
+
+  useEffect(() => {
+    if (nativeDeck || fetched) return;
+    let alive = true;
+    api.templatePreview(template.id).then(
+      (d) => {
+        tplPreviewCache.set(template.id, d);
+        if (alive) setFetched(d);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [nativeDeck, fetched, template.id]);
+
+  const coverDeck = nativeDeck ?? fetched;
+  if (coverDeck && coverDeck.slides[0]) {
+    return (
+      <span className="pop-tpl-mini">
+        <SlideView deck={coverDeck} slide={coverDeck.slides[0]} index={0} width={72} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="pop-tpl-mini"
+      style={{
+        background: `linear-gradient(135deg, #${template.theme.colors.primary} 0%, #${template.theme.colors.secondary} 100%)`,
+      }}
+    >
+      <i style={{ background: `#${template.theme.colors.accent}` }} />
+    </span>
+  );
+}
+
 const STATUS: Record<string, [string, string]> = {
   draft: ['填写需求中', 'warn'],
   outlined: ['待确认大纲', 'brand'],
@@ -744,14 +799,7 @@ export function Home() {
                           pickTemplate(t);
                         }}
                       >
-                        <span
-                          className="pop-tpl-mini"
-                          style={{
-                            background: `linear-gradient(135deg, #${t.theme.colors.primary} 0%, #${t.theme.colors.secondary} 100%)`,
-                          }}
-                        >
-                          <i style={{ background: `#${t.theme.colors.accent}` }} />
-                        </span>
+                        <TemplateMiniCover template={t} />
                         <div className="pop-txt">
                           <b>
                             {t.name}

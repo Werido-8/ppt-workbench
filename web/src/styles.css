@@ -832,20 +832,26 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   flex: none;
 }
 .pop-tpl-mini {
-  width: 36px;
-  height: 22px;
-  border-radius: 4px;
+  width: 72px;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
   flex: none;
   position: relative;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--line-strong);
+  background: var(--stage);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
+.pop-tpl-mini .slide-view { pointer-events: none; }
 .pop-tpl-mini i {
   position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 10px;
-  height: 3px;
+  right: 4px;
+  bottom: 4px;
+  width: 14px;
+  height: 4px;
   border-radius: 2px;
 }
 .pop-txt { flex: 1; min-width: 0; }
