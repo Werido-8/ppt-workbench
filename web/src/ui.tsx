@@ -32,16 +32,104 @@ const useToasts = create<{ list: Toast[]; push: (t: string, k?: Toast['kind']) =
 }));
 export const toast = (text: string) => useToasts.getState().push(text);
 export const toastError = (e: unknown) => useToasts.getState().push(e instanceof Error ? e.message : String(e), 'error');
+
+interface ConfirmReq {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+  icon?: IconName;
+  resolve: (ok: boolean) => void;
+}
+const useConfirm = create<{ current: ConfirmReq | null; open: (r: ConfirmReq) => void; close: (ok: boolean) => void }>((set, get) => ({
+  current: null,
+  open: (r) => {
+    get().current?.resolve(false);
+    set({ current: r });
+  },
+  close: (ok) => {
+    const cur = get().current;
+    if (!cur) return;
+    set({ current: null });
+    cur.resolve(ok);
+  },
+}));
+
+export function confirmDialog(opts: {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+  icon?: IconName;
+}): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    useConfirm.getState().open({ ...opts, resolve });
+  });
+}
+
+function ConfirmDialogHost() {
+  const cur = useConfirm((s) => s.current);
+  const close = useConfirm((s) => s.close);
+  useEffect(() => {
+    if (!cur) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close(false);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        close(true);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [cur, close]);
+
+  if (!cur) return null;
+  const danger = cur.danger !== false;
+  return (
+    <div className="modal-mask confirm-mask" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
+      <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div className="modal-head">
+          <span className={`modal-title-ico ${danger ? 'danger' : ''}`}>
+            <Icon name={cur.icon ?? (danger ? 'trash' : 'sparkles')} size={15} />
+          </span>
+          <div id="confirm-title" className="modal-title-txt">{cur.title}</div>
+          <button type="button" className="btn ghost icon x" onClick={() => close(false)} aria-label="关闭">
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+        <div className="modal-body confirm-body">{cur.message}</div>
+        <div className="modal-foot">
+          <button type="button" className="btn" onClick={() => close(false)}>
+            <Icon name="x" size={13} />
+            {cur.cancelText ?? '取消'}
+          </button>
+          <button type="button" className={`btn ${danger ? 'btn-danger-solid' : 'primary'}`} autoFocus onClick={() => close(true)}>
+            <Icon name={danger ? 'trash' : 'check'} size={13} />
+            {cur.confirmText ?? (danger ? '确认删除' : '确定')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Toasts() {
   const list = useToasts((s) => s.list);
   return (
-    <div className="toasts">
-      {list.map((t) => (
-        <div key={t.id} className={`toast ${t.kind === 'error' ? 'error' : ''}`}>
-          {t.text}
-        </div>
-      ))}
-    </div>
+    <>
+      <div className="toasts">
+        {list.map((t) => (
+          <div key={t.id} className={`toast ${t.kind === 'error' ? 'error' : ''}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+      <ConfirmDialogHost />
+    </>
   );
 }
 

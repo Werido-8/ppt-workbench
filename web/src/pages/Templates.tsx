@@ -3,7 +3,7 @@ import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
-import { Modal, navigate, toast, toastError, useAsync, useWidth } from '../ui';
+import { Modal, confirmDialog, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 import { api } from '../api';
 import type { Pipeline, Scenario } from '../api';
 import './pages.css';
@@ -129,8 +129,12 @@ export function Templates() {
 
   const removeFromList = async (tpl: Template) => {
     setCtx(null);
-    const msg = tpl.builtin ? `确认将「${tpl.name}」恢复为内置默认版本？` : `确认删除自定义模板「${tpl.name}」？`;
-    if (!window.confirm(msg)) return;
+    const ok = await confirmDialog({
+      title: tpl.builtin ? '恢复内置默认模板' : '删除模板',
+      message: tpl.builtin ? `确定将「${tpl.name}」恢复为内置默认版本？` : `确定删除自定义模板「${tpl.name}」？此操作不可恢复。`,
+      confirmText: tpl.builtin ? '确认恢复' : '确认删除',
+    });
+    if (!ok) return;
     try {
       const r = await api.deleteTemplate(tpl.id);
       if (r.result === 'not-found') {
@@ -465,8 +469,12 @@ function TemplateDetail({
     }
   };
   const remove = async () => {
-    const msg = tpl.builtin ? `确认将「${tpl.name}」恢复为内置默认版本？你的修改将丢失。` : `确认删除自定义模板「${tpl.name}」？`;
-    if (!confirm(msg)) return;
+    const ok = await confirmDialog({
+      title: tpl.builtin ? '恢复内置默认模板' : '删除模板',
+      message: tpl.builtin ? `确定将「${tpl.name}」恢复为内置默认版本？当前自定义修改将丢失。` : `确定删除自定义模板「${tpl.name}」？此操作不可恢复。`,
+      confirmText: tpl.builtin ? '确认恢复' : '确认删除',
+    });
+    if (!ok) return;
     try {
       const r = await api.deleteTemplate(tpl.id);
       if (r.result === 'not-found') {

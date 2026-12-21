@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Modal, toast, toastError, useAsync } from '../ui';
+import { Modal, confirmDialog, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { api } from '../api';
@@ -187,7 +187,11 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
   };
 
   const remove = async (p: ProviderInfo) => {
-    if (!window.confirm(`确认删除供应商「${p.name}」？`)) return;
+    const ok = await confirmDialog({
+      title: '删除模型供应商',
+      message: `确定移除供应商「${p.name}」及其密钥配置？`,
+    });
+    if (!ok) return;
     setBusyId(p.id);
     try {
       await api.deleteProvider(p.id);

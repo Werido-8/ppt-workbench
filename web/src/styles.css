@@ -255,6 +255,17 @@ a { color: var(--brand); text-decoration: none; }
 .btn.primary:active:not(:disabled) { transform: translateY(0) scale(0.965); box-shadow: var(--shadow); transition-duration: 0.06s; }
 .btn.danger { color: var(--danger); }
 .btn.danger:hover:not(:disabled) { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
+.btn-danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  box-shadow: var(--shadow);
+}
+.btn-danger-solid:hover:not(:disabled) { filter: brightness(0.92); color: #fff; border-color: var(--danger); background: var(--danger); }
+.confirm-mask { z-index: 1800; }
+.confirm-modal { width: min(420px, 92vw); }
+.confirm-body { font-size: 13.5px; line-height: 1.65; color: var(--text); padding: 18px 20px; }
+.modal-title-ico.danger { background: var(--danger-bg); color: var(--danger); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
 .btn.ghost:hover:not(:disabled) { background: var(--panel-hover); border-color: transparent; color: var(--text); transform: none; box-shadow: none; }
 .btn.ghost:active:not(:disabled) { transform: scale(0.955); transition-duration: 0.06s; }

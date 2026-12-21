@@ -7,7 +7,7 @@ import { SlideView } from '../render/SlideView';
 import { HomeAmbientCanvas } from '../components/HomeAmbient';
 import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
-import { Modal, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
+import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 
 const STATUS: Record<string, [string, string]> = {
   draft: ['填写需求中', 'warn'],
@@ -813,9 +813,14 @@ export function Home() {
                   className="btn ghost sm danger"
                   onClick={async (e) => {
                     e.stopPropagation();
-                    if (!confirm(`删除项目「${p.title}」？此操作不可恢复。`)) return;
+                    const ok = await confirmDialog({
+                      title: '删除演示项目',
+                      message: `确定删除「${p.title}」？删除后项目内容与历史版本将一并移除且不可恢复。`,
+                    });
+                    if (!ok) return;
                     try {
                       await api.deleteProject(p.id);
+                      toast(`已删除「${p.title}」`);
                       list.reload();
                     } catch (err) {
                       toastError(err);
