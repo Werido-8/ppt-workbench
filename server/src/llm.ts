@@ -44,6 +44,7 @@ export interface ChatOpts {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  onChunk?: (delta: string, kind: 'thought' | 'text', reset?: boolean) => void;
 }
 
 export interface LlmClient {
@@ -262,6 +263,75 @@ function resolveEffort(p: ProviderConfig, globalEffort?: ReasoningEffort): Reaso
   return globalEffort && globalEffort !== 'auto' ? globalEffort : 'auto';
 }
 
+async function readSseLines(
+  res: Response,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onData: (rawData: string) => void,
+  ctrl: AbortController,
+) {
+  if (!res.body) throw new Error('模型响应流为空');
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let timer = setTimeout(() => ctrl.abort(new Error(`模型流式响应超时（${timeoutMs / 1000}s 无数据）`)), timeoutMs);
+  const bump = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ctrl.abort(new Error(`模型流式响应超时（${timeoutMs / 1000}s 无数据）`)), timeoutMs);
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bump();
+      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        const dataLines = block
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trimStart());
+        if (!dataLines.length) continue;
+        const payload = dataLines.join('\n').trim();
+        if (!payload || payload === '[DONE]') continue;
+        onData(payload);
+      }
+    }
+    if (buf.trim()) {
+      for (const line of buf.split('\n')) {
+        if (line.startsWith('data:')) {
+          const payload = line.slice(5).trim();
+          if (payload && payload !== '[DONE]') onData(payload);
+        }
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+    if (signal) void signal;
+  }
+}
+
+function geminiPartsToText(
+  parts: { text?: string; thought?: boolean }[] | undefined,
+  onChunk?: ChatOpts['onChunk'],
+): { text: string; thought: string } {
+  let text = '';
+  let thought = '';
+  for (const pt of parts ?? []) {
+    if (!pt.text) continue;
+    if (pt.thought) {
+      thought += pt.text;
+      onChunk?.(pt.text, 'thought');
+    } else {
+      text += pt.text;
+      onChunk?.(pt.text, 'text');
+    }
+  }
+  return { text, thought };
+}
+
 function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?: ReasoningEffort): LlmClient {
   const label = `${p.id}:${model}`;
   const timeout = p.timeoutMs ?? 120_000;
@@ -275,9 +345,12 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         const contents = messages
           .filter((m) => m.role !== 'system')
           .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+        const baseMax = o.maxTokens ?? 8000;
+        const bumpedMax =
+          effort === 'high' ? Math.max(baseMax, 24576) : effort === 'medium' ? Math.max(baseMax, 16384) : effort === 'low' ? Math.max(baseMax, 12288) : baseMax;
         const generationConfig: Record<string, unknown> = {
           temperature: o.temperature ?? 0.4,
-          maxOutputTokens: o.maxTokens ?? 8000,
+          maxOutputTokens: bumpedMax,
         };
         if (o.json && p.jsonMode !== false) generationConfig.responseMimeType = 'application/json';
         if (effort === 'none') generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -287,21 +360,79 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         const body: Record<string, unknown> = { contents, generationConfig };
         if (sysText.trim()) body.systemInstruction = { parts: [{ text: sysText }] };
         const cleanModel = model.replace(/^models\//, '');
+        const reqHeaders = {
+          'content-type': 'application/json',
+          ...(key ? { 'x-goog-api-key': key } : {}),
+          ...(p.headers ?? {}),
+        };
+
+        if (o.onChunk) {
+          const ctrl = new AbortController();
+          const onAbort = () => ctrl.abort(o.signal?.reason);
+          o.signal?.addEventListener('abort', onAbort, { once: true });
+          const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
+          try {
+            const url = `${base}/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse`;
+            const res = await fetch(url, { method: 'POST', headers: reqHeaders, body: JSON.stringify(body), signal: ctrl.signal });
+            clearTimeout(timer);
+            const ctype = res.headers.get('content-type') || '';
+            if (res.ok && ctype.includes('text/event-stream')) {
+              let outText = '';
+              let finishReason = '';
+              await readSseLines(
+                res,
+                timeout,
+                o.signal,
+                (rawData) => {
+                  try {
+                    const chunk = JSON.parse(rawData) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+                    const cand = chunk.candidates?.[0];
+                    if (cand?.finishReason) finishReason = cand.finishReason;
+                    const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
+                    outText += parsed.text;
+                  } catch {
+                    /* ignore malformed SSE frame */
+                  }
+                },
+                ctrl,
+              );
+              if (!outText.trim() && finishReason === 'MAX_TOKENS') {
+                throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
+              }
+              return outText;
+            }
+            if (!res.ok && res.status !== 404 && res.status !== 400) {
+              const t = await res.text();
+              throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
+            }
+            if (res.ok) {
+              const textBody = await res.text();
+              const data = JSON.parse(textBody) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+              const cand = data.candidates?.[0];
+              const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
+              if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
+                throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文');
+              }
+              return parsed.text;
+            }
+          } finally {
+            clearTimeout(timer);
+            o.signal?.removeEventListener('abort', onAbort);
+          }
+        }
+
         const data = await fetchJson(
           `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              ...(key ? { 'x-goog-api-key': key } : {}),
-              ...(p.headers ?? {}),
-            },
-            body: JSON.stringify(body),
-          },
+          { method: 'POST', headers: reqHeaders, body: JSON.stringify(body) },
           timeout,
           o.signal,
         );
-        return (data.candidates?.[0]?.content?.parts ?? []).map((pt: { text?: string }) => pt.text ?? '').join('');
+        const cand = data.candidates?.[0];
+        const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
+        if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
+          throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
+        }
+        return parsed.text;
       },
     };
   }
@@ -318,13 +449,67 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           reqBody.max_tokens = Math.max(Number(reqBody.max_tokens), budget + 4000);
           reqBody.temperature = 1; // Anthropic extended thinking requires temperature=1
         }
+        const reqHeaders = { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', ...(p.headers ?? {}) };
+        if (o.onChunk) {
+          const ctrl = new AbortController();
+          const onAbort = () => ctrl.abort(o.signal?.reason);
+          o.signal?.addEventListener('abort', onAbort, { once: true });
+          const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
+          try {
+            const res = await fetch(`${base}/v1/messages`, {
+              method: 'POST',
+              headers: reqHeaders,
+              body: JSON.stringify({ ...reqBody, stream: true }),
+              signal: ctrl.signal,
+            });
+            clearTimeout(timer);
+            const ctype = res.headers.get('content-type') || '';
+            if (res.ok && ctype.includes('text/event-stream')) {
+              let outText = '';
+              await readSseLines(
+                res,
+                timeout,
+                o.signal,
+                (rawData) => {
+                  try {
+                    const ev = JSON.parse(rawData) as { type?: string; delta?: { type?: string; text?: string; thinking?: string } };
+                    if (ev.type === 'content_block_delta' && ev.delta) {
+                      if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) o.onChunk?.(ev.delta.thinking, 'thought');
+                      else if (ev.delta.type === 'text_delta' && ev.delta.text) {
+                        outText += ev.delta.text;
+                        o.onChunk?.(ev.delta.text, 'text');
+                      }
+                    }
+                  } catch {
+                    /* ignore */
+                  }
+                },
+                ctrl,
+              );
+              return outText;
+            }
+            if (!res.ok) {
+              const t = await res.text();
+              throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
+            }
+            const data = (await res.json()) as { content?: { type: string; text?: string; thinking?: string }[] };
+            let outText = '';
+            for (const c of data.content ?? []) {
+              if (c.type === 'thinking' && c.thinking) o.onChunk?.(c.thinking, 'thought');
+              if (c.type === 'text' && c.text) {
+                outText += c.text;
+                o.onChunk?.(c.text, 'text');
+              }
+            }
+            return outText;
+          } finally {
+            clearTimeout(timer);
+            o.signal?.removeEventListener('abort', onAbort);
+          }
+        }
         const data = await fetchJson(
           `${base}/v1/messages`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', ...(p.headers ?? {}) },
-            body: JSON.stringify(reqBody),
-          },
+          { method: 'POST', headers: reqHeaders, body: JSON.stringify(reqBody) },
           timeout,
           o.signal,
         );
@@ -335,16 +520,67 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
   return {
     label,
     async chat(messages, o = {}) {
-      const body: Record<string, unknown> = { model, messages, temperature: o.temperature ?? 0.4, max_tokens: o.maxTokens ?? 8000 };
+      const baseMax = o.maxTokens ?? 8000;
+      const bumpedMax = effort !== 'auto' && effort !== 'none' ? Math.max(baseMax, 16384) : baseMax;
+      const body: Record<string, unknown> = { model, messages, temperature: o.temperature ?? 0.4, max_tokens: bumpedMax };
       if (o.json && p.jsonMode) body.response_format = { type: 'json_object' };
       if (effort !== 'auto') body.reasoning_effort = effort;
+      const reqHeaders = { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers ?? {}) };
+      if (o.onChunk) {
+        const ctrl = new AbortController();
+        const onAbort = () => ctrl.abort(o.signal?.reason);
+        o.signal?.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
+        try {
+          const res = await fetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({ ...body, stream: true }),
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          const ctype = res.headers.get('content-type') || '';
+          if (res.ok && ctype.includes('text/event-stream')) {
+            let outText = '';
+            await readSseLines(
+              res,
+              timeout,
+              o.signal,
+              (rawData) => {
+                try {
+                  const chunk = JSON.parse(rawData) as { choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[] };
+                  const d = chunk.choices?.[0]?.delta;
+                  const r = d?.reasoning_content || d?.reasoning;
+                  if (r) o.onChunk?.(r, 'thought');
+                  if (d?.content) {
+                    outText += d.content;
+                    o.onChunk?.(d.content, 'text');
+                  }
+                } catch {
+                  /* ignore */
+                }
+              },
+              ctrl,
+            );
+            return outText;
+          }
+          if (!res.ok) {
+            const t = await res.text();
+            throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
+          }
+          const data = (await res.json()) as { choices?: { message?: { content?: string; reasoning_content?: string } }[] };
+          const msg = data.choices?.[0]?.message;
+          if (msg?.reasoning_content) o.onChunk?.(msg.reasoning_content, 'thought');
+          if (msg?.content) o.onChunk?.(msg.content, 'text');
+          return msg?.content ?? '';
+        } finally {
+          clearTimeout(timer);
+          o.signal?.removeEventListener('abort', onAbort);
+        }
+      }
       const data = await fetchJson(
         `${base}/chat/completions`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers ?? {}) },
-          body: JSON.stringify(body),
-        },
+        { method: 'POST', headers: reqHeaders, body: JSON.stringify(body) },
         timeout,
         o.signal,
       );
@@ -599,6 +835,9 @@ export function extractJson<T = unknown>(raw: string): T {
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) s = fence[1].trim();
   const start = s.search(/[[{]/);
+  if (start < 0) {
+    throw new Error(s ? '未找到有效 JSON 对象或数组' : '模型返回内容为空，未生成 JSON');
+  }
   if (start > 0) s = s.slice(start);
   const lastObj = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'));
   if (lastObj >= 0) s = s.slice(0, lastObj + 1);
@@ -618,6 +857,10 @@ export async function chatJson<T>(llm: LlmClient, messages: ChatMessage[], valid
   let msgs = messages;
   let lastErr = '';
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      opts.onChunk?.(`\n[格式校验未通过，正在自动纠错重生成（第 ${attempt + 1} 次）…]\n`, 'thought');
+      opts.onChunk?.('', 'text', true);
+    }
     const raw = await llm.chat(msgs, { ...opts, json: true });
     try {
       const v = extractJson<T>(raw);

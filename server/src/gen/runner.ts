@@ -31,7 +31,13 @@ export interface GenState {
   review?: string;
 }
 
-export type Emit = (e: { type: 'stage'; entry: GenLogEntry } | { type: 'result'; data: unknown } | { type: 'error'; message: string }) => void;
+export type Emit = (
+  e:
+    | { type: 'stage'; entry: GenLogEntry }
+    | { type: 'chunk'; stage: Stage; kind: 'thought' | 'text'; text: string; reset?: boolean }
+    | { type: 'result'; data: unknown }
+    | { type: 'error'; message: string },
+) => void;
 
 export interface StageEnv {
   emit: Emit;
@@ -309,6 +315,55 @@ const STAGES: Record<Stage, StageFn> = {
   },
 };
 
+function createStreamRelay(stage: Stage, env: StageEnv) {
+  let bufThought = '';
+  let bufText = '';
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (bufThought) {
+      env.emit({ type: 'chunk', stage, kind: 'thought', text: bufThought });
+      bufThought = '';
+    }
+    if (bufText) {
+      env.emit({ type: 'chunk', stage, kind: 'text', text: bufText });
+      bufText = '';
+    }
+  };
+  const push = (delta: string, kind: 'thought' | 'text', reset?: boolean) => {
+    if (reset) {
+      flush();
+      env.emit({ type: 'chunk', stage, kind, text: delta, reset: true });
+      return;
+    }
+    if (!delta) return;
+    if (kind === 'thought') bufThought += delta;
+    else bufText += delta;
+    if (bufThought.length + bufText.length >= 36) flush();
+    else if (!timer) timer = setTimeout(flush, 45);
+  };
+  const wrap = (llm: LlmClient | null): LlmClient | null =>
+    llm
+      ? {
+          label: llm.label,
+          chat(messages, opts = {}) {
+            const origOnChunk = opts.onChunk;
+            return llm.chat(messages, {
+              ...opts,
+              onChunk: (delta, kind, reset) => {
+                push(delta, kind, reset);
+                origOnChunk?.(delta, kind, reset);
+              },
+            });
+          },
+        }
+      : null;
+  return { wrap, flush };
+}
+
 export async function runPhase(phase: 'outline' | 'deck', st: GenState, pipelineId: string | undefined, env: StageEnv): Promise<GenLogEntry[]> {
   const pipeline = getPipeline(pipelineId);
   const steps = pipeline.steps.filter((s) => (phase === 'outline' ? PHASE_A.includes(s.stage) : !PHASE_A.includes(s.stage)));
@@ -316,15 +371,19 @@ export async function runPhase(phase: 'outline' | 'deck', st: GenState, pipeline
   for (const step of steps) {
     if (env.signal?.aborted) throw Object.assign(new Error('用户已中止生成'), { log, aborted: true });
     const task = step.stage === 'outline' ? 'outline' : step.stage === 'review' ? 'review' : step.stage === 'style' ? 'style' : 'default';
-    const llm = step.model ? (await import('../llm')).getLlmByRef(step.model) ?? getLlm(task) : getLlm(task);
+    const rawLlm = step.model ? (await import('../llm')).getLlmByRef(step.model) ?? getLlm(task) : getLlm(task);
+    const relay = createStreamRelay(step.stage, env);
+    const llm = relay.wrap(rawLlm);
     const entry: GenLogEntry = { stage: step.stage, label: STAGE_LABEL[step.stage], status: 'running', skills: step.skills, model: llm?.label ?? '本地规则兜底', at: new Date().toISOString() };
     env.emit({ type: 'stage', entry: { ...entry } });
     const t0 = Date.now();
     try {
       const r = await STAGES[step.stage](st, step, env, llm);
+      relay.flush();
       if (env.signal?.aborted) throw new Error('用户已中止生成');
       Object.assign(entry, { status: 'done', summary: r.summary, detail: r.detail, ms: Date.now() - t0 });
     } catch (e) {
+      relay.flush();
       const msg = env.signal?.aborted ? '用户已中止生成' : (e as Error).message;
       Object.assign(entry, { status: 'error', summary: msg, ms: Date.now() - t0 });
       log.push(entry);

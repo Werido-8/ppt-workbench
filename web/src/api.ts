@@ -191,9 +191,20 @@ async function upload<T>(url: string, files: File[], fields: Record<string, stri
 }
 
 /** POST + SSE 流式读取生成进度（支持 AbortSignal 中断） */
+export interface StreamEvent {
+  type: string;
+  stage?: string;
+  kind?: 'thought' | 'text';
+  text?: string;
+  reset?: boolean;
+  entry?: GenLogEntry;
+  data?: unknown;
+  message?: string;
+}
+
 export async function stream(
   url: string,
-  onEvent: (e: { type: string; entry?: GenLogEntry; data?: unknown; message?: string }) => void,
+  onEvent: (e: StreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(url, { method: 'POST', headers: headers(false), signal });
@@ -207,7 +218,7 @@ export async function stream(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    buf += dec.decode(value, { stream: true });
+    buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
     let i;
     while ((i = buf.indexOf('\n\n')) >= 0) {
       const chunk = buf.slice(0, i);

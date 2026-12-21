@@ -2,12 +2,95 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from '@pptw/core';
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
-import { api, stream, type AssetInfo, type Brief, type GenLogEntry } from '../api';
+import { api, stream, type AssetInfo, type Brief, type GenLogEntry, type StreamEvent } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
 import { navigate, toast, toastError, useAsync } from '../ui';
+
+interface LiveStreamState {
+  stage: string;
+  label: string;
+  model?: string;
+  thought: string;
+  text: string;
+}
+
+function StreamOutputBox({
+  streamData,
+  streaming,
+}: {
+  streamData: LiveStreamState | null;
+  streaming: boolean;
+}) {
+  const textRef = useRef<HTMLPreElement>(null);
+  const thoughtRef = useRef<HTMLPreElement>(null);
+  const [showThought, setShowThought] = useState(true);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
+  }, [streamData?.text]);
+
+  useEffect(() => {
+    const el = thoughtRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
+  }, [streamData?.thought]);
+
+  const thought = streamData?.thought ?? '';
+  const text = streamData?.text ?? '';
+  const totalChars = thought.length + text.length;
+
+  return (
+    <div className="stream-panel">
+      <div className="stream-panel-head">
+        <span className={`stream-live-dot ${streaming ? 'on' : ''}`} />
+        <b>模型实时输出</b>
+        {streamData?.label ? <span className="tag brand">{streamData.label}</span> : null}
+        {streamData?.model ? <span className="tag">{streamData.model}</span> : null}
+        <span style={{ flex: 1 }} />
+        {totalChars > 0 ? <span className="small faint mono">已输出 {totalChars} 字</span> : null}
+        {thought ? (
+          <button type="button" className="btn ghost sm" style={{ height: 22, fontSize: 11 }} onClick={() => setShowThought((v) => !v)}>
+            {showThought ? '收起思考' : `展开思考 (${thought.length}字)`}
+          </button>
+        ) : null}
+      </div>
+
+      {thought && showThought ? (
+        <div className="stream-thought-wrap">
+          <div className="stream-sub-label">推理 / 思考过程</div>
+          <pre ref={thoughtRef} className="stream-pre thought">
+            {thought}
+            {streaming && !text ? <span className="stream-cursor">▍</span> : null}
+          </pre>
+        </div>
+      ) : null}
+
+      <div className="stream-text-wrap">
+        {thought ? <div className="stream-sub-label">生成正文 / JSON</div> : null}
+        <pre ref={textRef} className="stream-pre text">
+          {text ? (
+            <>
+              {text}
+              {streaming ? <span className="stream-cursor">▍</span> : null}
+            </>
+          ) : streaming ? (
+            <span className="faint">
+              {thought ? '模型正在深度推理中，完成后将在此流式输出正文…' : '正在连接模型等待首字响应…'}
+              <span className="stream-cursor">▍</span>
+            </span>
+          ) : (
+            <span className="faint">暂无可显示的模型输出正文</span>
+          )}
+        </pre>
+      </div>
+    </div>
+  );
+}
 
 function Timeline({ log }: { log: GenLogEntry[] }) {
   return (
@@ -357,6 +440,8 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [chatMsgs, setChatMsgs] = useState<{ role: 'user' | 'assistant'; text: string; refused?: boolean; updatedPages?: number[] }[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
+  const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
+  const [showRawStream, setShowRawStream] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -437,6 +522,41 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     }
   };
 
+  const handleStreamEvent = (e: StreamEvent, onDoneResult: (data: unknown) => void, labelPrefix: string, stagePct: () => void) => {
+    if (e.type === 'stage' && e.entry) {
+      setLog((l) => (labelPrefix === 'outline' ? upsert(l, e.entry!) : l));
+      if (labelPrefix === 'deck') setDeckLog((l) => upsert(l, e.entry!));
+      if (e.entry.status === 'running') {
+        setLiveStream({ stage: e.entry.stage, label: e.entry.label, model: e.entry.model, thought: '', text: '' });
+      }
+      if (e.entry.status === 'done') stagePct();
+    } else if (e.type === 'chunk' && e.stage) {
+      setLiveStream((prev) => {
+        const cur: LiveStreamState =
+          prev && prev.stage === e.stage
+            ? prev
+            : { stage: e.stage!, label: prev?.label || e.stage!, model: prev?.model, thought: '', text: '' };
+        if (e.reset) {
+          return {
+            ...cur,
+            thought: e.kind === 'thought' ? (e.text ?? '') : cur.thought + (e.kind === 'text' ? '' : ''),
+            text: e.kind === 'text' ? (e.text ?? '') : '',
+          };
+        }
+        return {
+          ...cur,
+          thought: e.kind === 'thought' ? cur.thought + (e.text ?? '') : cur.thought,
+          text: e.kind === 'text' ? cur.text + (e.text ?? '') : cur.text,
+        };
+      });
+    } else if (e.type === 'result') {
+      onDoneResult(e.data);
+    } else if (e.type === 'error') {
+      setError(e.message ?? '生成失败');
+      petTaskError(labelPrefix, labelPrefix === 'outline' ? '大纲生成' : 'PPT 生成', e.message ?? '生成失败');
+    }
+  };
+
   const genOutline = async () => {
     if (useTemplate && !brief.templateId) return setError('请选择模板，或改为描述风格');
     if (!useTemplate && !brief.styleDescription?.trim()) return setError('请描述期望的设计风格');
@@ -450,6 +570,8 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     setLeftTab('progress');
     setOutline(null);
     setLog([]);
+    setLiveStream(null);
+    setShowRawStream(false);
     setHighlightPages([]);
     let stageDone = 0;
     petTaskStart('outline', '生成大纲', brief.topic.slice(0, 18), 15);
@@ -457,27 +579,25 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       const id = await saveBrief();
       await stream(
         `/api/projects/${id}/generate/outline`,
-        (e) => {
-          if (e.type === 'stage' && e.entry) {
-            setLog((l) => upsert(l, e.entry!));
-            if (e.entry.status === 'done') stageDone++;
-            petTaskProgress('outline', '生成大纲', e.entry.label, Math.min(92, 20 + stageDone * 24));
-          }
-          if (e.type === 'result') {
-            const data = e.data as { outline: Outline; brief?: Brief };
-            const o = data.outline;
-            setOutline(o);
-            if (data.brief?.topic) setBrief((b) => ({ ...b, topic: data.brief!.topic }));
-            else if (!brief.topic.trim()) setBrief((b) => ({ ...b, topic: o.title }));
-            setActiveSlideIdx(0);
-            setLeftTab('chat');
-            petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
-          }
-          if (e.type === 'error') {
-            setError(e.message ?? '生成失败');
-            petTaskError('outline', '大纲生成', e.message ?? '生成失败');
-          }
-        },
+        (e) =>
+          handleStreamEvent(
+            e,
+            (raw) => {
+              const data = raw as { outline: Outline; brief?: Brief };
+              const o = data.outline;
+              setOutline(o);
+              if (data.brief?.topic) setBrief((b) => ({ ...b, topic: data.brief!.topic }));
+              else if (!brief.topic.trim()) setBrief((b) => ({ ...b, topic: o.title }));
+              setActiveSlideIdx(0);
+              setLeftTab('chat');
+              petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
+            },
+            'outline',
+            () => {
+              stageDone++;
+              petTaskProgress('outline', '生成大纲', '阶段完成', Math.min(92, 20 + stageDone * 24));
+            },
+          ),
         ac.signal,
       );
     } catch (e) {
@@ -545,28 +665,27 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     setError(null);
     setStep(4);
     setDeckLog([]);
+    setLiveStream(null);
     let stageDone = 0;
     petTaskStart('deck', '生成整份 PPT', `${outline.slides.length} 页`, 12);
     try {
       await api.updateProject(pid, { outline });
       await stream(
         `/api/projects/${pid}/generate/deck`,
-        (e) => {
-          if (e.type === 'stage' && e.entry) {
-            setDeckLog((l) => upsert(l, e.entry!));
-            if (e.entry.status === 'done') stageDone++;
-            petTaskProgress('deck', '生成整份 PPT', e.entry.label, Math.min(95, 16 + stageDone * 18));
-          }
-          if (e.type === 'result') {
-            const d = e.data as { deck: Deck; issues?: unknown[] };
-            setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
-            petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
-          }
-          if (e.type === 'error') {
-            setError(e.message ?? '生成失败');
-            petTaskError('deck', 'PPT 生成', e.message ?? '生成失败');
-          }
-        },
+        (e) =>
+          handleStreamEvent(
+            e,
+            (raw) => {
+              const d = raw as { deck: Deck; issues?: unknown[] };
+              setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
+              petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
+            },
+            'deck',
+            () => {
+              stageDone++;
+              petTaskProgress('deck', '生成整份 PPT', '阶段完成', Math.min(95, 16 + stageDone * 18));
+            },
+          ),
         ac.signal,
       );
     } catch (e) {
@@ -898,6 +1017,12 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                     <span className="tag brand">{outline.slides.length} 页</span>
                   </div>
                   <div className="outline-bar-actions">
+                    {liveStream ? (
+                      <button type="button" className={`btn sm ${showRawStream ? 'primary' : ''}`} onClick={() => setShowRawStream((v) => !v)}>
+                        <Icon name="terminal" size={13} />
+                        {showRawStream ? '收起模型输出' : '模型输出'}
+                      </button>
+                    ) : null}
                     <button type="button" className="btn sm" onClick={() => setStep(2)}>上一步</button>
                     <button type="button" className="btn sm" disabled={busy} onClick={genOutline}>重新生成</button>
                     <button type="button" className="btn primary sm" disabled={busy} onClick={genDeck}>
@@ -906,6 +1031,11 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                     </button>
                   </div>
                 </div>
+                {showRawStream && liveStream ? (
+                  <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--line)', background: 'var(--bg)' }}>
+                    <StreamOutputBox streamData={liveStream} streaming={busy} />
+                  </div>
+                ) : null}
                 <OutlineEditor
                   outline={outline}
                   onChange={setOutline}
@@ -929,26 +1059,31 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                   </button>
                 </div>
                 <div className="gen-prog-bar"><span /></div>
-                <div className="gen-skel-list">
-                  {[0, 1, 2, 3].map((k) => (
+                <StreamOutputBox streamData={liveStream} streaming={busy} />
+                <div className="gen-skel-list" style={{ maxHeight: 150, overflow: 'hidden', opacity: 0.65 }}>
+                  {[0, 1].map((k) => (
                     <div key={k} className="gen-skel-card" style={{ animationDelay: `${k * 0.14}s` }}>
                       <div className="gen-skel-top">
                         <span className="gen-skel-chip" />
                         <span className="gen-skel-line" style={{ width: '48%' }} />
                       </div>
-                      <span className="gen-skel-line" style={{ width: '82%' }} />
-                      <span className="gen-skel-line" style={{ width: '64%' }} />
+                      <span className="gen-skel-line" style={{ width: '72%' }} />
                     </div>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="empty" style={{ margin: 'auto' }}>
-                {aborted ? '已停止生成大纲，你可以返回修改需求或重新生成' : '大纲生成未完成'}
-                <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center' }}>
-                  <button type="button" className="btn" onClick={() => setStep(1)}>修改需求</button>
-                  <button type="button" className="btn" onClick={() => setStep(2)}>调整模板</button>
-                  <button type="button" className="btn primary" onClick={genOutline}>重新生成大纲</button>
+              <div className="gen-stage-loader">
+                {liveStream && (liveStream.thought || liveStream.text) ? (
+                  <StreamOutputBox streamData={liveStream} streaming={false} />
+                ) : null}
+                <div className="empty" style={{ margin: 'auto', padding: '18px 16px' }}>
+                  {aborted ? '已停止生成大纲，你可以返回修改需求或重新生成' : '大纲生成未完成'}
+                  <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center' }}>
+                    <button type="button" className="btn" onClick={() => setStep(1)}>修改需求</button>
+                    <button type="button" className="btn" onClick={() => setStep(2)}>调整模板</button>
+                    <button type="button" className="btn primary" onClick={genOutline}>重新生成大纲</button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1008,6 +1143,12 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
               )}
             </div>
           </div>
+
+          {liveStream && (busy || liveStream.thought || liveStream.text) ? (
+            <div style={{ marginBottom: 14 }}>
+              <StreamOutputBox streamData={liveStream} streaming={busy} />
+            </div>
+          ) : null}
 
           <Timeline log={deckLog} />
           {done?.issues ? (
