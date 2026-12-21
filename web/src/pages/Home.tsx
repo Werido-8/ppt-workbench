@@ -8,6 +8,7 @@ import { HomeAmbientCanvas } from '../components/HomeAmbient';
 import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
+import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
 
 const STATUS: Record<string, [string, string]> = {
   draft: ['填写需求中', 'warn'],
@@ -32,6 +33,7 @@ interface SlashCmd {
 }
 
 const SLASH_COMMANDS: SlashCmd[] = [
+  { id: 'prompts', cmd: '/提示词', label: '选择或管理提示词', desc: '选用常用提示词或提示词中心的场景结构模板', badge: '提示词' },
   { id: 'upload', cmd: '/上传文档', label: '上传参考文档', desc: '附加 Word / PDF / Markdown / 图片作为内容依据', badge: '文件' },
   { id: 'template', cmd: '/选择模板', label: '选择 PPT 母版', desc: '复用原 PPTX 底包或内置商务模板（也可直接输入 @）', badge: '@' },
   { id: 'scenario', cmd: '/汇报场景', label: '指定汇报场景', desc: '切换项目汇报、售前方案、产品介绍、技术方案等', badge: '场景' },
@@ -147,7 +149,19 @@ export function Home() {
   const [activeIdx, setActiveIdx] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusSub, setPlusSub] = useState<'main' | 'scenario' | 'pages'>('main');
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>(() => loadSavedPrompts());
   const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    const prefill = consumeComposerFill();
+    if (prefill) {
+      setPrompt(prefill.content);
+      if (prefill.scenarioId) setSelectedScenario(prefill.scenarioId);
+      if (prefill.pages) setPageCount(prefill.pages);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, []);
   const [submitting, setSubmitting] = useState(false);
 
   // 落雪氛围开关（仅首页 Hero，默认开启，可随时关闭）
@@ -186,6 +200,7 @@ export function Home() {
         setTrigger(null);
         setPlusOpen(false);
         setPlusSub('main');
+        setPromptOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocDown);
@@ -262,6 +277,11 @@ export function Home() {
     if (prevTrigger) stripTriggerToken(prevTrigger);
     setTrigger(null);
     switch (cmd.id) {
+      case 'prompts':
+        setSavedPrompts(loadSavedPrompts());
+        setPlusOpen(false);
+        setPromptOpen(true);
+        break;
       case 'upload':
         fileRef.current?.click();
         break;
@@ -305,11 +325,32 @@ export function Home() {
     });
   };
 
+  const applyPromptItem = (content: string, scenarioId?: string, pages?: number) => {
+    setPrompt(content);
+    if (scenarioId) setSelectedScenario(scenarioId);
+    if (pages) setPageCount(pages);
+    setPromptOpen(false);
+    setPlusOpen(false);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const applyScenarioPrompt = async (scId: string, defaultPages: number) => {
+    try {
+      const r = await api.renderPrompt(scId, { topic: prompt.trim() || '' }, 'generic');
+      applyPromptItem(r.prompt, scId, defaultPages);
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
   const startFromComposer = async () => {
     if (submitting) return;
     const text = prompt.trim();
+    const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
+    const topicLine = lines.length > 1 ? lines[0].replace(/^请为我制作一份[「《]?|[」》]?类型的\s*PPT[。.]?$/g, '').slice(0, 60) || lines[0].slice(0, 60) : text;
     const draftBrief: Brief = {
-      topic: text,
+      topic: topicLine,
+      ...(lines.length > 1 ? { requirements: text } : {}),
       scenario: selectedScenario,
       pageCount,
       templateId: selectedTplId,
@@ -524,6 +565,14 @@ export function Home() {
                       {plusSub === 'main' ? (
                         <>
                           <div className="pop-head">添加上下文与参数</div>
+                          <button type="button" className="pop-item" onClick={() => { setPlusOpen(false); setSavedPrompts(loadSavedPrompts()); setPromptOpen(true); }}>
+                            <span className="pop-ico">📝</span>
+                            <div className="pop-txt">
+                              <b>选用提示词模板</b>
+                              <span>从提示词中心或已存常用提示词填入</span>
+                            </div>
+                            <span className="pop-kbd">/提示词</span>
+                          </button>
                           <button type="button" className="pop-item" onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}>
                             <span className="pop-ico">📎</span>
                             <div className="pop-txt">
@@ -635,6 +684,20 @@ export function Home() {
                   <Icon name="atSign" size={13} className="pill-ico" />
                   {selectedTpl ? selectedTpl.name : `选择母版 (${sortedTemplates.length})`}
                 </button>
+                <button
+                  type="button"
+                  className={`composer-pill ${promptOpen ? 'active' : ''}`}
+                  onClick={() => {
+                    setTrigger(null);
+                    setPlusOpen(false);
+                    setSavedPrompts(loadSavedPrompts());
+                    setPromptOpen((v) => !v);
+                  }}
+                  title="从提示词中心选用模板或打开维护界面"
+                >
+                  <Icon name="navPrompts" size={13} className="pill-ico" />
+                  提示词{savedPrompts.length ? ` (${savedPrompts.length})` : ''}
+                </button>
                 <button type="button" className="composer-pill" onClick={triggerSlashMenu} title="输入 / 查看快捷命令">
                   <Icon name="terminal" size={13} className="pill-ico" />
                   命令
@@ -707,6 +770,60 @@ export function Home() {
                       </button>
                     ))
                   )}
+                </div>
+              ) : null}
+
+              {/* 提示词选择浮层（衔接提示词中心） */}
+              {promptOpen ? (
+                <div className="composer-popover trigger-menu">
+                  <div className="pop-head">
+                    <span>提示词模板</span>
+                    <button
+                      type="button"
+                      className="pop-link-btn"
+                      onClick={() => {
+                        setPromptOpen(false);
+                        navigate('/prompts');
+                      }}
+                    >
+                      去提示词中心维护 →
+                    </button>
+                  </div>
+                  {savedPrompts.length > 0 ? (
+                    <>
+                      <div className="pop-subh">我的常用提示词</div>
+                      {savedPrompts.map((sp) => (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          className="pop-item"
+                          onClick={() => applyPromptItem(sp.content, sp.scenarioId, sp.pages)}
+                        >
+                          <div className="pop-txt">
+                            <b>{sp.name}</b>
+                            <span>{sp.content.replace(/\s+/g, ' ').slice(0, 56)}…</span>
+                          </div>
+                          {sp.pages ? <span className="pop-kbd">{sp.pages}页</span> : null}
+                        </button>
+                      ))}
+                      <div className="pop-sep" />
+                    </>
+                  ) : null}
+                  <div className="pop-subh">场景提示词模板</div>
+                  {(scenarios.data ?? []).map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      className={`pop-item ${selectedScenario === sc.id ? 'active' : ''}`}
+                      onClick={() => void applyScenarioPrompt(sc.id, sc.defaultPages)}
+                    >
+                      <div className="pop-txt">
+                        <b>{sc.name}</b>
+                        <span>{sc.structure.slice(0, 4).join(' → ')}</span>
+                      </div>
+                      <span className="pop-kbd">{sc.defaultPages}页</span>
+                    </button>
+                  ))}
                 </div>
               ) : null}
 
