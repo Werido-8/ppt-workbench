@@ -354,6 +354,28 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!p) return notFound(reply);
     return { ...p, assets: Assets.list(id).map(({ text, ...a }) => ({ ...a, url: `/assets/${id}/${a.stored}`, chars: text?.length ?? 0 })) };
   });
+  app.get('/api/projects/:id/cover', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    if (p.deck?.slides?.length) {
+      return { ...p.deck, slides: [p.deck.slides[0]] };
+    }
+    const tid = p.templateId ?? p.brief?.templateId;
+    if (tid) {
+      const t = getTemplate(tid);
+      if (t?.kind === 'native-pptx' && t.nativeSlides?.length) {
+        const cover = structuredClone(t.nativeSlides[0].slide);
+        const titleEl = cover.elements.find((e) => e.role === 'title' && (e.type === 'text' || e.type === 'shape'));
+        if (titleEl && (titleEl.type === 'text' || titleEl.type === 'shape') && p.title) titleEl.text = p.title;
+        return { id: p.id, title: p.title, theme: t.theme, templateId: t.id, nativeTemplateId: t.id, slides: [cover] };
+      }
+      if (t) {
+        return buildDeckFromOutline(t, { title: p.title, slides: [{ layout: 'cover', title: p.title, subtitle: p.brief?.purpose ?? '' }] }, p.id);
+      }
+    }
+    return null;
+  });
   app.patch('/api/projects/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);

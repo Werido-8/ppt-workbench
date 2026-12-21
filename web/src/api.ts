@@ -226,6 +226,7 @@ export const api = {
   renderPrompt: (scenarioId: string, values: Record<string, string>, target: 'platform' | 'generic') => req<{ prompt: string }>('POST', '/api/prompts/render', { scenarioId, values, target }),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
   project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
+  projectCover: (id: string) => req<Deck | null>('GET', `/api/projects/${id}/cover`),
   createProject: (brief: Brief) => req<Project>('POST', '/api/projects', { brief }),
   createBlank: (title: string, templateId: string) => req<Project>('POST', '/api/projects', { blank: true, title, templateId }),
   updateProject: (id: string, body: { brief?: Brief; outline?: Outline; deck?: Deck; title?: string; baseUpdatedAt?: string }) => req<{ ok: boolean; updatedAt: string }>('PATCH', `/api/projects/${id}`, body),

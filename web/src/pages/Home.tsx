@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Template } from '@pptw/core';
-import { api, type Brief } from '../api';
+import type { Deck, Template } from '@pptw/core';
+import { api, type Brief, type ProjectSummary } from '../api';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
+import { SlideView } from '../render/SlideView';
 import { HomeAmbientCanvas } from '../components/HomeAmbient';
 import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
-import { Modal, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
+import { Modal, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 
 const STATUS: Record<string, [string, string]> = {
   draft: ['填写需求中', 'warn'],
@@ -58,6 +59,71 @@ function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function ProjectCover({ project, index, tplName }: { project: ProjectSummary; index: number; tplName: string }) {
+  const [ref, w] = useWidth<HTMLDivElement>();
+  const [visible, setVisible] = useState(false);
+  const [cover, setCover] = useState<Deck | null | undefined>(undefined);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '220px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    api.projectCover(project.id).then(
+      (d) => alive && setCover(d),
+      () => alive && setCover(null),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [visible, project.id, project.updatedAt, project.templateId, project.slides]);
+
+  if (cover && cover.slides[0] && w > 0) {
+    return (
+      <div className="deck-cover-live" ref={ref}>
+        <SlideView deck={cover} slide={cover.slides[0]} index={0} width={w} />
+        {project.slides ? <span className="deck-cover-count">{project.slides} 页</span> : null}
+      </div>
+    );
+  }
+
+  if (cover === undefined && (project.slides > 0 || project.templateId)) {
+    return (
+      <div className="deck-cover-live" ref={ref}>
+        <div className="tpl-cover-skel" />
+      </div>
+    );
+  }
+
+  return (
+    <div className={`deck-cover tone-${index % 4}`} ref={ref}>
+      <div className="deck-cover-kicker">
+        <span>{tplName}</span>
+        <span>NO.{String(index + 1).padStart(2, '0')}</span>
+      </div>
+      <div className="deck-cover-title">{project.title}</div>
+      <div className="deck-cover-foot">
+        <span>{project.slides ? `${project.slides} SLIDES` : 'DRAFT'}</span>
+        <span className="deck-cover-bar" />
+      </div>
+    </div>
+  );
 }
 
 export function Home() {
@@ -733,17 +799,7 @@ export function Home() {
               className="deck-card"
               onClick={() => navigate(p.status === 'generated' ? `/p/${p.id}` : `/new/${p.id}`)}
             >
-              <div className={`deck-cover tone-${idx % 4}`}>
-                <div className="deck-cover-kicker">
-                  <span>{tplName}</span>
-                  <span>NO.{String(idx + 1).padStart(2, '0')}</span>
-                </div>
-                <div className="deck-cover-title">{p.title}</div>
-                <div className="deck-cover-foot">
-                  <span>{p.slides ? `${p.slides} SLIDES` : 'DRAFT'}</span>
-                  <span className="deck-cover-bar" />
-                </div>
-              </div>
+              <ProjectCover project={p} index={idx} tplName={tplName} />
               <div className="deck-meta">
                 <div className="deck-meta-text">
                   <div className="deck-meta-name">{p.title}</div>

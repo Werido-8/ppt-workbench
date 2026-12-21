@@ -931,6 +931,28 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   opacity: 0.65;
 }
 .deck-cover-bar { width: 32px; height: 3px; border-radius: 2px; background: var(--accent); }
+.deck-cover-live {
+  aspect-ratio: 16 / 9;
+  background: var(--stage);
+  display: flex;
+  justify-content: center;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  position: relative;
+}
+.deck-cover-live .slide-frame { width: 100% !important; }
+.deck-cover-count {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(15, 23, 42, 0.68);
+  color: #fff;
+  backdrop-filter: blur(4px);
+}
 .deck-meta {
   padding: 12px 16px 14px;
   display: flex;

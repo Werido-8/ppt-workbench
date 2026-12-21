@@ -91,6 +91,12 @@ describe('原生 PPTX 模板存储与 API', () => {
     expect(p.deck.nativeTemplateId).toBe(tplId);
     expect(p.deck.slides).toHaveLength(1);
     expect(p.deck.slides[0].sourceSlideIndex).toBe(0);
+
+    const cov = await app.inject({ method: 'GET', url: `/api/projects/${projId}/cover` });
+    expect(cov.statusCode).toBe(200);
+    expect(cov.json().nativeTemplateId).toBe(tplId);
+    expect(cov.json().slides).toHaveLength(1);
+    expect(cov.json().slides[0].sourceSlideIndex).toBe(0);
   });
 
   it('删除已被项目引用的原生模板时，仅隐藏模板 JSON，保留底包与媒体防断图', async () => {
