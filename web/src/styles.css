@@ -1652,7 +1652,7 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 /* 一屏大纲编排 + 对话调整 + 生成动效 */
 .gen-step3-grid {
   display: grid;
-  grid-template-columns: 340px 1fr;
+  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
   gap: 14px;
   height: calc(100vh - 208px);
   min-height: 540px;
@@ -1662,7 +1662,14 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
+}
+@media (max-width: 960px) {
+  .gen-step3-grid {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
 }
 .gen-left-tabs {
   display: grid;
@@ -1737,26 +1744,31 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
 .ochat-guard svg { color: var(--accent); flex: none; }
 .ochat-guard span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ochat-pending {
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  max-height: 150px;
+  gap: 6px;
+  max-height: 196px;
   overflow-y: auto;
   flex: none;
+  background: var(--bg-elev);
 }
-.ochat-pending-h { font-size: 11px; color: var(--faint); font-weight: 500; }
+.ochat-pending-h { font-size: 11px; color: var(--faint); font-weight: 600; flex: none; }
 .ochat-q-chip {
+  flex: none;
+  width: 100%;
   text-align: left;
   font-size: 11.5px;
-  line-height: 1.4;
-  padding: 5px 8px;
-  border-radius: 7px;
+  line-height: 1.45;
+  padding: 7px 9px;
+  border-radius: 8px;
   border: 1px solid var(--line);
-  background: var(--bg-elev);
+  background: var(--panel);
   color: var(--text);
   cursor: pointer;
+  word-break: break-word;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 .ochat-q-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
 .ochat-msgs {
@@ -1908,7 +1920,8 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   gap: 16px;
   overflow-y: auto;
 }
-.gen-loader-head { display: flex; align-items: center; gap: 12px; }
+.gen-loader-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.gen-loader-head .btn { flex: none; white-space: nowrap; }
 .gen-loader-badge {
   width: 42px;
   height: 42px;

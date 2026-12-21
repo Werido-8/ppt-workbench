@@ -163,5 +163,23 @@ describe('大纲互动精修对话（主题强约束）与生成打断', () => {
     const cancel = await app.inject({ method: 'POST', url: `/api/projects/${pid}/generate/cancel` });
     expect(cancel.statusCode).toBe(200);
     expect(cancel.json().ok).toBe(true);
+
+    // 4) 允许主题留空建项（由 AI 提炼正式标题），并在无大纲状态下通过互动对话框直接补充生成大纲
+    const noTopic = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: {
+        brief: { topic: '', requirements: '生成一份厂站项目介绍的ppt吧', scenario: 'project-report', pageCount: 3 },
+      },
+    });
+    expect(noTopic.statusCode).toBe(200);
+    const pid2 = noTopic.json().id as string;
+    const genFromChat = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid2}/outline/chat`,
+      payload: { message: '厂站主要是智能化监控改造，重点讲成果与验收', outline: null },
+    });
+    expect(genFromChat.statusCode).toBe(200);
+    expect(genFromChat.json().outline.title).toBe('配电网智能运维汇报');
   });
 });

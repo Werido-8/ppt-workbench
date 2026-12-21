@@ -402,10 +402,14 @@ export function Home() {
     if (submitting) return;
     const text = prompt.trim();
     const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
-    const topicLine = lines.length > 1 ? lines[0].replace(/^请为我制作一份[「《]?|[」》]?类型的\s*PPT[。.]?$/g, '').slice(0, 60) || lines[0].slice(0, 60) : text;
+    const isCommandPrompt =
+      lines.length > 1 ||
+      text.length > 32 ||
+      /^(请)?(帮我|替我|给我)?(生成|制作|做|写|出|整理|设计)|的?\s*ppt(吧|呀|啊|吗)?[。！!？?]?$|[，。！？]/i.test(text);
+    const topicLine = isCommandPrompt ? '' : text;
     const draftBrief: Brief = {
       topic: topicLine,
-      ...(lines.length > 1 ? { requirements: text } : {}),
+      ...(isCommandPrompt && text ? { requirements: text } : {}),
       scenario: selectedScenario,
       pageCount,
       templateId: selectedTplId,
@@ -416,8 +420,7 @@ export function Home() {
     if (attachedFiles.length > 0) {
       setSubmitting(true);
       try {
-        const topicFallback = text || attachedFiles[0].name.replace(/\.[^.]+$/, '');
-        const created = await api.createProject({ ...draftBrief, topic: topicFallback });
+        const created = await api.createProject(draftBrief);
         const uploaded = await api.uploadFiles(created.id, attachedFiles);
         const errs = uploaded.filter((x) => 'error' in x) as { filename: string; error: string }[];
         if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));

@@ -30,8 +30,12 @@ export const SLIDE_SCHEMA = `每页 JSON 结构：
 
 export function briefText(b: Brief): string {
   const sc = getScenario(b.scenario);
+  const t = b.topic?.trim();
+  const isCmd = !t || /^(请)?(帮我|替我|给我)?(生成|制作|做|写|整理|设计)|的?\s*ppt(吧|呀|啊)?[。！!？?]?$/i.test(t);
   return [
-    `主题：${b.topic}`,
+    isCmd
+      ? `主题：${t ? `（用户原始输入「${t}」为口语指令，请自主提炼正式首页大标题）` : '（未指定，请根据内容要求与参考资料自主提炼正式首页大标题）'}`
+      : `主题：${t}`,
     sc ? `场景：${sc.name}（${sc.description}）` : '',
     b.purpose ? `用途/目标：${b.purpose}` : '',
     b.audience ? `目标受众：${b.audience}` : '',

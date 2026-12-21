@@ -485,7 +485,115 @@ export function makeDraftClient(draft: {
   return makeClient(p, p.models[0], key, cfg.reasoningEffort);
 }
 
-/** 从模型输出中提取 JSON（兼容 ```json 代码块与前后多余文字） */
+/** 对模型输出的非严格 JSON 做温和容错修复（未转义内部双引号、字符串内裸换行、尾随逗号、括号未闭合等） */
+export function repairJsonText(input: string): string {
+  // 先去掉不在字符串内的尾随逗号和注释，再逐字符修复字符串内非法控制符与未转义引号
+  let out = '';
+  let inStr = false;
+  const stack: ('{' | '[')[] = [];
+  let expectColonAfterStr = false;
+
+  const nextNonWs = (from: number) => {
+    for (let j = from; j < input.length; j++) {
+      const c = input[j];
+      if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') return { ch: c, idx: j };
+    }
+    return null;
+  };
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inStr) {
+      if (ch === '\\') {
+        if (i + 1 < input.length) {
+          out += ch + input[i + 1];
+          i++;
+        } else {
+          out += '\\\\';
+        }
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      if (ch === '"') {
+        const nxt = nextNonWs(i + 1);
+        const validEnd = expectColonAfterStr
+          ? nxt?.ch === ':'
+          : !nxt || nxt.ch === ',' || nxt.ch === '}' || nxt.ch === ']';
+        if (validEnd) {
+          inStr = false;
+          expectColonAfterStr = false;
+          out += '"';
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+
+    // 非字符串区域
+    if (ch === '/' && input[i + 1] === '/') {
+      while (i < input.length && input[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const end = input.indexOf('*/', i + 2);
+      i = end >= 0 ? end + 1 : input.length;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      // 判断当前引号是对象键名还是普通值：前一个有效字符为 { 或 对象内逗号
+      let k = out.length - 1;
+      while (k >= 0 && (out[k] === ' ' || out[k] === '\t' || out[k] === '\n' || out[k] === '\r')) k--;
+      const prev = k >= 0 ? out[k] : '';
+      const top = stack[stack.length - 1];
+      expectColonAfterStr = top === '{' && (prev === '{' || prev === ',');
+      out += '"';
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      stack.push(ch);
+      out += ch;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      // 去掉闭合括号前多余的尾随逗号
+      let k = out.length - 1;
+      while (k >= 0 && (out[k] === ' ' || out[k] === '\t' || out[k] === '\n' || out[k] === '\r')) k--;
+      if (k >= 0 && out[k] === ',') {
+        out = out.slice(0, k) + out.slice(k + 1);
+      }
+      if (stack.length) stack.pop();
+      out += ch;
+      continue;
+    }
+    out += ch;
+  }
+
+  if (inStr) out += '"';
+  let k = out.length - 1;
+  while (k >= 0 && (out[k] === ' ' || out[k] === '\t' || out[k] === '\n' || out[k] === '\r')) k--;
+  if (k >= 0 && out[k] === ',') out = out.slice(0, k);
+  while (stack.length) {
+    out += stack.pop() === '{' ? '}' : ']';
+  }
+  return out;
+}
+
+/** 从模型输出中提取 JSON（兼容 ```json 代码块、多余前后缀与常见轻微格式错误） */
 export function extractJson<T = unknown>(raw: string): T {
   let s = raw.trim();
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -494,14 +602,22 @@ export function extractJson<T = unknown>(raw: string): T {
   if (start > 0) s = s.slice(start);
   const lastObj = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'));
   if (lastObj >= 0) s = s.slice(0, lastObj + 1);
-  return JSON.parse(s) as T;
+  try {
+    return JSON.parse(s) as T;
+  } catch (strictErr) {
+    try {
+      return JSON.parse(repairJsonText(s)) as T;
+    } catch {
+      throw strictErr;
+    }
+  }
 }
 
-/** 请求 JSON，解析失败时把错误回传给模型重试一次 */
+/** 请求 JSON，解析失败时定位出错片段并回传给模型自动纠错重试 */
 export async function chatJson<T>(llm: LlmClient, messages: ChatMessage[], validate?: (v: T) => string | null, opts: ChatOpts = {}): Promise<T> {
   let msgs = messages;
   let lastErr = '';
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     const raw = await llm.chat(msgs, { ...opts, json: true });
     try {
       const v = extractJson<T>(raw);
@@ -511,7 +627,20 @@ export async function chatJson<T>(llm: LlmClient, messages: ChatMessage[], valid
     } catch (e) {
       lastErr = `JSON 解析失败：${(e as Error).message}`;
     }
-    msgs = [...messages, { role: 'assistant', content: raw.slice(0, 4000) }, { role: 'user', content: `上面的输出不符合要求：${lastErr}。请只输出修正后的完整 JSON，不要任何解释。` }];
+    const posMatch = lastErr.match(/position\s+(\d+)/i);
+    const pos = posMatch ? Number(posMatch[1]) : -1;
+    const excerpt =
+      pos >= 0 && raw.length > 3500
+        ? `${raw.slice(0, 1500)}\n...\n[出错位置附近片段]:\n${raw.slice(Math.max(0, pos - 220), pos + 220)}`
+        : raw.slice(0, 4500);
+    msgs = [
+      ...messages,
+      { role: 'assistant', content: excerpt },
+      {
+        role: 'user',
+        content: `上面的 JSON 输出格式有误：${lastErr}。\n请特别检查字符串内部的引号是否漏了转义（应写为 \\" 或改用中文书名号/单引号）、是否有裸换行或缺少逗号。请重新输出完整、严格合法的纯 JSON，不要任何额外解释。`,
+      },
+    ];
   }
   throw new Error(`模型输出不符合格式：${lastErr}`);
 }

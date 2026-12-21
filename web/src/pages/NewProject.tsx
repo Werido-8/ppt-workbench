@@ -358,6 +358,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   const sc = scenarios.data?.find((s) => s.id === brief.scenario);
 
@@ -413,7 +414,9 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   };
 
   const next1 = async () => {
-    if (!brief.topic.trim()) return setError('请输入 PPT 主题');
+    if (!brief.topic.trim() && !brief.requirements?.trim() && !files.length && !assets.length) {
+      return setError('请输入 PPT 主题、内容要求或上传参考资料（主题留空时 AI 将自动提炼大标题）');
+    }
     setError(null);
     setBusy(true);
     try {
@@ -461,8 +464,11 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
             petTaskProgress('outline', '生成大纲', e.entry.label, Math.min(92, 20 + stageDone * 24));
           }
           if (e.type === 'result') {
-            const o = (e.data as { outline: Outline }).outline;
+            const data = e.data as { outline: Outline; brief?: Brief };
+            const o = data.outline;
             setOutline(o);
+            if (data.brief?.topic) setBrief((b) => ({ ...b, topic: data.brief!.topic }));
+            else if (!brief.topic.trim()) setBrief((b) => ({ ...b, topic: o.title }));
             setActiveSlideIdx(0);
             setLeftTab('chat');
             petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
@@ -504,6 +510,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const sendOutlineChat = async (textOverride?: string) => {
     const msg = (textOverride ?? chatInput).trim();
     if (!pid || !msg || chatBusy) return;
+    if (busy) await abortGeneration();
     setChatBusy(true);
     setChatMsgs((m) => [...m, { role: 'user', text: msg }]);
     if (!textOverride) setChatInput('');
@@ -512,7 +519,10 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       const r = await api.outlineChat(pid, { message: msg, outline, history });
       setChatMsgs((m) => [...m, { role: 'assistant', text: r.reply, refused: r.refused, updatedPages: r.updatedPages }]);
       if (!r.refused && r.outline) {
+        setError(null);
+        setAborted(false);
         setOutline(r.outline);
+        if (!brief.topic.trim() && r.outline.title) setBrief((b) => ({ ...b, topic: r.outline!.title }));
         setHighlightPages(r.updatedPages ?? []);
         if (r.updatedPages?.length) setActiveSlideIdx(Math.max(0, r.updatedPages[0] - 1));
       }
@@ -635,9 +645,9 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
           <div className="field">
             <label>
               <Icon name="type" size={13} />
-              PPT 主题<b>*</b>
+              PPT 主题（即首页大标题，留空由 AI 自动提炼）
             </label>
-            <input className="input" value={brief.topic} placeholder="如：配电网智能运维平台一期建设汇报" onChange={(e) => set('topic', e.target.value)} />
+            <input className="input" value={brief.topic} placeholder="留空则由 AI 根据内容要求与参考资料自动确立首页大标题" onChange={(e) => set('topic', e.target.value)} />
           </div>
           <div className="row">
             <div className="field">
@@ -807,7 +817,10 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                         key={idx}
                         type="button"
                         className="ochat-q-chip"
-                        onClick={() => setChatInput(`补充说明「${q.split('：')[0]}」：`)}
+                        onClick={() => {
+                          setChatInput(`补充说明「${q.split('：')[0]}」：`);
+                          requestAnimationFrame(() => chatInputRef.current?.focus());
+                        }}
                       >
                         {q}
                       </button>
@@ -841,10 +854,17 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                 </div>
                 <div className="ochat-input-box">
                   <textarea
+                    ref={chatInputRef}
                     className="textarea"
                     rows={2}
-                    placeholder={outline ? '回复待确认问题，或输入对当前 PPT 大纲的修改要求…' : '请等待大纲生成完成后对话调整…'}
-                    disabled={!outline || chatBusy}
+                    placeholder={
+                      outline
+                        ? '回复待确认问题，或输入对当前 PPT 大纲的修改要求…'
+                        : busy
+                          ? '可输入补充信息或回复待确认项（发送将中断当前重算并应用你的补充）…'
+                          : '补充需求、粘贴资料正文或发送要求以生成大纲…'
+                    }
+                    disabled={chatBusy}
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -854,9 +874,9 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                       }
                     }}
                   />
-                  <button type="button" className="btn primary sm" disabled={!outline || chatBusy || !chatInput.trim()} onClick={() => void sendOutlineChat()}>
+                  <button type="button" className="btn primary sm" disabled={chatBusy || !chatInput.trim()} onClick={() => void sendOutlineChat()}>
                     <Icon name="arrowRight" size={13} />
-                    发送调整
+                    {chatBusy ? '处理中…' : outline ? '发送调整' : busy ? '补充并重算' : '补充并生成'}
                   </button>
                 </div>
               </div>

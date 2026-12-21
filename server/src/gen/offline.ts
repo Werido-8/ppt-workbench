@@ -9,7 +9,7 @@ import { getFallbackTemplate, getScenario, listTemplates } from '../registry';
 
 export function offlineBrief(b: Brief): string {
   const sc = getScenario(b.scenario);
-  return `# 汇报需求说明：${b.topic}
+  return `# 汇报需求说明：${b.topic?.trim() || b.requirements?.trim().slice(0, 30) || '项目汇报演示' }
 
 ## 一、背景与场景
 - 场景：${sc?.name ?? '未指定'}

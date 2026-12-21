@@ -48,7 +48,7 @@ function saveRender(projectId: string, pages: Buffer[]): string[] {
 const ALLOWED_EXT = new Set(['.docx', '.pdf', '.pptx', '.md', '.markdown', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 const BriefSchema = z.object({
-  topic: z.string().min(1, '请输入 PPT 主题').max(200),
+  topic: z.string().max(200).optional().default(''),
   scenario: z.string().optional(),
   purpose: z.string().max(500).optional(),
   audience: z.string().max(200).optional(),
@@ -355,7 +355,8 @@ export async function registerRoutes(app: FastifyInstance) {
     }
     const parsed = BriefSchema.safeParse(body.brief);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? '参数错误' });
-    return Projects.create(id, parsed.data.topic, parsed.data as Brief);
+    const initTitle = parsed.data.topic.trim() || parsed.data.requirements?.trim().replace(/\s+/g, ' ').slice(0, 36) || '待拟定主题 PPT';
+    return Projects.create(id, initTitle, parsed.data as Brief);
   });
   app.get('/api/projects/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -492,8 +493,12 @@ export async function registerRoutes(app: FastifyInstance) {
       const log = await runPhase(phase, st, p.brief.pipelineId, env);
       const genLog: GenLogEntry[] = [...prevLog, ...log];
       if (phase === 'outline') {
-        Projects.update(id, { outline: st.outline!, status: 'outlined', genLog, title: st.outline!.title });
-        send({ type: 'result', data: { outline: st.outline } });
+        const rawTopic = p.brief.topic?.trim() ?? '';
+        const looksConversational = !rawTopic || /^(请)?(帮我|替我|给我)?(生成|制作|做|写|整理|设计)|的?\s*ppt(吧|呀|啊)?[。！!？?]?$/i.test(rawTopic);
+        const distilled = st.outline!.title;
+        const nextBrief = looksConversational && distilled ? { ...p.brief, topic: distilled } : p.brief;
+        Projects.update(id, { outline: st.outline!, status: 'outlined', genLog, title: distilled, brief: nextBrief });
+        send({ type: 'result', data: { outline: st.outline, brief: nextBrief } });
       } else {
         const deck = { ...st.deck!, id };
         deck.meta = { ...(deck.meta ?? {}), issues: st.issues, renders: st.renders, review: st.review };
