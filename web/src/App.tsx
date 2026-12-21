@@ -99,6 +99,37 @@ const NAV = [
   ['settings', '模型与流程'],
 ] as const;
 
+interface BoundaryState {
+  err: Error | null;
+}
+
+class ErrorBoundary extends React.Component<{ resetKey: string; children: React.ReactNode }, BoundaryState> {
+  state: BoundaryState = { err: null };
+  static getDerivedStateFromError(err: Error): BoundaryState {
+    return { err };
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.err) this.setState({ err: null });
+  }
+  render() {
+    if (this.state.err) {
+      return (
+        <div className="wb-load-err">
+          <div className="wb-load-err-card">
+            <h3>页面渲染出现异常</h3>
+            <p className="muted small">{this.state.err.message}</p>
+            <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
+              <button type="button" className="btn" style={{ flex: 'none' }} onClick={() => { window.location.hash = '#/'; }}>返回首页</button>
+              <button type="button" className="btn primary" style={{ flex: 'none' }} onClick={() => window.location.reload()}>刷新页面</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   const route = useRoute();
   const cfg = useAsync(() => api.config(), []);
@@ -107,12 +138,12 @@ export function App() {
   // 工作台全屏
   if (route[0] === 'p' && route[1]) {
     return (
-      <>
+      <ErrorBoundary resetKey={route.join('/')}>
         <Workbench key={route[1]} projectId={route[1]} />
         <DeskPet compact />
         <Toasts />
         <TokenGate />
-      </>
+      </ErrorBoundary>
     );
   }
   const activeKey = route[0] ?? '';

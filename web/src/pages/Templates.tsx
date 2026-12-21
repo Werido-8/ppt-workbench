@@ -634,7 +634,14 @@ function TemplateDetail({
                       ) : null}
                     </div>
                   );
-                }) : <div className="muted">加载预览…</div>}
+                }) : (
+                  [0, 1, 2, 3].map((idx) => (
+                    <div key={idx} className="th thumb-skel-card" style={{ animationDelay: `${idx * 0.1}s` }}>
+                      <div className="thumb-skel-stage" />
+                      <div className="thumb-skel-meta"><span /></div>
+                    </div>
+                  ))
+                )}
               </div>
             )}
           </div>

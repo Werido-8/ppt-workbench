@@ -23,6 +23,7 @@ const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export function Workbench({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<Project | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [template, setTemplate] = useState<Template | null>(null);
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home');
   const [tab, setTab] = useState<'ai' | 'props' | 'check'>('ai');
@@ -90,8 +91,12 @@ export function Workbench({ projectId }: { projectId: string }) {
 
   // 载入项目
   useEffect(() => {
+    let alive = true;
+    setProject(null);
+    setLoadErr(null);
     api.project(projectId).then(
       (p) => {
+        if (!alive) return;
         if (!p.deck) {
           navigate(`/new/${projectId}`);
           return;
@@ -101,11 +106,25 @@ export function Workbench({ projectId }: { projectId: string }) {
         useEditor.getState().init(projectId, p.deck);
         const iss = (p.deck.meta?.issues as Issue[] | undefined) ?? [];
         setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)));
-        if (p.deck.templateId) api.template(p.deck.templateId).then(setTemplate, () => setTemplate(null));
+        if (p.deck.templateId) api.template(p.deck.templateId).then((tpl) => alive && setTemplate(tpl), () => alive && setTemplate(null));
       },
-      (e) => toastError(e),
+      (e) => {
+        if (!alive) return;
+        setLoadErr((e as Error).message || '项目加载失败');
+        toastError(e);
+      },
     );
+    return () => {
+      alive = false;
+    };
   }, [projectId]);
+
+  // 监听来自电子宠物便签的「发给 AI」指令，自动切换到右侧 AI 标签（必须置于条件 return 之前，保证 Hook 顺序恒定）
+  useEffect(() => {
+    const onPetAi = () => setTab('ai');
+    window.addEventListener('pptw:ai-send', onPetAi);
+    return () => window.removeEventListener('pptw:ai-send', onPetAi);
+  }, []);
 
   // 自动保存（防抖 + 串行）
   const saving = useRef<Promise<boolean> | null>(null);
@@ -240,7 +259,70 @@ export function Workbench({ projectId }: { projectId: string }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [flush]);
 
-  if (!project || !deck) return <div className="empty">加载中…</div>;
+  if (loadErr) {
+    return (
+      <div className="wb-load-err">
+        <div className="wb-load-err-card">
+          <div className="wb-doc-badge" style={{ width: 42, height: 42, borderRadius: 12 }}>
+            <Icon name="workbenchMark" size={22} />
+          </div>
+          <h3>无法打开工作台</h3>
+          <p className="muted small">{loadErr}</p>
+          <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
+            <button type="button" className="btn" style={{ flex: 'none' }} onClick={() => navigate('/')}><Icon name="arrowLeft" size={14} />返回工作区</button>
+            <button type="button" className="btn primary" style={{ flex: 'none' }} onClick={() => window.location.reload()}>重新加载</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!project || !deck) {
+    return (
+      <div className="wb wb-loading-shell" aria-busy="true" aria-label="正在加载工作台">
+        <div className="wb-top">
+          <div className="wb-top-left">
+            <span className="wb-skel-pill" style={{ width: 54 }} />
+            <span className="wb-skel-pill" style={{ width: 150 }} />
+          </div>
+          <div className="wb-top-center">
+            <span className="wb-skel-pill" style={{ width: 220 }} />
+          </div>
+          <div className="wb-top-right">
+            <span className="wb-skel-pill" style={{ width: 96 }} />
+          </div>
+        </div>
+        <div className="wb-loading-ribbon">
+          <span className="wb-skel-pill" style={{ width: 64 }} />
+          <span className="wb-skel-pill" style={{ width: 88 }} />
+          <span className="wb-skel-pill" style={{ width: 72 }} />
+          <span className="wb-skel-pill" style={{ width: 108 }} />
+        </div>
+        <div className="wb-loading-main">
+          <div className="wb-loading-side">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="wb-skel-thumb" style={{ animationDelay: `${i * 0.12}s` }} />
+            ))}
+          </div>
+          <div className="wb-loading-stage">
+            <div className="wb-loading-slide">
+              <div className="wb-loading-badge">
+                <Icon name="workbenchMark" size={26} />
+              </div>
+              <div className="wb-loading-title">正在准备演示画布与母版资源</div>
+              <div className="wb-loading-bar"><span /></div>
+            </div>
+          </div>
+          <div className="wb-loading-right">
+            <span className="wb-skel-pill" style={{ width: '75%', height: 28 }} />
+            <span className="wb-skel-pill" style={{ width: '100%', height: 90, borderRadius: 10 }} />
+            <span className="wb-skel-pill" style={{ width: '88%', height: 18 }} />
+            <span className="wb-skel-pill" style={{ width: '64%', height: 18 }} />
+          </div>
+        </div>
+      </div>
+    );
+  }
   const slide = currentSlide(state);
   const slideIndex = slide ? deck.slides.indexOf(slide) : 0;
 
@@ -256,13 +338,6 @@ export function Workbench({ projectId }: { projectId: string }) {
     const next = delta > 0 ? ZOOM_STEPS.find((z) => z > cur + 0.01) ?? 2 : [...ZOOM_STEPS].reverse().find((z) => z < cur - 0.01) ?? 0.5;
     state.setZoom(next);
   };
-
-  // 监听来自电子宠物便签的「发给 AI」指令，自动切换到右侧 AI 标签
-  useEffect(() => {
-    const onPetAi = () => setTab('ai');
-    window.addEventListener('pptw:ai-send', onPetAi);
-    return () => window.removeEventListener('pptw:ai-send', onPetAi);
-  }, []);
 
   const exportPptx = async () => {
     if (!(await flush())) {

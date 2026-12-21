@@ -2265,6 +2265,143 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   background: var(--accent);
 }
 
+/* 工作台加载骨架与异常恢复 */
+.wb-skel-pill {
+  display: inline-block;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(110deg, var(--panel-muted) 25%, var(--panel-hover) 50%, var(--panel-muted) 75%);
+  background-size: 200% 100%;
+  animation: wb-shimmer 1.35s ease-in-out infinite;
+}
+.wb-loading-ribbon {
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.wb-loading-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 228px 1fr 310px;
+}
+.wb-loading-side {
+  padding: 14px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-skel-thumb {
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: linear-gradient(110deg, var(--panel-muted) 25%, var(--panel-hover) 50%, var(--panel-muted) 75%);
+  background-size: 200% 100%;
+  animation: wb-shimmer 1.35s ease-in-out infinite;
+}
+.wb-loading-stage {
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: var(--stage);
+}
+.wb-loading-slide {
+  width: min(680px, 88%);
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  animation: wb-card-enter 0.25s ease-out;
+}
+.wb-loading-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  animation: wb-float 1.8s ease-in-out infinite;
+}
+.wb-loading-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.wb-loading-bar {
+  width: 180px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--panel-muted);
+  overflow: hidden;
+  position: relative;
+}
+.wb-loading-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: 99px;
+  background: var(--accent);
+  animation: wb-slide-bar 1.15s ease-in-out infinite;
+}
+.wb-loading-right {
+  padding: 16px;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-load-err {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  padding: 24px;
+}
+.wb-load-err-card {
+  width: min(400px, 100%);
+  padding: 28px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.wb-load-err-card h3 { margin: 4px 0 0; font-size: 16px; }
+@keyframes wb-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes wb-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes wb-slide-bar {
+  0% { left: -45%; }
+  100% { left: 105%; }
+}
+@keyframes wb-card-enter {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
