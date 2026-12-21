@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { LAYOUT_IDS, type Template } from '@pptw/core';
-import { DATA_DIR, USER_PIPELINE_DIR, USER_TEMPLATE_DIR } from './config';
+import { DATA_DIR, USER_PIPELINE_DIR, USER_TEMPLATE_DIR, ASSET_DIR } from './config';
 
 const readJsonDir = <T>(dir: string): T[] =>
   fs.existsSync(dir)
@@ -46,10 +46,51 @@ export const TemplateSchema = z.object({
   layouts: z.array(z.enum(LAYOUT_IDS)).optional(),
   pipelines: z.array(z.string()).optional(),
   footerText: z.string().optional(),
+  kind: z.enum(['procedural', 'native-pptx']).optional(),
+  sourcePptx: z.string().optional(),
+  slideSize: z.object({ w: z.number(), h: z.number(), cx: z.number(), cy: z.number() }).optional(),
+  nativeSlides: z.array(z.any()).optional(),
+  mediaAssets: z.array(z.object({ name: z.string(), url: z.string(), width: z.number().optional(), height: z.number().optional() })).optional(),
   version: z.number().int().default(1),
   builtin: z.boolean().optional(),
   updatedAt: z.string().optional(),
 });
+
+/** 兜底默认规则模板（仅内部降级用，不在用户模板库列表展示） */
+export function getFallbackTemplate(): Template {
+  return {
+    id: 'default-fallback',
+    name: '默认简约',
+    category: '系统兜底',
+    description: '无可用模板时的内部默认版式',
+    scenarios: [],
+    tags: [],
+    version: 1,
+    theme: {
+      name: '默认简约',
+      colors: {
+        primary: '1F4E79',
+        secondary: '2E75B6',
+        accent: 'D94E1F',
+        background: 'FFFFFF',
+        surface: 'F5F7FA',
+        text: '1F2937',
+        textMuted: '6B7280',
+        line: 'E5E7EB',
+      },
+      fonts: { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' },
+    },
+    style: {
+      titleAccent: 'bar',
+      titleColor: 'text',
+      coverStyle: 'minimal',
+      cardStyle: 'filled',
+      cardRadius: 8,
+      sectionStyle: 'tint',
+    },
+    master: { elements: [] },
+  };
+}
 
 export function listTemplates(): Template[] {
   const map = new Map<string, Template>();
@@ -74,11 +115,35 @@ export function saveTemplate(input: unknown): Template {
 }
 
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
-export function deleteUserTemplate(id: string): 'deleted' | 'reverted' | 'not-found' {
+
+export function saveNativeTemplateFiles(id: string, pptxBuf: Buffer, mediaFiles: { filename: string; data: Buffer }[]): void {
+  if (!SAFE_ID.test(id)) throw new Error('模板 id 非法');
+  fs.mkdirSync(USER_TEMPLATE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(USER_TEMPLATE_DIR, `${id}.pptx`), pptxBuf);
+  const mediaDir = path.join(ASSET_DIR, `tpl-${id}`);
+  fs.rmSync(mediaDir, { recursive: true, force: true });
+  fs.mkdirSync(mediaDir, { recursive: true });
+  for (const m of mediaFiles) {
+    const safeName = path.basename(m.filename);
+    fs.writeFileSync(path.join(mediaDir, safeName), m.data);
+  }
+}
+
+export function getNativeTemplatePptxPath(id: string | null | undefined): string | null {
+  if (!id || !SAFE_ID.test(id)) return null;
+  const p = path.join(USER_TEMPLATE_DIR, `${id}.pptx`);
+  return fs.existsSync(p) ? p : null;
+}
+
+export function deleteUserTemplate(id: string, keepAssets = false): 'deleted' | 'reverted' | 'not-found' {
   if (!SAFE_ID.test(id)) return 'not-found';
   const f = path.join(USER_TEMPLATE_DIR, `${id}.json`);
   if (!fs.existsSync(f)) return 'not-found';
   fs.unlinkSync(f);
+  if (!keepAssets) {
+    fs.rmSync(path.join(USER_TEMPLATE_DIR, `${id}.pptx`), { force: true });
+    fs.rmSync(path.join(ASSET_DIR, `tpl-${id}`), { recursive: true, force: true });
+  }
   return getTemplate(id) ? 'reverted' : 'deleted';
 }
 

@@ -4,11 +4,14 @@
  * 每个对象的 objectName 写入元素 id，便于在 PowerPoint 选择窗格中追溯来源。
  */
 import PptxGenJS from 'pptxgenjs';
+import JSZip from 'jszip';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { Deck, ShapeElement, Slide, SlideElement, TableElement, TextElement, TextStyle, Theme } from '@pptw/core';
+import type { Deck, ShadowSpec, ShapeElement, Slide, SlideElement, TableElement, TextElement, TextPadding, TextStyle, Theme } from '@pptw/core';
 import { pxToIn, resolveColor, resolveFont } from '@pptw/core';
 import { imageSize } from './imageSize';
+import { attr, childByLocal, descendantsByLocal, parseXmlSafe, serializeXml } from '../templates/ooxmlUtils';
+import { patchGradientFill, patchSlideTransition } from './ooxmlPatcher';
 
 const SHAPE_MAP: Record<ShapeElement['shape'], string> = {
   rect: 'rect',
@@ -18,6 +21,8 @@ const SHAPE_MAP: Record<ShapeElement['shape'], string> = {
   line: 'line',
   chevron: 'chevron',
   parallelogram: 'parallelogram',
+  connector: 'line',
+  custom: 'rect',
 };
 
 export interface ExportOptions {
@@ -25,7 +30,34 @@ export interface ExportOptions {
   resolveAsset: (src: string) => string | null;
 }
 
-function textOpts(style: TextStyle, theme: Theme, role?: SlideElement['role']) {
+function paddingToPt(padding?: TextPadding): number | [number, number, number, number] {
+  if (!padding) return 0;
+  const toPt = (px: number) => Math.round(((px * 72) / 96) * 10) / 10;
+  return [toPt(padding.top), toPt(padding.right), toPt(padding.bottom), toPt(padding.left)];
+}
+
+function toPptxShadow(sh: ShadowSpec | null | undefined, theme: Theme): PptxGenJS.ShadowProps | undefined {
+  if (!sh) return undefined;
+  const offsetPx = Math.hypot(sh.offsetX, sh.offsetY);
+  const angle = Math.round(((Math.atan2(sh.offsetY, sh.offsetX) * 180) / Math.PI + 360) % 360);
+  return {
+    type: 'outer',
+    color: resolveColor(sh.color, theme, '000000'),
+    opacity: Math.max(0, Math.min(1, sh.opacity)),
+    blur: Math.round(((sh.blur * 72) / 96) * 10) / 10,
+    offset: Math.round(((offsetPx * 72) / 96) * 10) / 10,
+    angle,
+  };
+}
+
+const DASH_MAP: Record<string, PptxGenJS.ShapeLineProps['dashType']> = {
+  solid: 'solid',
+  dash: 'dash',
+  dot: 'sysDot',
+  dashDot: 'dashDot',
+};
+
+function textOpts(style: TextStyle, theme: Theme, role?: SlideElement['role'], padding?: TextPadding) {
   return {
     fontFace: resolveFont(style, theme, role),
     fontSize: style.fontSize,
@@ -37,7 +69,7 @@ function textOpts(style: TextStyle, theme: Theme, role?: SlideElement['role']) {
     valign: style.valign ?? 'top',
     // 用固定行距（磅）而不是倍数：行高与字体度量无关，浏览器 CSS line-height 可精确对齐
     lineSpacing: Math.round(style.fontSize * (style.lineHeight ?? 1.2) * 10) / 10,
-    margin: 0,
+    margin: paddingToPt(padding),
   };
 }
 
@@ -62,7 +94,7 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
       const t = el as TextElement;
       slide.addText(paragraphs(t, t.style) as PptxGenJS.TextProps[], {
         ...geom(t),
-        ...textOpts(t.style, theme, t.role),
+        ...textOpts(t.style, theme, t.role, t.padding),
         fill: t.fill ? { color: resolveColor(t.fill, theme) } : undefined,
         objectName,
         fit: 'none',
@@ -73,17 +105,20 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
     case 'shape': {
       const s = el as ShapeElement;
       const fill = s.fill ? { color: resolveColor(s.fill, theme), transparency: s.fillOpacity != null ? Math.round((1 - s.fillOpacity) * 100) : 0 } : { type: 'none' as const };
-      const line = s.stroke ? { color: resolveColor(s.stroke.color, theme), width: s.stroke.width } : { type: 'none' as const };
+      const dashType = s.stroke?.dash ? DASH_MAP[s.stroke.dash] : undefined;
+      const line = s.stroke ? { color: resolveColor(s.stroke.color, theme), width: s.stroke.width, dashType } : { type: 'none' as const };
       const shapeName = SHAPE_MAP[s.shape] as PptxGenJS.ShapeType;
+      const shadow = toPptxShadow(s.shadow, theme);
       const common = {
         ...geom(s),
         fill: s.shape === 'line' ? undefined : fill,
-        line: s.shape === 'line' ? { color: resolveColor(s.stroke?.color ?? 'theme:line', theme), width: s.stroke?.width ?? 1 } : line,
+        line: s.shape === 'line' ? { color: resolveColor(s.stroke?.color ?? 'theme:line', theme), width: s.stroke?.width ?? 1, dashType } : line,
         rectRadius: s.shape === 'roundRect' ? pxToIn(Math.min(s.radius ?? 12, Math.min(s.w, s.h) / 2)) : undefined,
+        shadow,
         objectName,
       };
       if (s.text && s.style) {
-        slide.addText(paragraphs({ text: s.text }, s.style) as PptxGenJS.TextProps[], { ...common, ...textOpts(s.style, theme), shape: shapeName });
+        slide.addText(paragraphs({ text: s.text }, s.style) as PptxGenJS.TextProps[], { ...common, ...textOpts(s.style, theme, s.role, s.padding), shape: shapeName });
       } else {
         slide.addShape(shapeName, common as PptxGenJS.ShapeProps);
       }
@@ -112,7 +147,7 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
       }
       const dataUri = `data:${mime};base64,${data.toString('base64')}`;
       const nat = mime === 'image/svg+xml' ? null : imageSize(data);
-      const base = { objectName, altText: el.alt, rotate: el.rotation || undefined };
+      const base = { objectName, altText: el.alt, rotate: el.rotation || undefined, shadow: toPptxShadow(el.shadow, theme) };
       if (!nat || el.fit === 'stretch') {
         slide.addImage({ ...base, data: dataUri, x: pxToIn(el.x), y: pxToIn(el.y), w: pxToIn(el.w), h: pxToIn(el.h) });
       } else if (el.fit === 'contain') {
@@ -153,6 +188,36 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
         align: o.align,
         margin: [0, pxToIn(10), 0, pxToIn(10)],
         border: { type: 'solid', pt: 0.75, color: resolveColor(t.borderColor ?? 'theme:line', theme) },
+        objectName,
+      } as PptxGenJS.TableProps);
+      break;
+    }
+    case 'chart': {
+      // pptxgenjs 降级路径：以数据表呈现图表内容，保证不丢数据不报错
+      const ch = el as import('@pptw/core').ChartElement;
+      const all = [[ch.title || '指标', ...ch.categories], ...ch.series.map((s) => [s.name, ...s.values.map((v) => String(v))])];
+      const ncol = Math.max(...all.map((r) => r.length), 1);
+      const rows = all.map((r, ri) =>
+        r.map((cell) => ({
+          text: cell,
+          options:
+            ri === 0
+              ? { bold: true, fill: { color: resolveColor('theme:primary', theme) }, color: 'FFFFFF' }
+              : { fill: { color: ri % 2 === 0 ? resolveColor('theme:surface', theme) : 'FFFFFF' } },
+        })),
+      );
+      slide.addTable(rows as PptxGenJS.TableRow[], {
+        x: pxToIn(ch.x),
+        y: pxToIn(ch.y),
+        w: pxToIn(ch.w),
+        colW: Array(ncol).fill(pxToIn(ch.w / ncol)),
+        rowH: pxToIn(ch.h / Math.max(all.length, 1)),
+        fontFace: resolveFont(undefined, theme),
+        fontSize: 11,
+        color: resolveColor('theme:text', theme),
+        valign: 'middle',
+        align: 'center',
+        border: { type: 'solid', pt: 0.75, color: resolveColor('theme:line', theme) },
         objectName,
       } as PptxGenJS.TableProps);
       break;
@@ -210,5 +275,50 @@ export async function exportPptx(deck: Deck, opts: ExportOptions): Promise<Buffe
     if (s.notes) slide.addNotes(s.notes);
   }
   const out = (await pptx.write({ outputType: 'nodebuffer' })) as Buffer;
-  return out;
+
+  // 轻量 OOXML 后处理：补齐 pptxgenjs 不原生支持的 <p:transition> 与形状线性渐变 <a:gradFill>，实现与原生引擎 1:1 导出一致
+  const needPostPass = deck.slides.some((s) => !!s.transition || s.elements.some((e) => e.type === 'shape' && !!e.gradient));
+  if (!needPostPass) return out;
+
+  const zip = await JSZip.loadAsync(out);
+  for (let i = 0; i < deck.slides.length; i++) {
+    const s = deck.slides[i];
+    const gradShapes = s.elements.filter((e): e is ShapeElement => e.type === 'shape' && !!e.gradient);
+    if (!s.transition && !gradShapes.length) continue;
+    const slidePath = `ppt/slides/slide${i + 1}.xml`;
+    const xml = await zip.file(slidePath)?.async('string');
+    if (!xml) continue;
+    const doc = parseXmlSafe(xml);
+    if (s.transition) patchSlideTransition(doc, s.transition);
+    if (gradShapes.length) {
+      const gradById = new Map(gradShapes.map((g) => [g.id, g.gradient!]));
+      for (const sp of descendantsByLocal(doc, 'sp')) {
+        const name = attr(childByLocal(childByLocal(sp, 'nvSpPr'), 'cNvPr'), 'name') ?? '';
+        const idToken = name.split(' ')[0];
+        const grad = gradById.get(idToken);
+        const spPr = childByLocal(sp, 'spPr');
+        if (grad && spPr) patchGradientFill(spPr, grad, theme);
+      }
+    }
+    zip.file(slidePath, serializeXml(doc));
+  }
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
+export interface DeckExportOptions extends ExportOptions {
+  getNativePptx?: (templateId: string) => Promise<{ buf: Buffer; slideSize: { cx: number; cy: number } } | null>;
+}
+
+/** 统一导出入口：原生模板项目优先走 OOXML 克隆差量回写，底包缺失时降级 pptxgenjs 并返回告警 */
+export async function exportDeckPptx(deck: Deck, opts: DeckExportOptions): Promise<{ buffer: Buffer; warning?: string }> {
+  if (deck.nativeTemplateId && opts.getNativePptx) {
+    const src = await opts.getNativePptx(deck.nativeTemplateId);
+    if (src) {
+      const { exportNativePptx } = await import('./ooxmlPatcher');
+      return { buffer: await exportNativePptx(deck, src.buf, src.slideSize, opts) };
+    }
+    const buffer = await exportPptx(deck, opts);
+    return { buffer, warning: '原 PPTX 模板底包已不存在，已自动降级为标准引擎导出（部分原模板高级特效可能无法保留）。' };
+  }
+  return { buffer: await exportPptx(deck, opts) };
 }

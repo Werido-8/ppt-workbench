@@ -1,4 +1,31 @@
-import type { MasterSpec, SlideElement, Theme } from './model';
+import type { ElementRole, MasterSpec, Slide, SlideElement, Theme } from './model';
+
+export interface TemplateSlot {
+  slotId: string;
+  ooxmlId: string;
+  kind: 'text' | 'image' | 'table' | 'chart';
+  role: ElementRole;
+  sampleText?: string;
+  maxChars: number;
+  group?: string;
+}
+
+export interface NativeTemplateSlide {
+  index: number;
+  name: string;
+  archetype: string;
+  description: string;
+  slide: Slide;
+  slots: TemplateSlot[];
+  repeatable?: boolean;
+}
+
+export interface TemplateMediaAsset {
+  name: string;
+  url: string;
+  width?: number;
+  height?: number;
+}
 
 /** 模板 = 可复用设计资产，而非静态 PPT 文件 */
 export interface TemplateStyle {
@@ -32,6 +59,16 @@ export interface Template {
   pipelines?: string[];
   /** 页脚文字（公司名等） */
   footerText?: string;
+  /** 模板类型：procedural（内置/规则）或 native-pptx（原生 PPTX 底包） */
+  kind?: 'procedural' | 'native-pptx';
+  /** 原生底包文件名（如 custom-xxx.pptx） */
+  sourcePptx?: string;
+  /** 原生底包画幅尺寸 */
+  slideSize?: { w: number; h: number; cx: number; cy: number };
+  /** 原生 PPTX 解析出的所有真实页原型与槽位 */
+  nativeSlides?: NativeTemplateSlide[];
+  /** 原生 PPTX 提取的共享媒体素材清单 */
+  mediaAssets?: TemplateMediaAsset[];
   version: number;
   builtin?: boolean;
   updatedAt?: string;
@@ -71,6 +108,8 @@ export const LAYOUT_INFO: Record<LayoutId, { name: string; use: string }> = {
 /** LLM 产出的页面内容（与几何无关），由版式引擎排版 */
 export interface SlideContent {
   layout: LayoutId;
+  /** 原生 PPTX 模板模式下指定的原模板页序号（0-based） */
+  templateSlideIndex?: number;
   title: string;
   subtitle?: string;
   bullets?: string[];

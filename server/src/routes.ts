@@ -8,13 +8,14 @@ import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
 import { getLlm, getLlmByRef, providerStatus } from './llm';
 import {
-  deleteUserTemplate, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
-  savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
+  deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
+  saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
 } from './registry';
-import { exportPptx } from './export/pptx';
+import { exportDeckPptx, exportPptx } from './export/pptx';
 import { parseReference } from './refs/parse';
 import { isLibreOfficeAvailable, renderPptxToPngs } from './render/libre';
 import { extractThemeFromPptx } from './templates/pptxTheme';
+import { parseNativePptxTemplate } from './templates/pptxParser';
 import { OutlineSchema, runPhase, type GenState, type StageEnv } from './gen/runner';
 import { SAMPLE_OUTLINE } from './gen/sample';
 import { renderScenarioPrompt } from './gen/prompts';
@@ -99,7 +100,27 @@ export async function registerRoutes(app: FastifyInstance) {
   app.get('/api/templates/:id/preview', async (req, reply) => {
     const t = getTemplate((req.params as { id: string }).id);
     if (!t) return notFound(reply, '模板');
+    if (t.kind === 'native-pptx' && t.nativeSlides?.length) {
+      return {
+        id: `preview-${t.id}`,
+        title: t.name,
+        theme: t.theme,
+        templateId: t.id,
+        nativeTemplateId: t.id,
+        slides: t.nativeSlides.map((ns) => ns.slide),
+      };
+    }
     return buildDeckFromOutline(t, SAMPLE_OUTLINE, `preview-${t.id}`);
+  });
+  app.get('/api/templates/:id/source.pptx', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const t = getTemplate(id);
+    const p = getNativeTemplatePptxPath(id);
+    if (!t || !p) return notFound(reply, '原 PPTX 底包');
+    const name = `${(t.name || id).replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.pptx`;
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    reply.header('content-disposition', `attachment; filename="${id}.pptx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    return reply.send(fs.readFileSync(p));
   });
   app.put('/api/templates/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -112,7 +133,8 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete('/api/templates/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) return reply.code(400).send({ error: '模板 id 非法' });
-    return { result: deleteUserTemplate(id) };
+    const referenced = Projects.isTemplateReferenced(id);
+    return { result: deleteUserTemplate(id, referenced), preservedAssets: referenced };
   });
   app.get('/api/templates/:id/export', async (req, reply) => {
     const t = getTemplate((req.params as { id: string }).id);
@@ -121,7 +143,7 @@ export async function registerRoutes(app: FastifyInstance) {
     reply.header('content-disposition', `attachment; filename="template-${t.id}.json"`);
     return pkg;
   });
-  /** 导入：.json 模板包，或 .pptx（提取主题色与字体，基于指定基础模板的版式风格） */
+  /** 导入：.json 模板包，或 .pptx/.potx（默认原生底包深度解析，可选 theme-only 仅提配色与字体） */
   app.post('/api/templates/import', async (req, reply) => {
     const fields: Record<string, string> = {};
     let file: { name: string; buf: Buffer } | null = null;
@@ -134,11 +156,49 @@ export async function registerRoutes(app: FastifyInstance) {
       const ext = path.extname(file.name).toLowerCase();
       if (ext === '.json') return saveTemplate(JSON.parse(file.buf.toString('utf8')));
       if (ext === '.pptx' || ext === '.potx') {
-        const th = await extractThemeFromPptx(file.buf);
-        const base = getTemplate(fields.baseTemplateId) ?? getTemplate('business')!;
+        const base = getTemplate(fields.baseTemplateId) ?? getFallbackTemplate();
         const name = (fields.name || path.basename(file.name, ext)).slice(0, 40);
         const id = fields.id || `custom-${Date.now().toString(36)}`;
-        return saveTemplate({
+        const mode = fields.mode === 'theme-only' ? 'theme-only' : 'native';
+
+        if (mode === 'native') {
+          const parsed = await parseNativePptxTemplate(file.buf, id);
+          if (parsed.kind === 'native') {
+            saveNativeTemplateFiles(id, file.buf, parsed.mediaFiles);
+            const saved = saveTemplate({
+              ...base,
+              id,
+              name,
+              category: '导入',
+              description: `原生 PPTX 模板底包（来自 ${file.name}，共 ${parsed.nativeSlides.length} 页、${parsed.mediaAssets.length} 项素材）`,
+              tags: ['原生PPTX', '导入'],
+              theme: parsed.theme,
+              kind: 'native-pptx',
+              sourcePptx: `${id}.pptx`,
+              slideSize: parsed.slideSize,
+              nativeSlides: parsed.nativeSlides,
+              mediaAssets: parsed.mediaAssets,
+              builtin: undefined,
+            });
+            return { ...saved, importMode: 'native' };
+          }
+          // 0-slide .potx graceful fallback to theme-only
+          const saved = saveTemplate({
+            ...base,
+            id,
+            name,
+            category: '导入',
+            description: `从 ${file.name} 导入主题色与字体，版式风格基于「${base.name}」`,
+            tags: ['导入'],
+            theme: parsed.theme,
+            kind: 'procedural',
+            builtin: undefined,
+          });
+          return { ...saved, importMode: 'theme-only', notice: parsed.reason };
+        }
+
+        const th = await extractThemeFromPptx(file.buf);
+        const saved = saveTemplate({
           ...base,
           id,
           name,
@@ -146,8 +206,10 @@ export async function registerRoutes(app: FastifyInstance) {
           description: `从 ${file.name} 导入主题色与字体，版式风格基于「${base.name}」`,
           tags: ['导入'],
           theme: { name: th.name || name, colors: th.colors, fonts: th.fonts },
+          kind: 'procedural',
           builtin: undefined,
         });
+        return { ...saved, importMode: 'theme-only' };
       }
       return reply.code(400).send({ error: '仅支持 .json 模板包或 .pptx/.potx 文件' });
     } catch (e) {
@@ -185,10 +247,20 @@ export async function registerRoutes(app: FastifyInstance) {
     const body = (req.body ?? {}) as { brief?: unknown; title?: string; blank?: boolean; templateId?: string };
     const id = newId('p').replace('p_', 'p');
     if (body.blank) {
-      const t = getTemplate(body.templateId) ?? listTemplates()[0];
+      const t = getTemplate(body.templateId) ?? listTemplates()[0] ?? getFallbackTemplate();
       const title = body.title?.trim() || '未命名演示文稿';
       Projects.create(id, title, null);
-      const deck = buildDeckFromOutline(t, { title, slides: [{ layout: 'cover', title, subtitle: '' }] }, id);
+      let deck: Deck;
+      if (t.kind === 'native-pptx' && t.nativeSlides?.length) {
+        const coverProto = structuredClone(t.nativeSlides[0].slide);
+        coverProto.id = newId('s');
+        coverProto.elements = coverProto.elements.map((e) => ({ ...e, id: newId('e') }));
+        const titleEl = coverProto.elements.find((e) => e.role === 'title' && (e.type === 'text' || e.type === 'shape'));
+        if (titleEl && (titleEl.type === 'text' || titleEl.type === 'shape')) titleEl.text = title;
+        deck = { id, title, theme: t.theme, templateId: t.id, nativeTemplateId: t.id, slides: [coverProto] };
+      } else {
+        deck = buildDeckFromOutline(t, { title, slides: [{ layout: 'cover', title, subtitle: '' }] }, id);
+      }
       Projects.update(id, { deck, status: 'generated', templateId: t.id });
       return Projects.get(id);
     }
@@ -341,8 +413,22 @@ export async function registerRoutes(app: FastifyInstance) {
     const b = z.object({ templateId: z.string(), deck: z.any() }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: '参数错误' });
     if (!getTemplate(b.data.templateId)) return notFound(reply, '模板');
-    return { ops: applyTemplateOps(b.data.deck as Deck, b.data.templateId) };
+    try {
+      return { ops: applyTemplateOps(b.data.deck as Deck, b.data.templateId) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
   });
+  const getNativePptx = async (templateId: string) => {
+    const p = getNativeTemplatePptxPath(templateId);
+    if (!p) return null;
+    const t = getTemplate(templateId);
+    return {
+      buf: fs.readFileSync(p),
+      slideSize: t?.slideSize ? { cx: t.slideSize.cx, cy: t.slideSize.cy } : { cx: 12192000, cy: 6858000 },
+    };
+  };
+
   // ---------------- 检查 / 渲染 / 导出 ----------------
   app.post('/api/projects/:id/check', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -353,8 +439,8 @@ export async function registerRoutes(app: FastifyInstance) {
     let renders: string[] | undefined;
     let renderError: string | undefined;
     if ((req.query as { render?: string }).render === '1') {
-      const buf = await exportPptx(deck, { resolveAsset });
-      const r = await renderPptxToPngs(buf, { dpi: 48 });
+      const { buffer } = await exportDeckPptx(deck, { resolveAsset, getNativePptx });
+      const r = await renderPptxToPngs(buffer, { dpi: 48 });
       if (r.ok) renders = saveRender(id, r.pages);
       else renderError = r.error;
     }
@@ -364,11 +450,12 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);
     if (!p?.deck) return notFound(reply);
-    const buf = await exportPptx(p.deck, { resolveAsset });
+    const { buffer, warning } = await exportDeckPptx(p.deck, { resolveAsset, getNativePptx });
     const name = `${(p.deck.title || 'presentation').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.pptx`;
     reply.header('content-type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
     reply.header('content-disposition', `attachment; filename="presentation.pptx"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    return reply.send(buf);
+    if (warning) reply.header('x-pptw-export-warning', encodeURIComponent(warning));
+    return reply.send(buffer);
   });
 
   // ---------------- 版本 ----------------

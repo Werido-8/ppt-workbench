@@ -7,9 +7,10 @@
  */
 import type { Deck, EditScope, PatchOp, Slide, SlideContent, SlideElement, Template, TextElement } from '@pptw/core';
 import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow, newId, userElements, validateDeck, validateElement } from '@pptw/core';
-import { chatJson, getLlm, type ChatMessage } from '../llm';
-import { getTemplate, listTemplates } from '../registry';
+import { chatJson, getLlm, type ChatMessage, type LlmClient } from '../llm';
+import { getFallbackTemplate, getTemplate, listTemplates } from '../registry';
 import { CONTENT_RULES, LAYOUT_GUIDE, SLIDE_SCHEMA, skillBlock } from '../gen/prompts';
+import { fillSingleNativeSlide, formatNativeCatalog, matchTemplateSlide } from '../gen/nativeFill';
 import { offlineEdit } from './offlineEdit';
 
 export interface EditRequest {
@@ -60,6 +61,11 @@ function describeElement(e: SlideElement, full: boolean) {
     if (full) base.fit = e.fit;
   } else if (e.type === 'table') {
     base.rows = full ? e.rows : e.rows.slice(0, 2);
+  } else if (e.type === 'chart') {
+    base.chartKind = e.chartKind;
+    base.title = e.title;
+    base.categories = e.categories;
+    base.series = e.series;
   }
   return base;
 }
@@ -85,16 +91,18 @@ function scopeText(deck: Deck, scope: EditScope): { text: string; allowed: strin
       text: `当前页面 id：${s.id}（第 ${deck.slides.indexOf(s) + 1} 页，版式 ${s.layout ?? '自定义'}）\n选中元素（可修改）：\n${JSON.stringify(sel.map((e) => describeElement(e, true)), null, 1)}\n同页其他元素（只读，仅供理解上下文）：\n${JSON.stringify(others.map((e) => describeElement(e, false)))}`,
     };
   }
+  const nativeTpl = deck.nativeTemplateId ? getTemplate(deck.nativeTemplateId) : null;
+  const nativeHint = nativeTpl?.kind === 'native-pptx' ? `\n\n${formatNativeCatalog(nativeTpl)}` : '';
   if (scope.type === 'slide') {
     const s = deck.slides.find((x) => x.id === scope.slideId)!;
     return {
       allowed: `只能修改页面 ${s.id} 内的元素与页面属性（update_element / add_element / remove_element / update_slide / relayout_slide）。不要改动其他页面。`,
-      text: `当前页面（第 ${deck.slides.indexOf(s) + 1} 页）：\n${JSON.stringify({ id: s.id, layout: s.layout, background: s.background, notes: s.notes, elements: s.elements.map((e) => describeElement(e, true)) }, null, 1)}\n该页的内容提取（relayout_slide 可在此基础上修改）：\n${JSON.stringify(contentFromSlide(s))}`,
+      text: `当前页面（第 ${deck.slides.indexOf(s) + 1} 页）：\n${JSON.stringify({ id: s.id, layout: s.layout, background: s.background, notes: s.notes, elements: s.elements.map((e) => describeElement(e, true)) }, null, 1)}\n该页的内容提取（relayout_slide 可在此基础上修改）：\n${JSON.stringify(contentFromSlide(s))}${nativeHint}`,
     };
   }
   return {
     allowed: '可以使用全部操作。尽量做最小必要修改，保留用户未要求改动的内容。',
-    text: `整份 PPT 概要：\n标题：${deck.title}\n主题：${JSON.stringify(deck.theme)}\n可用模板：${listTemplates().map((t) => `${t.id}（${t.name}）`).join('、')}\n页面：\n${deck.slides
+    text: `整份 PPT 概要：\n标题：${deck.title}\n主题：${JSON.stringify(deck.theme)}\n可用模板：${listTemplates().filter((t) => t.kind !== 'native-pptx').map((t) => `${t.id}（${t.name}）`).join('、')}${nativeHint}\n页面：\n${deck.slides
       .map((s, i) => `${i + 1}. id=${s.id} layout=${s.layout ?? '-'} 内容=${JSON.stringify(contentFromSlide(s)).slice(0, 600)}`)
       .join('\n')}`,
   };
@@ -103,7 +111,7 @@ function scopeText(deck: Deck, scope: EditScope): { text: string; allowed: strin
 /** 把 AI 级操作展开为核心 Patch 操作 */
 export function expandOps(deck: Deck, ops: AiOp[]): PatchOp[] {
   const out: PatchOp[] = [];
-  const template = getTemplate(deck.templateId) ?? listTemplates()[0];
+  const template = getTemplate(deck.templateId) ?? listTemplates()[0] ?? getFallbackTemplate();
   for (const o of ops) {
     if (o.op === 'relayout_slide') {
       const s = deck.slides.find((x) => x.id === o.slideId);
@@ -135,22 +143,70 @@ export function expandOps(deck: Deck, ops: AiOp[]): PatchOp[] {
   return out;
 }
 
+export async function expandOpsAsync(deck: Deck, ops: AiOp[], llm: LlmClient | null): Promise<PatchOp[]> {
+  const nativeTpl = deck.nativeTemplateId ? getTemplate(deck.nativeTemplateId) : null;
+  if (!nativeTpl || nativeTpl.kind !== 'native-pptx' || !nativeTpl.nativeSlides?.length) {
+    return expandOps(deck, ops);
+  }
+  const out: PatchOp[] = [];
+  const usedCounts = new Map<number, number>();
+  for (const s of deck.slides) if (s.sourceSlideIndex !== undefined) usedCounts.set(s.sourceSlideIndex, (usedCounts.get(s.sourceSlideIndex) ?? 0) + 1);
+
+  for (const o of ops) {
+    if (o.op === 'relayout_slide') {
+      const s = deck.slides.find((x) => x.id === o.slideId);
+      if (!s || !o.content) continue;
+      const content = { ...o.content, layout: (LAYOUT_IDS as readonly string[]).includes(o.content.layout) ? o.content.layout : 'bullets' } as SlideContent;
+      const idx = matchTemplateSlide(nativeTpl, content, usedCounts);
+      const ns = await fillSingleNativeSlide(nativeTpl, idx, content, { llm, deckTitle: deck.title });
+      const freeEls = s.elements.filter((e) => !e.ooxmlId && e.source !== 'layout');
+      out.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, elements: [...ns.elements, ...freeEls], notes: content.notes ?? s.notes } });
+    } else if (o.op === 'insert_slide') {
+      if (!o.content) continue;
+      const content = { ...o.content, layout: (LAYOUT_IDS as readonly string[]).includes(o.content.layout) ? o.content.layout : 'bullets' } as SlideContent;
+      const idx = matchTemplateSlide(nativeTpl, content, usedCounts);
+      const ns = await fillSingleNativeSlide(nativeTpl, idx, content, { llm, deckTitle: deck.title });
+      out.push({ op: 'add_slide', afterSlideId: o.afterSlideId ?? null, slide: { ...ns, notes: content.notes } });
+    } else if (o.op === 'apply_template') {
+      out.push(...applyTemplateOps(deck, o.templateId));
+    } else {
+      out.push(o as PatchOp);
+    }
+  }
+  for (const o of out) {
+    if (o.op === 'add_element' && o.element) o.element = { ...o.element, id: newId('e') };
+    if (o.op === 'add_slide' && o.slide) o.slide = { ...o.slide, id: newId('s'), elements: (o.slide.elements ?? []).map((e) => ({ ...e, id: newId('e') })) };
+    if (o.op === 'replace_slide' && o.slide) {
+      const seen = new Set<string>();
+      o.slide = { ...o.slide, elements: (o.slide.elements ?? []).map((e) => (e.id && !seen.has(e.id) ? (seen.add(e.id), e) : { ...e, id: newId('e') })) };
+    }
+  }
+  return out;
+}
+
 export function applyTemplateOps(deck: Deck, templateId: string): PatchOp[] {
-  const t = getTemplate(templateId);
+  const t = getTemplate(templateId) ?? (templateId === 'default-fallback' ? getFallbackTemplate() : null);
   if (!t) return [];
+  if (t.kind === 'native-pptx') {
+    throw new Error('原生 PPTX 模板请在新建项目向导中选用');
+  }
   const ops: PatchOp[] = [
     { op: 'update_theme', set: { name: t.theme.name, colors: t.theme.colors, fonts: t.theme.fonts } },
-    { op: 'update_deck', set: { templateId: t.id, master: t.master } },
+    { op: 'update_deck', set: { templateId: t.id, nativeTemplateId: null, master: t.master } },
   ];
   let sec = 0;
   for (const s of deck.slides) {
-    if (!s.layout) continue; // 用户自建页面保持不变
+    if (!s.layout && s.sourceSlideIndex === undefined) continue; // 用户自建页面保持不变
     const c = contentFromSlide(s);
     if (!c) continue;
     if (c.layout === 'section') sec++;
     const ns = layoutSlide(t, c, { deckTitle: deck.title, sectionIndex: sec || 1 });
-    // 用户自行添加的文本框、图片等原样保留
-    ops.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, elements: [...ns.elements, ...userElements(s)], notes: s.notes } });
+    // 用户自行添加的文本框、图片等原样保留（剥离旧原生锚点）
+    const kept = userElements(s).map((e) => {
+      const { ooxmlId: _o, ooxmlOrigin: _orig, slotId: _sl, ...rest } = e;
+      return rest as SlideElement;
+    });
+    ops.push({ op: 'replace_slide', slideId: s.id, slide: { ...ns, id: s.id, elements: [...ns.elements, ...kept], notes: s.notes } });
   }
   return ops;
 }
@@ -209,7 +265,7 @@ export async function proposeEdit(req: EditRequest): Promise<EditProposal> {
   }
 
   // 展开 → 范围校验 → 只保留合规操作
-  const expanded = expandOps(deck, aiOps.filter((o) => !(scope.type !== 'deck' && (o.op === 'apply_template' || o.op === 'insert_slide'))));
+  const expanded = await expandOpsAsync(deck, aiOps.filter((o) => !(scope.type !== 'deck' && (o.op === 'apply_template' || o.op === 'insert_slide'))), llm);
   const violations = checkScope(deck, scope, expanded);
   const badIdx = new Set(violations.map((v) => v.index));
   // 结构校验：逐个试应用，产生非法元素（类型错误、外部图片地址等）的操作被拒绝

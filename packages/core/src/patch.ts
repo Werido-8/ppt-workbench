@@ -10,13 +10,14 @@ export type PatchOp =
   | { op: 'update_element'; slideId: string; elementId: string; set: Record<string, unknown> }
   | { op: 'add_element'; slideId: string; element: SlideElement; index?: number }
   | { op: 'remove_element'; slideId: string; elementId: string }
-  | { op: 'update_slide'; slideId: string; set: { background?: Slide['background']; notes?: string; layout?: string; showMaster?: boolean } }
+  | { op: 'reorder_element'; slideId: string; elementId: string; toIndex: number }
+  | { op: 'update_slide'; slideId: string; set: { background?: Slide['background']; notes?: string; layout?: string; showMaster?: boolean; transition?: Slide['transition'] | null } }
   | { op: 'replace_slide'; slideId: string; slide: Omit<Slide, 'id'> & { id?: string } }
   | { op: 'add_slide'; slide: Omit<Slide, 'id'> & { id?: string }; afterSlideId?: string | null }
   | { op: 'remove_slide'; slideId: string }
   | { op: 'move_slide'; slideId: string; toIndex: number }
   | { op: 'update_theme'; set: { name?: string; colors?: Partial<Theme['colors']>; fonts?: Partial<Theme['fonts']> } }
-  | { op: 'update_deck'; set: { title?: string; templateId?: string; master?: Deck['master'] } };
+  | { op: 'update_deck'; set: { title?: string; templateId?: string; nativeTemplateId?: string | null; master?: Deck['master'] } };
 
 export type EditScope =
   | { type: 'deck' }
@@ -29,9 +30,9 @@ export interface ScopeViolation {
   reason: string;
 }
 
-const SLIDE_SET_KEYS = new Set(['background', 'notes', 'layout', 'showMaster']);
-const SLIDE_OPS = new Set(['update_element', 'add_element', 'remove_element', 'update_slide', 'replace_slide']);
-const FORBIDDEN_SET_KEYS = new Set(['id', 'type']);
+const SLIDE_SET_KEYS = new Set(['background', 'notes', 'layout', 'showMaster', 'transition']);
+const SLIDE_OPS = new Set(['update_element', 'add_element', 'remove_element', 'reorder_element', 'update_slide', 'replace_slide']);
+const FORBIDDEN_SET_KEYS = new Set(['id', 'type', 'ooxmlId']);
 
 /** 校验操作是否越出用户选定的修改范围（服务端执行；前端应用 AI 预览前再执行一次） */
 export function checkScope(deck: Deck, scope: EditScope, ops: PatchOp[]): ScopeViolation[] {
@@ -62,7 +63,7 @@ export function checkScope(deck: Deck, scope: EditScope, ops: PatchOp[]): ScopeV
     if ('slideId' in o) {
       const s = deck.slides.find((x) => x.id === o.slideId);
       if (!s) v.push({ index, op: o.op, reason: `页面不存在 ${o.slideId}` });
-      else if ((o.op === 'update_element' || o.op === 'remove_element') && !s.elements.some((e) => e.id === o.elementId))
+      else if ((o.op === 'update_element' || o.op === 'remove_element' || o.op === 'reorder_element') && !s.elements.some((e) => e.id === o.elementId))
         v.push({ index, op: o.op, reason: `元素不存在 ${o.elementId}` });
     }
   });
@@ -159,14 +160,29 @@ export function applyPatch(input: Deck, ops: PatchOp[]): ApplyResult {
         touched.push(o.slideId);
         break;
       }
+      case 'reorder_element': {
+        const s = slideOf(o.slideId);
+        if (!s) break;
+        const from = s.elements.findIndex((e) => e.id === o.elementId);
+        if (from < 0) break;
+        const [el] = s.elements.splice(from, 1);
+        const to = Math.max(0, Math.min(o.toIndex, s.elements.length));
+        s.elements.splice(to, 0, el);
+        touched.push(o.elementId);
+        break;
+      }
       case 'update_slide': {
         const s = slideOf(o.slideId);
         if (!s) break;
         const set = o.set ?? {};
-        if ('background' in set) s.background = set.background && (set.background.color || set.background.image) ? { ...set.background } : undefined;
+        if ('background' in set) s.background = set.background && (set.background.color || set.background.image || set.background.gradient) ? { ...set.background } : undefined;
         if (typeof set.notes === 'string') s.notes = set.notes;
         if (typeof set.layout === 'string') s.layout = set.layout;
         if (typeof set.showMaster === 'boolean') s.showMaster = set.showMaster;
+        if ('transition' in set) {
+          if (!set.transition || set.transition.type === 'none') delete s.transition;
+          else s.transition = { ...set.transition };
+        }
         touched.push(s.id);
         break;
       }
@@ -213,6 +229,10 @@ export function applyPatch(input: Deck, ops: PatchOp[]): ApplyResult {
       case 'update_deck': {
         if (o.set?.title) deck.title = o.set.title;
         if (o.set?.templateId) deck.templateId = o.set.templateId;
+        if ('nativeTemplateId' in (o.set ?? {})) {
+          if (o.set.nativeTemplateId === null) delete deck.nativeTemplateId;
+          else if (typeof o.set.nativeTemplateId === 'string') deck.nativeTemplateId = o.set.nativeTemplateId;
+        }
         if (o.set?.master) deck.master = structuredClone(o.set.master);
         touched.push('deck');
         break;

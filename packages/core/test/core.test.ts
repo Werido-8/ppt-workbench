@@ -1,10 +1,50 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { applyPatch, buildDeckFromOutline, checkDeck, checkScope, contentFromSlide, diffDecks, layoutSlide, wrapLines, type Deck, type Outline, type Template } from '../src';
+import { applyPatch, buildDeckFromOutline, checkDeck, checkScope, contentFromSlide, diffDecks, isAllowedImageSrc, layoutSlide, validateDeck, wrapLines, type Deck, type Outline, type Template } from '../src';
 
 const TPL_DIR = path.resolve(import.meta.dirname, '../../../server/data/templates');
-const templates: Template[] = fs.readdirSync(TPL_DIR).map((f) => JSON.parse(fs.readFileSync(path.join(TPL_DIR, f), 'utf8')));
+const FIXTURE_TEMPLATES: Template[] = [
+  {
+    id: 'fixture-business',
+    name: '商务测试模板',
+    category: '测试',
+    description: '版式引擎单元测试模板',
+    scenarios: ['project-report'],
+    tags: ['test'],
+    version: 1,
+    theme: {
+      name: '商务蓝',
+      colors: { primary: '1F4E79', secondary: '2E75B6', accent: 'D94E1F', background: 'FFFFFF', surface: 'F5F7FA', text: '1F2937', textMuted: '6B7280', line: 'E5E7EB' },
+      fonts: { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' },
+    },
+    style: { titleAccent: 'bar', titleColor: 'text', coverStyle: 'split', cardStyle: 'outline', cardRadius: 6, sectionStyle: 'primary' },
+    master: { elements: [] },
+  },
+  {
+    id: 'fixture-minimal',
+    name: '极简测试模板',
+    category: '测试',
+    description: '极简风单元测试模板',
+    scenarios: ['project-report'],
+    tags: ['test'],
+    version: 1,
+    theme: {
+      name: '极简灰',
+      colors: { primary: '111827', secondary: '374151', accent: 'EA580C', background: 'FFFFFF', surface: 'F9FAFB', text: '111827', textMuted: '6B7280', line: 'E5E7EB' },
+      fonts: { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' },
+    },
+    style: { titleAccent: 'dot', titleColor: 'text', coverStyle: 'minimal', cardStyle: 'filled', cardRadius: 10, sectionStyle: 'tint' },
+    master: { elements: [] },
+  },
+];
+const diskTemplates: Template[] = fs.existsSync(TPL_DIR)
+  ? fs
+      .readdirSync(TPL_DIR)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(TPL_DIR, f), 'utf8')))
+  : [];
+const templates: Template[] = diskTemplates.length ? diskTemplates : FIXTURE_TEMPLATES;
 const outline: Outline = {
   title: '测试',
   slides: [
@@ -103,5 +143,140 @@ describe('文本度量', () => {
     expect(wrapLines('国家电网数字化转型', 60, 16).length).toBeGreaterThan(1);
     const l = wrapLines('hello world platform', 90, 16);
     expect(l.every((x) => !/^\S+\s\S*$/.test(x) || x.split(' ').every((w) => ['hello', 'world', 'platform', ''].includes(w)))).toBe(true);
+  });
+});
+
+describe('原生 PPTX 模型校验与安全边界', () => {
+  it('isAllowedImageSrc 允许共享模板资源 /assets/tpl-* 且拒绝跨项目或外部 URL', () => {
+    expect(isAllowedImageSrc('/assets/tpl-custom1/image1.png', 'proj_abc')).toBe(true);
+    expect(isAllowedImageSrc('/assets/proj_abc/photo.jpg', 'proj_abc')).toBe(true);
+    expect(isAllowedImageSrc('/assets/other_proj/a.png', 'proj_abc')).toBe(false);
+    expect(isAllowedImageSrc('https://evil.com/x.png', 'proj_abc')).toBe(false);
+  });
+
+  it('validateDeck 接受含渐变、阴影、虚线、连接线、圆形图片、图表与原生锚点的 Deck', () => {
+    const nativeDeck = {
+      id: 'proj_1',
+      title: '原生模板测试',
+      nativeTemplateId: 'tpl1',
+      theme: templates[0].theme,
+      slides: [
+        {
+          id: 's1',
+          sourceTemplateId: 'tpl1',
+          sourceSlideIndex: 0,
+          archetype: 'chart',
+          background: {
+            color: 'FFFFFF',
+            gradient: { type: 'linear', angle: 90, stops: [{ pos: 0, color: '2563EB' }, { pos: 1, color: '06B6D4' }] },
+          },
+          masterElements: [
+            { id: 'm1', type: 'image', x: 20, y: 20, w: 80, h: 40, src: '/assets/tpl-tpl1/logo.png' },
+          ],
+          elements: [
+            {
+              id: 'e1',
+              type: 'shape',
+              shape: 'connector',
+              ooxmlId: '10',
+              x: 100,
+              y: 100,
+              w: 200,
+              h: 2,
+              fill: null,
+              stroke: { color: '2563EB', width: 2, dash: 'dash' },
+              shadow: { color: '000000', opacity: 0.2, blur: 8, offsetX: 0, offsetY: 4 },
+            },
+            {
+              id: 'e2',
+              type: 'image',
+              ooxmlId: '11',
+              x: 400,
+              y: 120,
+              w: 200,
+              h: 200,
+              src: '/assets/tpl-tpl1/cube.png',
+              clipShape: 'ellipse',
+            },
+            {
+              id: 'e3',
+              type: 'chart',
+              ooxmlId: '12',
+              x: 100,
+              y: 260,
+              w: 500,
+              h: 300,
+              chartKind: 'column',
+              title: '季度趋势',
+              categories: ['Q1', 'Q2'],
+              series: [{ name: '实绩', values: [68, 96], color: '2563EB' }],
+            },
+          ],
+        },
+      ],
+    } as unknown as Deck;
+    expect(validateDeck(nativeDeck, 'proj_1')).toEqual([]);
+  });
+
+  it('validateDeck 拒绝非法的 chart 数据结构', () => {
+    const badDeck = {
+      id: 'proj_1',
+      title: '坏图表',
+      theme: templates[0].theme,
+      slides: [
+        {
+          id: 's1',
+          elements: [
+            { id: 'e1', type: 'chart', x: 10, y: 10, w: 300, h: 200, chartKind: 'column', categories: 'bad', series: [{ name: 's', values: ['NaN'] }] },
+          ],
+        },
+      ],
+    } as unknown as Deck;
+    expect(validateDeck(badDeck, 'proj_1').length).toBeGreaterThan(0);
+  });
+
+  it('checkScope 禁止修改元素的 ooxmlId', () => {
+    const d = buildDeckFromOutline(templates[0], outline, 'd');
+    const s = d.slides[0];
+    const el = s.elements[0];
+    const v = checkScope(d, { type: 'deck' }, [
+      { op: 'update_element', slideId: s.id, elementId: el.id, set: { ooxmlId: '999' } },
+    ]);
+    expect(v).toHaveLength(1);
+  });
+
+  it('applyPatch 的 update_deck 支持清除 nativeTemplateId 且 update_slide 保留纯渐变背景', () => {
+    const d: Deck = {
+      ...buildDeckFromOutline(templates[0], outline, 'd'),
+      nativeTemplateId: 'tpl-nat',
+    };
+    const { deck: after } = applyPatch(d, [
+      { op: 'update_deck', set: { nativeTemplateId: null, templateId: 'business' } },
+      {
+        op: 'update_slide',
+        slideId: d.slides[0].id,
+        set: { background: { gradient: { type: 'linear', angle: 90, stops: [{ pos: 0, color: '2563EB' }, { pos: 1, color: '06B6D4' }] } } },
+      },
+    ]);
+    expect(after.nativeTemplateId).toBeUndefined();
+    expect(after.slides[0].background?.gradient?.stops).toHaveLength(2);
+  });
+
+  it('reorder_element 与 update_slide.transition 正确生效并通过 validateDeck 校验', () => {
+    const d = buildDeckFromOutline(templates[0], outline, 'd');
+    const s = d.slides[3];
+    const firstId = s.elements[0].id;
+    const lastIdx = s.elements.length - 1;
+    const { deck: after } = applyPatch(d, [
+      { op: 'reorder_element', slideId: s.id, elementId: firstId, toIndex: lastIdx },
+      { op: 'update_slide', slideId: s.id, set: { transition: { type: 'push', durationMs: 600, direction: 'l' } } },
+      { op: 'update_element', slideId: s.id, elementId: firstId, set: { padding: { top: 8, right: 12, bottom: 8, left: 12 } } },
+    ]);
+    expect(after.slides[3].elements[lastIdx].id).toBe(firstId);
+    expect(after.slides[3].transition).toEqual({ type: 'push', durationMs: 600, direction: 'l' });
+    expect(validateDeck(after)).toEqual([]);
+
+    const { deck: cleared } = applyPatch(after, [{ op: 'update_slide', slideId: s.id, set: { transition: { type: 'none' } } }]);
+    expect(cleared.slides[3].transition).toBeUndefined();
   });
 });

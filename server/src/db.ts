@@ -149,6 +149,16 @@ export const Projects = {
     db.prepare('DELETE FROM assets WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   },
+  isTemplateReferenced(templateId: string): boolean {
+    const p = db
+      .prepare(`SELECT 1 FROM projects WHERE template_id = ? OR json_extract(deck_json, '$.nativeTemplateId') = ? LIMIT 1`)
+      .get(templateId, templateId);
+    if (p) return true;
+    const v = db
+      .prepare(`SELECT 1 FROM versions WHERE json_extract(deck_json, '$.nativeTemplateId') = ? LIMIT 1`)
+      .get(templateId);
+    return !!v;
+  },
 };
 
 export const Versions = {

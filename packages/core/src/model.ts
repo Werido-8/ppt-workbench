@@ -35,7 +35,77 @@ export interface Theme {
   fonts: ThemeFonts;
 }
 
-export type ElementType = 'text' | 'shape' | 'image' | 'table';
+export type ElementType = 'text' | 'shape' | 'image' | 'table' | 'chart';
+
+/** 原生 PPTX 元素初始快照：用于导出时判定是否被修改（未修改则保留原 XML 一字节不动） */
+export interface OoxmlOrigin {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation?: number;
+  text?: string;
+  src?: string;
+  fill?: ColorRef | null;
+  fillOpacity?: number;
+  strokeColor?: ColorRef | null;
+  strokeWidth?: number;
+  strokeDash?: string;
+  fontSize?: number;
+  fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  color?: ColorRef;
+  align?: TextStyle['align'];
+  valign?: TextStyle['valign'];
+  lineHeight?: number;
+  paraSpace?: number;
+  bullets?: boolean;
+  padding?: TextPadding;
+  gradientHash?: string;
+  shadowHash?: string;
+  rowsHash?: string;
+  tableStyleHash?: string;
+  chartHash?: string;
+}
+
+export type TransitionType = 'none' | 'fade' | 'push' | 'wipe' | 'cut' | 'split' | 'blinds' | 'dissolve';
+
+export interface SlideTransition {
+  type: TransitionType;
+  /** 过渡时长（毫秒，默认 500） */
+  durationMs?: number;
+  /** 方向（用于 push / wipe 等） */
+  direction?: 'l' | 'r' | 'u' | 'd';
+}
+
+export interface TextPadding {
+  top: number; // px
+  right: number; // px
+  bottom: number; // px
+  left: number; // px
+}
+
+export interface GradientStop {
+  pos: number; // 0..1
+  color: ColorRef;
+  opacity?: number; // 0..1
+}
+
+export interface GradientFill {
+  type: 'linear';
+  angle: number; // degrees, CSS/OOXML clockwise
+  stops: GradientStop[];
+}
+
+export interface ShadowSpec {
+  color: ColorRef;
+  opacity: number; // 0..1
+  blur: number; // px
+  offsetX: number; // px
+  offsetY: number; // px
+}
 
 /** 元素语义角色：帮助 AI 理解元素用途，也用于模板占位符匹配 */
 export type ElementRole =
@@ -65,6 +135,14 @@ export interface BaseElement {
   locked?: boolean;
   /** 'layout' = 由版式引擎生成（重新排版时会被重建）；缺省 = 用户添加（重新排版时原样保留） */
   source?: 'layout';
+  /** 绑定原 PPTX 页面中 <p:cNvPr id="...">（组合内为 "grpId/childId"） */
+  ooxmlId?: string;
+  /** 导入时的初始状态快照，用于导出差量判定 */
+  ooxmlOrigin?: OoxmlOrigin;
+  /** 内容槽位唯一 ID（供 AI 精准填槽） */
+  slotId?: string;
+  /** 建议最大字符数（供 AI 填槽与溢出检查） */
+  maxChars?: number;
 }
 
 export interface TextStyle {
@@ -87,20 +165,28 @@ export interface TextElement extends BaseElement {
   style: TextStyle;
   bullets?: boolean;
   fill?: ColorRef;
+  /** 文本框四向内边距（px，导出 1:1 映射为 OOXML bodyPr lIns/tIns/rIns/bIns） */
+  padding?: TextPadding;
 }
 
-export type ShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'triangle' | 'line' | 'chevron' | 'parallelogram';
+export type ShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'triangle' | 'line' | 'chevron' | 'parallelogram' | 'connector' | 'custom';
 
 export interface ShapeElement extends BaseElement {
   type: 'shape';
   shape: ShapeKind;
   fill?: ColorRef | null; // null = 无填充
   fillOpacity?: number; // 0-1
-  stroke?: { color: ColorRef; width: number } | null; // width pt
+  gradient?: GradientFill | null;
+  stroke?: { color: ColorRef; width: number; dash?: 'solid' | 'dash' | 'dot' | 'dashDot' } | null; // width pt
+  shadow?: ShadowSpec | null;
   radius?: number; // roundRect 圆角，px
+  /** 连接线端点箭头或自定义方向 */
+  connector?: { flipH?: boolean; flipV?: boolean; headEnd?: 'none' | 'arrow'; tailEnd?: 'none' | 'arrow' };
   /** 形状内文字（可选） */
   text?: string;
   style?: TextStyle;
+  /** 形状内文本四向内边距（px） */
+  padding?: TextPadding;
 }
 
 export interface ImageElement extends BaseElement {
@@ -108,6 +194,8 @@ export interface ImageElement extends BaseElement {
   /** 资源 URL（/assets/... 或 data:） */
   src: string;
   fit?: 'cover' | 'contain' | 'stretch';
+  clipShape?: 'rect' | 'ellipse' | 'roundRect';
+  shadow?: ShadowSpec | null;
   alt?: string;
 }
 
@@ -120,15 +208,42 @@ export interface TableElement extends BaseElement {
   borderColor?: ColorRef;
 }
 
-export type SlideElement = TextElement | ShapeElement | ImageElement | TableElement;
+export interface ChartSeries {
+  name: string;
+  values: number[];
+  color?: ColorRef;
+}
+
+export interface ChartElement extends BaseElement {
+  type: 'chart';
+  chartKind: 'bar' | 'column' | 'line' | 'pie' | 'other';
+  title?: string;
+  categories: string[];
+  series: ChartSeries[];
+  chartPartPath?: string;
+}
+
+export type SlideElement = TextElement | ShapeElement | ImageElement | TableElement | ChartElement;
 
 export interface Slide {
   id: string;
   /** 生成时使用的版式 id，便于"重新排版" */
   layout?: string;
-  background?: { color?: ColorRef; image?: string };
+  /** 原生 PPTX 模板溯源信息 */
+  sourceTemplateId?: string;
+  sourceSlideIndex?: number;
+  archetype?: string;
+  /** 解析时导入到 elements 的 ooxmlId 白名单（未解析的特殊节点如占位符/SmartArt/EMF 导出时不被误删） */
+  parsedOoxmlIds?: string[];
+  /** 解析时的初始背景色快照（用于判定页面背景是否被用户修改） */
+  ooxmlBgColor?: string | null;
+  background?: { color?: ColorRef; image?: string; gradient?: GradientFill };
+  /** 从 slideMaster/slideLayout 继承的只读底层图形（前端渲染在底层，整页受 showMaster 控制） */
+  masterElements?: SlideElement[];
   elements: SlideElement[];
   notes?: string;
+  /** 幻灯片切换动效（播放演示与 1:1 导出为 OOXML <p:transition> 共用） */
+  transition?: SlideTransition;
   /** 是否显示母版装饰（页眉线、页码等），默认 true */
   showMaster?: boolean;
 }
@@ -145,6 +260,8 @@ export interface Deck {
   title: string;
   theme: Theme;
   templateId?: string;
+  /** 原生 PPTX 底包模板 ID（存在时导出走 OOXML 克隆差量回写引擎） */
+  nativeTemplateId?: string;
   master?: MasterSpec;
   /** 封面/章节页使用的母版（可选，无则不画装饰） */
   slides: Slide[];

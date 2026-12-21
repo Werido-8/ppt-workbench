@@ -5,7 +5,7 @@
  */
 import type { Outline, SlideContent, Template, Theme } from '@pptw/core';
 import type { Brief } from '../db';
-import { getScenario, listTemplates } from '../registry';
+import { getFallbackTemplate, getScenario, listTemplates } from '../registry';
 
 export function offlineBrief(b: Brief): string {
   const sc = getScenario(b.scenario);
@@ -118,7 +118,8 @@ const COLOR_WORDS: [RegExp, string][] = [
 /** 离线风格匹配：关键词选基础模板 + 主色 */
 export function offlineStyle(desc: string): { base: Template; theme: Theme; reason: string } {
   const all = listTemplates();
-  const pick = (id: string) => all.find((t) => t.id === id) ?? all[0];
+  const fallback = getFallbackTemplate();
+  const pick = (id: string) => all.find((t) => t.id === id) ?? all[0] ?? fallback;
   let base = pick('business');
   if (/电力|能源|电网|新能源/.test(desc)) base = pick('power-energy');
   else if (/科技|产品|发布|互联网|深色|暗色/.test(desc)) base = pick('tech-product');

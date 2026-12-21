@@ -7,10 +7,12 @@ import type { Deck, Issue, Outline, SlideContent, Template } from '@pptw/core';
 import { LAYOUT_IDS, applyPatch, buildDeckFromOutline, checkDeck, fitFontSize } from '@pptw/core';
 import type { Brief, GenLogEntry } from '../db';
 import { chatJson, getLlm, type LlmClient } from '../llm';
-import { getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage } from '../registry';
+import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage } from '../registry';
 import { briefText, CONTENT_RULES, LAYOUT_GUIDE, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
 import { offlineBrief, offlineOutline, offlineRefSummary, offlineStyle } from './offline';
-import { exportPptx } from '../export/pptx';
+import { fillNativeDeck, formatNativeCatalog } from './nativeFill';
+import { exportDeckPptx } from '../export/pptx';
+import fs from 'node:fs';
 import { renderPptxToPngs } from '../render/libre';
 import { proposeEdit } from '../ai/edit';
 
@@ -39,6 +41,7 @@ export interface StageEnv {
 
 const SlideContentSchema: z.ZodType<SlideContent> = z.object({
   layout: z.string().transform((l) => ((LAYOUT_IDS as readonly string[]).includes(l) ? l : 'bullets')) as unknown as z.ZodType<SlideContent['layout']>,
+  templateSlideIndex: z.coerce.number().int().min(0).optional().nullable().transform((v) => (v === null ? undefined : v)),
   title: z.string().default(''),
   subtitle: z.string().optional().nullable().transform((v) => v ?? undefined),
   bullets: z.array(z.string()).optional().nullable().transform((v) => v ?? undefined),
@@ -99,12 +102,14 @@ const STAGES: Record<Stage, StageFn> = {
       return { summary: `已生成 ${st.outline.slides.length} 页大纲（离线规则模式：${st.refs.length ? '由参考资料章节抽取' : '按场景结构生成骨架，需补充内容'}）`, detail: JSON.stringify(st.outline, null, 1) };
     }
     const pages = st.brief.pageCount ?? getScenario(st.brief.scenario)?.defaultPages ?? 10;
+    const selectedTpl = getTemplate(st.brief.templateId);
+    const nativeCatalog = selectedTpl?.kind === 'native-pptx' ? `\n\n${formatNativeCatalog(selectedTpl)}` : '';
     const raw = await chatJson<Outline>(
       llm,
       [
         {
           role: 'system',
-          content: `你是企业 PPT 内容策划专家。根据需求生成 PPT 大纲，输出严格 JSON：{"title":"PPT 标题","slides":[…]}，不要输出其他文字。\n\n可用版式：\n${LAYOUT_GUIDE}\n\n${SLIDE_SCHEMA}\n\n${CONTENT_RULES}\n\n${scenarioGuide(st.brief)}${skillBlock(step.skills)}`,
+          content: `你是企业 PPT 内容策划专家。根据需求生成 PPT 大纲，输出严格 JSON：{"title":"PPT 标题","slides":[…]}，不要输出其他文字。\n\n可用版式：\n${LAYOUT_GUIDE}\n\n${SLIDE_SCHEMA}\n\n${CONTENT_RULES}\n\n${scenarioGuide(st.brief)}${nativeCatalog}${skillBlock(step.skills)}`,
         },
         {
           role: 'user',
@@ -150,7 +155,7 @@ const STAGES: Record<Stage, StageFn> = {
       },
       { temperature: 0.4 },
     );
-    const base = getTemplate(res.baseTemplateId) ?? all[0];
+    const base = getTemplate(res.baseTemplateId) ?? all[0] ?? getFallbackTemplate();
     st.template = { ...base, theme: ThemeSchema.parse(res.theme), style: StyleSchema.parse(res.style) };
     return { summary: `按描述生成自定义风格（基于「${base.name}」）：${res.reason ?? ''}`, detail: JSON.stringify({ theme: st.template.theme, style: st.template.style }, null, 1) };
   },
@@ -196,12 +201,23 @@ const STAGES: Record<Stage, StageFn> = {
     return { summary: changes.length ? `页面规划完成，调整 ${changes.length} 处` : '页面规划完成，无需调整', detail: changes.join('\n') || undefined };
   },
 
-  async generate(st) {
+  async generate(st, _step, _env, llm) {
+    const tpl = st.template!;
+    if (tpl.kind === 'native-pptx' && tpl.nativeSlides?.length) {
+      st.deck = await fillNativeDeck(tpl, st.outline!, {
+        projectId: st.projectId,
+        llm,
+        refs: st.refs,
+        images: st.images ?? [],
+      });
+      st.deck.meta = { ...(st.deck.meta ?? {}), templateName: tpl.name, generatedAt: new Date().toISOString() };
+      return { summary: `已基于原生 PPTX 模板「${tpl.name}」复用生成 ${st.deck.slides.length} 页（保留原底包视觉特效）` };
+    }
     // 把用户上传的图片依次放入图文页（没有图片则保留可替换的占位框）
     const imgs = [...(st.images ?? [])];
     for (const s of st.outline!.slides) if (s.layout === 'image-text' && !s.image?.src && imgs.length) s.image = { ...(s.image ?? {}), src: imgs.shift() };
-    st.deck = buildDeckFromOutline(st.template!, st.outline!, st.projectId);
-    st.deck.meta = { ...(st.deck.meta ?? {}), templateName: st.template!.name, generatedAt: new Date().toISOString() };
+    st.deck = buildDeckFromOutline(tpl, st.outline!, st.projectId);
+    st.deck.meta = { ...(st.deck.meta ?? {}), templateName: tpl.name, generatedAt: new Date().toISOString() };
     return { summary: `已生成 ${st.deck.slides.length} 页，共 ${st.deck.slides.reduce((n, s) => n + s.elements.length, 0)} 个可编辑元素` };
   },
 
@@ -209,7 +225,15 @@ const STAGES: Record<Stage, StageFn> = {
     st.issues = checkDeck(st.deck!);
     const parts = [`确定性检查：${st.issues.length} 个问题（高 ${st.issues.filter((i) => i.severity === 'high').length}）`];
     if (!step.skills || step.skills.includes('libreoffice-render')) {
-      const buf = await exportPptx(st.deck!, { resolveAsset: env.resolveAsset });
+      const { buffer: buf } = await exportDeckPptx(st.deck!, {
+        resolveAsset: env.resolveAsset,
+        getNativePptx: async (id) => {
+          const p = getNativeTemplatePptxPath(id);
+          if (!p) return null;
+          const t = getTemplate(id);
+          return { buf: fs.readFileSync(p), slideSize: t?.slideSize ? { cx: t.slideSize.cx, cy: t.slideSize.cy } : { cx: 12192000, cy: 6858000 } };
+        },
+      });
       const r = await renderPptxToPngs(buf, { dpi: 40, timeoutMs: 120000 });
       if (r.ok) {
         st.renders = env.saveRender(st.projectId, r.pages);
