@@ -4,6 +4,7 @@ import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { api } from '../api';
 import type { AppConfig, Pipeline, ProviderInfo, ReasoningEffort, SkillInfo } from '../api';
+import { AUTO_SAVE_OPTIONS, formatAutoSaveLabel, setAutoSaveSec, useSavePrefs } from '../editor/savePrefs';
 
 const REASONING_OPTIONS: { value: ReasoningEffort; label: string }[] = [
   { value: 'auto', label: '模型默认' },
@@ -138,6 +139,8 @@ export function Settings() {
       </div>
       {cfg.error ? <div className="err">{cfg.error.message}</div> : null}
       {cfg.data ? <Providers cfg={cfg.data} reload={cfg.reload} /> : null}
+
+      <SavePreferencesSection />
 
       <div className="section-h"><Icon name="bookOpen" size={16} className="section-h-ico" /><h2>Skills</h2></div>
       <SkillTable skills={skills.data ?? []} stages={stages} />
@@ -366,6 +369,38 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
           onSaved={() => { setModal(null); reload(); }}
         />
       ) : null}
+    </>
+  );
+}
+
+function SavePreferencesSection() {
+  const prefs = useSavePrefs();
+  return (
+    <>
+      <div className="section-h">
+        <Icon name="save" size={16} className="section-h-ico" />
+        <h2>工作台保存设置</h2>
+        <span className={`tag ${prefs.autoSaveSec > 0 ? 'ok' : ''}`}>
+          <span className="status-dot" />
+          {formatAutoSaveLabel(prefs.autoSaveSec)}
+        </span>
+      </div>
+      <div className="card routing-bar" style={{ marginTop: 0, flexWrap: 'wrap' }}>
+        <div className="routing-field" style={{ maxWidth: 360 }}>
+          <label><Icon name="save" size={13} />自动保存间隔</label>
+          <Select
+            size="sm"
+            style={{ flex: 1 }}
+            value={String(prefs.autoSaveSec)}
+            onChange={(v) => {
+              const next = setAutoSaveSec(Number(v));
+              toast(next.autoSaveSec > 0 ? `已开启：${formatAutoSaveLabel(next.autoSaveSec)}` : '已关闭自动保存（仅手动保存）');
+            }}
+            options={AUTO_SAVE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          />
+        </div>
+        <span className="small muted">存在未保存更改时离开页面会弹窗提醒确认；编辑时按 Ctrl+S 或点击顶栏「保存」可随时保存。</span>
+      </div>
     </>
   );
 }

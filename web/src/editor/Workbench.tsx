@@ -4,11 +4,12 @@ import type { Issue, SlideElement, Template } from '@pptw/core';
 import { SLIDE_H, SLIDE_W } from '@pptw/core';
 import { api, type Project } from '../api';
 import { SlideView } from '../render/SlideView';
-import { Modal, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
+import { Modal, confirmDialog, fmtTime, navigate, setBeforeNavigateGuard, toast, toastError, useAsync } from '../ui';
 import { ThemeSwitcher } from '../theme';
 import { Icon } from '../components/Icons';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { currentSlide, useEditor } from './store';
+import { formatAutoSaveLabel, useSavePrefs } from './savePrefs';
 import { Ribbon, type RibbonTab } from './Ribbon';
 import { Canvas } from './Canvas';
 import { SlideList } from './SlideList';
@@ -28,9 +29,15 @@ export function Workbench({ projectId }: { projectId: string }) {
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home');
   const [tab, setTab] = useState<'ai' | 'props' | 'check'>('ai');
   const [save, setSave] = useState<SaveState>('saved');
+  const [leaveTarget, setLeaveTarget] = useState<string | null>(null);
+  const [leavingSave, setLeavingSave] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [present, setPresent] = useState<number | null>(null);
   const [issueSlides, setIssueSlides] = useState<Set<string>>(new Set());
+  const savePrefs = useSavePrefs();
+  const saveRef = useRef<SaveState>(save);
+  saveRef.current = save;
+  const allowLeaveRef = useRef(false);
 
   // 可拖拽伸缩的底部演讲者备注栏
   const [notesOpen, setNotesOpen] = useState<boolean>(() => {
@@ -103,6 +110,9 @@ export function Workbench({ projectId }: { projectId: string }) {
         }
         setProject(p);
         updatedAt.current = p.updatedAt;
+        conflict.current = false;
+        allowLeaveRef.current = false;
+        setSave('saved');
         useEditor.getState().init(projectId, p.deck);
         const iss = (p.deck.meta?.issues as Issue[] | undefined) ?? [];
         setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)));
@@ -161,20 +171,46 @@ export function Workbench({ projectId }: { projectId: string }) {
     }
   }, [projectId]);
 
+  const saveNow = useCallback(async (): Promise<boolean> => {
+    const ok = await flush();
+    if (ok) toast('已保存');
+    return ok;
+  }, [flush]);
+
+  // 仅标记未保存状态（默认不自动保存；若在配置页设置了定时间隔，则在处于未保存状态时按固定周期自动保存）
   useEffect(() => {
     if (!dirty) return;
     setSave('dirty');
-    const t = setTimeout(() => flush(), 900);
-    return () => clearTimeout(t);
-  }, [dirty, flush]);
+  }, [dirty]);
 
   useEffect(() => {
+    if (savePrefs.autoSaveSec <= 0 || save !== 'dirty') return;
+    const t = window.setTimeout(() => {
+      void flush();
+    }, savePrefs.autoSaveSec * 1000);
+    return () => window.clearTimeout(t);
+  }, [savePrefs.autoSaveSec, save, flush]);
+
+  // 离开页面提示：覆盖关闭/刷新标签页 + 应用内路由跳转/浏览器后退
+  useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      if (save !== 'saved') e.preventDefault();
+      if (save !== 'saved') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, [save]);
+
+  useEffect(() => {
+    setBeforeNavigateGuard((targetHash) => {
+      if (allowLeaveRef.current || saveRef.current === 'saved') return true;
+      setLeaveTarget(targetHash);
+      return false;
+    });
+    return () => setBeforeNavigateGuard(null);
+  }, [projectId]);
 
   // 应用 AI 预览
   useEffect(() => {
@@ -199,10 +235,15 @@ export function Workbench({ projectId }: { projectId: string }) {
   // 快捷键
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveNow();
+        return;
+      }
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       const st = useEditor.getState();
-      const mod = e.ctrlKey || e.metaKey;
       const slide = currentSlide(st);
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -213,11 +254,6 @@ export function Workbench({ projectId }: { projectId: string }) {
       if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         st.redo();
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void flush();
         return;
       }
       if (e.key === 'Escape' && st.formatBrush) {
@@ -262,7 +298,7 @@ export function Workbench({ projectId }: { projectId: string }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [flush]);
+  }, [saveNow]);
 
   if (loadErr) {
     return (
@@ -345,9 +381,20 @@ export function Workbench({ projectId }: { projectId: string }) {
   };
 
   const exportPptx = async () => {
-    if (!(await flush())) {
-      toast(conflict.current ? '项目在其他窗口被修改，请先处理冲突再导出' : '保存失败，已取消导出');
-      return;
+    if (save !== 'saved') {
+      const ok = await confirmDialog({
+        title: '导出前保存修改',
+        message: '当前画布存在未保存更改，导出 PPTX 前需要先保存文稿。是否立即保存并继续导出？',
+        confirmText: '保存并导出',
+        cancelText: '取消',
+        danger: false,
+        icon: 'download',
+      });
+      if (!ok) return;
+      if (!(await flush())) {
+        toast(conflict.current ? '项目在其他窗口被修改，请先处理冲突再导出' : '保存失败，已取消导出');
+        return;
+      }
     }
     petTaskStart('export', '导出 PPTX', '正在打包高保真幻灯片与备注', 45);
     try {
@@ -400,8 +447,12 @@ export function Workbench({ projectId }: { projectId: string }) {
             <button
               type="button"
               className={`save-pill ${save}`}
-              onClick={() => (save === 'dirty' || save === 'error') && void flush()}
-              title={save === 'dirty' || save === 'error' ? '点击立即保存 (Ctrl+S)' : '所有更改已自动同步'}
+              onClick={() => (save === 'dirty' || save === 'error') && void saveNow()}
+              title={
+                save === 'dirty' || save === 'error'
+                  ? `点击立即保存 (Ctrl+S) · 当前策略：${formatAutoSaveLabel(savePrefs.autoSaveSec)}`
+                  : `已保存 · 当前策略：${formatAutoSaveLabel(savePrefs.autoSaveSec)}（可在配置页修改）`
+              }
             >
               <span className="save-dot" />
               <span>{saveLabel}</span>
@@ -416,6 +467,16 @@ export function Workbench({ projectId }: { projectId: string }) {
           )}
           <span className="sep" />
           <div className="wb-qat">
+            <button
+              type="button"
+              className={`btn sm ${save === 'dirty' || save === 'error' ? 'primary' : 'ghost'}`}
+              disabled={save === 'saved' || save === 'saving'}
+              onClick={() => void saveNow()}
+              title={`手动保存 (Ctrl+S) · ${formatAutoSaveLabel(savePrefs.autoSaveSec)}`}
+            >
+              <Icon name="save" size={13} />
+              保存
+            </button>
             <button className="btn sm ghost icon" disabled={!past.length || !!proposal} onClick={state.undo} title={past.length ? `撤销：${past[past.length - 1].label}（Ctrl+Z）` : '撤销 (Ctrl+Z)'}>
               <Icon name="undo" size={14} />
             </button>
@@ -580,6 +641,61 @@ export function Workbench({ projectId }: { projectId: string }) {
         />
       ) : null}
       {present !== null ? <Present start={present} onClose={() => setPresent(null)} /> : null}
+      {leaveTarget !== null ? (
+        <Modal
+          title="有未保存的修改"
+          icon="save"
+          onClose={() => !leavingSave && setLeaveTarget(null)}
+          footer={
+            <>
+              <button type="button" className="btn" disabled={leavingSave} onClick={() => setLeaveTarget(null)}>
+                <Icon name="x" size={13} />
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={leavingSave}
+                onClick={() => {
+                  const target = leaveTarget;
+                  allowLeaveRef.current = true;
+                  setLeaveTarget(null);
+                  navigate(target);
+                }}
+              >
+                <Icon name="arrowLeft" size={13} />
+                不保存离开
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={leavingSave}
+                onClick={async () => {
+                  setLeavingSave(true);
+                  const ok = await flush();
+                  setLeavingSave(false);
+                  if (!ok) return;
+                  toast('已保存');
+                  const target = leaveTarget;
+                  allowLeaveRef.current = true;
+                  setLeaveTarget(null);
+                  navigate(target);
+                }}
+              >
+                <Icon name="save" size={13} />
+                {leavingSave ? '保存中…' : '保存并离开'}
+              </button>
+            </>
+          }
+        >
+          <p className="small" style={{ margin: '0 0 8px', lineHeight: 1.6 }}>
+            当前演示文稿「<b>{deck.title}</b>」还有未保存的更改，直接离开将丢失这些修改。
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            当前保存策略：{formatAutoSaveLabel(savePrefs.autoSaveSec)}（可在「模型与流程」配置页调整）
+          </p>
+        </Modal>
+      ) : null}
     </div>
   );
 }

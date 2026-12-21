@@ -1136,7 +1136,8 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   min-width: 0;
 }
 .wb-top-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
-.wb-qat { display: inline-flex; align-items: center; gap: 1px; }
+.wb-qat { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.wb-qat .btn.sm { white-space: nowrap; }
 .wb-doc-badge {
   width: 22px;
   height: 22px;

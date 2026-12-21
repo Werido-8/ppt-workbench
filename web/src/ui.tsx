@@ -3,17 +3,44 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { Icon, type IconName } from './components/Icons';
 
-// ---------- 极简 hash 路由 ----------
+// ---------- 极简 hash 路由与离开守卫 ----------
+type NavigateGuard = (targetHash: string) => boolean;
+let navGuard: NavigateGuard | null = null;
+let lastSafeHash = typeof window !== 'undefined' ? (window.location.hash || '#/') : '#/';
+
+export function setBeforeNavigateGuard(fn: NavigateGuard | null) {
+  navGuard = fn;
+  if (typeof window !== 'undefined') lastSafeHash = window.location.hash || '#/';
+}
+
+function normalizeHash(path: string): string {
+  if (path.startsWith('#')) return path || '#/';
+  return `#${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 function subscribe(cb: () => void) {
-  window.addEventListener('hashchange', cb);
-  return () => window.removeEventListener('hashchange', cb);
+  const onHashChange = () => {
+    const cur = window.location.hash || '#/';
+    if (navGuard && cur !== lastSafeHash && !navGuard(cur)) {
+      window.history.replaceState(null, '', lastSafeHash);
+      return;
+    }
+    lastSafeHash = cur;
+    cb();
+  };
+  window.addEventListener('hashchange', onHashChange);
+  return () => window.removeEventListener('hashchange', onHashChange);
 }
 export function useRoute(): string[] {
   const hash = useSyncExternalStore(subscribe, () => window.location.hash);
   return hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
 }
 export function navigate(path: string) {
-  window.location.hash = path.startsWith('#') ? path : `#${path}`;
+  const target = normalizeHash(path);
+  const cur = window.location.hash || '#/';
+  if (navGuard && target !== cur && !navGuard(target)) return;
+  lastSafeHash = target;
+  window.location.hash = target;
 }
 
 // ---------- 提示 ----------
