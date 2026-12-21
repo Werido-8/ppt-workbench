@@ -289,4 +289,30 @@ describe('原生 PPTX 模型校验与安全边界', () => {
     const { deck: cleared } = applyPatch(after, [{ op: 'update_slide', slideId: s.id, set: { transition: { type: 'none' } } }]);
     expect(cleared.slides[3].transition).toBeUndefined();
   });
+
+  it('渲染检查：去除误报重叠与页脚小字号告警，支持错别字/重复标点检查与缺失备注提示', () => {
+    const d: Deck = {
+      id: 'd-chk',
+      title: '检查测试',
+      theme: templates[0].theme,
+      slides: [
+        {
+          id: 's1',
+          layout: 'cards',
+          elements: [
+            { id: 't1', type: 'text', x: 80, y: 120, w: 400, h: 80, text: '按排系统帐号登录，，再接再励', style: { fontSize: 16, color: '111111' } },
+            { id: 't2', type: 'text', x: 90, y: 130, w: 300, h: 60, text: '叠加标签内容', style: { fontSize: 16, color: '111111' } },
+            { id: 'foot', type: 'text', role: 'footer', x: 80, y: 680, w: 300, h: 24, text: '页脚 8.5pt 不应误报', style: { fontSize: 8.5, color: '555555' } },
+          ],
+        },
+      ],
+    };
+    const issues = checkDeck(d);
+    expect(issues.some((i) => i.code === 'small-font' && i.elementId === 'foot')).toBe(false);
+    expect(issues.some((i) => (i.code as string) === 'overlap')).toBe(false);
+    const typos = issues.filter((i) => i.code === 'typo');
+    expect(typos.length).toBeGreaterThanOrEqual(3);
+    expect(typos[0].fix).toBeDefined();
+    expect(issues.some((i) => i.code === 'missing-notes')).toBe(true);
+  });
 });

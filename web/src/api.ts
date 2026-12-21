@@ -257,7 +257,13 @@ export const api = {
   aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck, attachments?: EditAttachment[]) =>
     req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck, attachments }),
   applyTemplate: (id: string, templateId: string, deck: Deck) => req<{ ops: PatchOp[] }>('POST', `/api/projects/${id}/apply-template`, { templateId, deck }),
-  check: (id: string, deck: Deck, render = false) => req<{ issues: Issue[]; renders?: string[]; renderError?: string }>('POST', `/api/projects/${id}/check${render ? '?render=1' : ''}`, { deck }),
+  check: (id: string, deck: Deck, render = false, ai = false) => {
+    const qs = new URLSearchParams();
+    if (render) qs.set('render', '1');
+    if (ai) qs.set('ai', '1');
+    const s = qs.toString();
+    return req<{ issues: Issue[]; renders?: string[]; renderError?: string; aiIssues?: Issue[]; aiError?: string }>('POST', `/api/projects/${id}/check${s ? `?${s}` : ''}`, { deck });
+  },
   versions: (id: string) => req<{ id: number; label: string; source: string; slides: number; createdAt: string }[]>('GET', `/api/projects/${id}/versions`),
   saveVersion: (id: string, label: string, source: 'manual' | 'ai' = 'manual') => req<{ id: number }>('POST', `/api/projects/${id}/versions`, { label, source }),
   version: (id: string, vid: number) => req<Deck>('GET', `/api/projects/${id}/versions/${vid}`),

@@ -57,6 +57,39 @@ beforeAll(async () => {
             }),
           );
         }
+        if (parsed.messages[0]?.content.includes('PPT 质量与错别字检查')) {
+          return res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: JSON.stringify({
+                      issues: [
+                        {
+                          slideId: 's1',
+                          slideIndex: 0,
+                          elementId: 'e_typo',
+                          severity: 'high',
+                          code: 'typo',
+                          message: '错别字：「配电往」应为「配电网」',
+                          fix: { before: '配电往', after: '配电网' },
+                        },
+                        {
+                          slideId: 's1',
+                          slideIndex: 0,
+                          severity: 'medium',
+                          code: 'consistency',
+                          message: '标题年份「2026」与正文「2024」口径不一致',
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+          );
+        }
         return res.end(
           JSON.stringify({
             choices: [
@@ -252,5 +285,40 @@ describe('AI 模板动态精简、附件对话与推理深度配置', () => {
     expect(filled.elements.some((e) => e.name === '空胶囊')).toBe(false);
     const kept = filled.elements.find((e) => e.ooxmlId === 'ox2');
     expect(kept?.w).toBe(500);
+  });
+
+  it('支持 AI 错别字与前后口径一致性检查（POST /api/projects/:id/check?ai=1）', async () => {
+    const cr = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { blank: true, title: '错别字检查测试' },
+    });
+    const pid = cr.json().id as string;
+    const deck: Deck = {
+      id: pid,
+      title: '测试',
+      theme: {
+        name: 'T',
+        colors: { primary: '112233', secondary: '223344', accent: 'FF6600', background: 'FFFFFF', surface: 'F5F6F8', text: '111111', textMuted: '666666', line: 'DDDDDD' },
+        fonts: { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' },
+      },
+      slides: [
+        {
+          id: 's1',
+          elements: [
+            { id: 'e_typo', type: 'text', x: 80, y: 80, w: 500, h: 60, text: '配电往2026建设与2024规划', style: { fontSize: 18, color: '111111' } },
+          ],
+        },
+      ],
+    };
+    const r = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/check?ai=1`,
+      payload: { deck },
+    });
+    expect(r.statusCode).toBe(200);
+    const j = r.json();
+    expect(j.aiIssues).toHaveLength(2);
+    expect(j.aiIssues[0].fix).toEqual({ before: '配电往', after: '配电网' });
   });
 });

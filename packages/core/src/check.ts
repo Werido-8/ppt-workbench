@@ -6,14 +6,55 @@ import type { Deck, Slide, SlideElement, TextElement } from './model';
 import { SLIDE_H, SLIDE_W, resolveColor } from './model';
 import { measureOverflow } from './layouts';
 
+export interface IssueFix {
+  before: string;
+  after: string;
+}
+
 export interface Issue {
   slideId: string;
   slideIndex: number;
   elementId?: string;
   severity: 'high' | 'medium' | 'low';
-  code: 'overflow' | 'orphan' | 'out-of-bounds' | 'overlap' | 'small-font' | 'low-contrast' | 'empty' | 'placeholder';
+  code:
+    | 'overflow'
+    | 'orphan'
+    | 'out-of-bounds'
+    | 'small-font'
+    | 'low-contrast'
+    | 'empty'
+    | 'placeholder'
+    | 'typo'
+    | 'consistency'
+    | 'readability'
+    | 'missing-notes';
   message: string;
+  fix?: IssueFix;
 }
+
+const COMMON_TYPOS: [string, string][] = [
+  ['帐号', '账号'],
+  ['帐户', '账户'],
+  ['按排', '安排'],
+  ['布署', '部署'],
+  ['震憾', '震撼'],
+  ['零晨', '凌晨'],
+  ['以经', '已经'],
+  ['因该', '应该'],
+  ['再接再励', '再接再厉'],
+  ['一如即往', '一如既往'],
+  ['实事求事', '实事求是'],
+  ['迫不急待', '迫不及待'],
+  ['截止目前', '截至目前'],
+  ['其它', '其他'],
+  ['必需品', '必需品'],
+  ['必需要', '必须要'],
+  ['作好准备', '做好准备'],
+  ['反应问题', '反映问题'],
+  ['汇报总结合', '汇报总结'],
+  ['试运形', '试运行'],
+  ['配电往', '配电网'],
+];
 
 function lum(hex: string): number {
   const n = parseInt(hex.slice(0, 6), 16);
@@ -31,10 +72,34 @@ export function contrastRatio(a: string, b: string): number {
 
 const inside = (a: SlideElement, b: SlideElement) => a.x >= b.x - 2 && a.y >= b.y - 2 && a.x + a.w <= b.x + b.w + 2 && a.y + a.h <= b.y + b.h + 2;
 
-function intersect(a: SlideElement, b: SlideElement): number {
-  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-  return w > 0 && h > 0 ? w * h : 0;
+function scanTypoAndPunctuation(
+  text: string,
+  name: string,
+  elementId: string,
+  add: (i: Omit<Issue, 'slideId' | 'slideIndex'>) => void,
+) {
+  for (const [bad, good] of COMMON_TYPOS) {
+    if (bad === good) continue;
+    if (text.includes(bad)) {
+      add({
+        elementId,
+        severity: 'high',
+        code: 'typo',
+        message: `「${name}」疑似错别字：「${bad}」→「${good}」`,
+        fix: { before: bad, after: good },
+      });
+    }
+  }
+  const dupPunct = text.match(/([，。、；：！？]){2,}/);
+  if (dupPunct) {
+    add({
+      elementId,
+      severity: 'medium',
+      code: 'typo',
+      message: `「${name}」存在重复标点「${dupPunct[0]}」`,
+      fix: { before: dupPunct[0], after: dupPunct[1] },
+    });
+  }
 }
 
 /** 找到文本下方的底色：最上层的、包含该文本的有填充形状，否则页面背景 */
@@ -57,31 +122,40 @@ export function checkSlide(deck: Deck, slide: Slide, slideIndex: number): Issue[
     if (e.x < -1 || e.y < -1 || e.x + e.w > SLIDE_W + 1 || e.y + e.h > SLIDE_H + 1) {
       if (e.role !== 'decoration') add({ elementId: e.id, severity: 'high', code: 'out-of-bounds', message: `「${e.name ?? e.id}」超出页面边界` });
     }
+    if (e.type === 'shape' && e.text?.trim()) {
+      const label = e.name ?? e.id;
+      if (e.name === '图片占位' || e.text.startsWith('图片占位（可替换）')) {
+        add({ elementId: e.id, severity: 'medium', code: 'placeholder', message: `「${label}」尚未替换为真实图片` });
+      } else if (/(待补充|待填写|占位|lorem ipsum|TBD|xxx)/i.test(e.text)) {
+        add({ elementId: e.id, severity: 'high', code: 'placeholder', message: `「${label}」残留占位文字` });
+      }
+      scanTypoAndPunctuation(e.text, label, e.id, add);
+    }
   }
   for (const [e, idx] of texts) {
+    const label = e.name ?? e.id;
     if (!e.text.trim()) {
-      add({ elementId: e.id, severity: 'medium', code: 'empty', message: `「${e.name ?? e.id}」为空文本` });
+      add({ elementId: e.id, severity: 'medium', code: 'empty', message: `「${label}」为空文本` });
       continue;
     }
-    if (/(待补充|占位|lorem ipsum|xxx)/i.test(e.text)) add({ elementId: e.id, severity: 'high', code: 'placeholder', message: `「${e.name ?? e.id}」残留占位文字` });
+    if (/(待补充|待填写|占位|lorem ipsum|TBD|xxx)/i.test(e.text)) add({ elementId: e.id, severity: 'high', code: 'placeholder', message: `「${label}」残留占位文字` });
+    scanTypoAndPunctuation(e.text, label, e.id, add);
     const m = measureOverflow(e);
-    if (m.overflow) add({ elementId: e.id, severity: 'high', code: 'overflow', message: `「${e.name ?? e.id}」文字可能溢出（约 ${Math.round(m.ratio * 100)}% 高度）` });
-    if (m.orphanLines) add({ elementId: e.id, severity: 'medium', code: 'orphan', message: `「${e.name ?? e.id}」有单字/标点独占一行的风险` });
-    if (e.style.fontSize < 10) add({ elementId: e.id, severity: 'medium', code: 'small-font', message: `「${e.name ?? e.id}」字号 ${e.style.fontSize}pt 过小` });
+    if (m.overflow) add({ elementId: e.id, severity: 'high', code: 'overflow', message: `「${label}」文字可能溢出（约 ${Math.round(m.ratio * 100)}% 高度）` });
+    if (m.orphanLines) add({ elementId: e.id, severity: 'medium', code: 'orphan', message: `「${label}」有单字/标点独占一行的风险` });
+    const isCaptionZone = e.role === 'footer' || e.role === 'caption' || e.y >= SLIDE_H - 65 || e.y <= 60;
+    if (!isCaptionZone && e.style.fontSize < 9) {
+      add({ elementId: e.id, severity: 'medium', code: 'small-font', message: `「${label}」正文/标签字号 ${e.style.fontSize}pt 过小` });
+    }
     const bg = e.fill ? resolveColor(e.fill, deck.theme) : backdrop(deck, slide, e, idx);
     if (bg) {
       const cr = contrastRatio(resolveColor(e.style.color, deck.theme), bg);
-      if (cr < 3) add({ elementId: e.id, severity: 'high', code: 'low-contrast', message: `「${e.name ?? e.id}」文字与背景对比度过低（${cr.toFixed(1)}:1）` });
+      if (cr < 3) add({ elementId: e.id, severity: 'high', code: 'low-contrast', message: `「${label}」文字与背景对比度过低（${cr.toFixed(1)}:1）` });
     }
   }
-  for (let i = 0; i < texts.length; i++)
-    for (let j = i + 1; j < texts.length; j++) {
-      const [a] = texts[i];
-      const [b] = texts[j];
-      const ov = intersect(a, b);
-      if (ov > Math.min(a.w * a.h, b.w * b.h) * 0.15)
-        add({ elementId: b.id, severity: 'high', code: 'overlap', message: `「${a.name ?? a.id}」与「${b.name ?? b.id}」重叠` });
-    }
+  if (!['cover', 'closing', 'section'].includes(slide.layout ?? '') && texts.length >= 2 && !slide.notes?.trim()) {
+    add({ severity: 'low', code: 'missing-notes', message: '本页尚未填写演讲者备注/讲稿' });
+  }
   return issues;
 }
 

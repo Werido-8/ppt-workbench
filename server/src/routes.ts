@@ -20,6 +20,7 @@ import { OutlineSchema, runPhase, type GenState, type StageEnv } from './gen/run
 import { SAMPLE_OUTLINE } from './gen/sample';
 import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
+import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
@@ -634,15 +635,25 @@ export async function registerRoutes(app: FastifyInstance) {
     const deck = ((req.body as { deck?: Deck })?.deck ?? p?.deck) as Deck | undefined;
     if (!deck) return notFound(reply);
     const issues = checkDeck(deck);
+    const q = req.query as { render?: string; ai?: string };
     let renders: string[] | undefined;
     let renderError: string | undefined;
-    if ((req.query as { render?: string }).render === '1') {
+    let aiIssues: ReturnType<typeof checkDeck> | undefined;
+    let aiError: string | undefined;
+    if (q.render === '1') {
       const { buffer } = await exportDeckPptx(deck, { resolveAsset, getNativePptx });
       const r = await renderPptxToPngs(buffer, { dpi: 48 });
       if (r.ok) renders = saveRender(id, r.pages);
       else renderError = r.error;
     }
-    return { issues, renders, renderError };
+    if (q.ai === '1') {
+      try {
+        aiIssues = await checkDeckWithAi(deck);
+      } catch (e) {
+        aiError = (e as Error).message;
+      }
+    }
+    return { issues, renders, renderError, aiIssues, aiError };
   });
   app.get('/api/projects/:id/export.pptx', async (req, reply) => {
     const id = (req.params as { id: string }).id;
