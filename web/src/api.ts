@@ -88,10 +88,38 @@ export interface SkillInfo {
   description: string;
 }
 
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  type: 'openai' | 'anthropic';
+  baseUrl: string;
+  models: string[];
+  apiKeyEnv: string | null;
+  noAuth: boolean;
+  jsonMode: boolean;
+  hasKey: boolean;
+  keyPreview: string | null;
+  configured: boolean;
+}
+
+export interface SaveProviderInput {
+  id: string;
+  name?: string;
+  type: 'openai' | 'anthropic';
+  baseUrl: string;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+  apiKeyEnv?: string | null;
+  noAuth?: boolean;
+  models: string[];
+  jsonMode?: boolean;
+  setAsDefault?: boolean;
+}
+
 export interface AppConfig {
-  providers: { id: string; name: string; type: string; baseUrl: string; models: string[]; apiKeyEnv: string | null; configured: boolean }[];
+  providers: ProviderInfo[];
+  routing: Record<string, string>;
   activeModel: string | null;
-  offline: boolean;
   libreoffice: boolean;
   maxUploadMb: number;
   stages: Record<string, string>;
@@ -175,7 +203,12 @@ export async function stream(url: string, onEvent: (e: { type: string; entry?: G
 
 export const api = {
   config: () => req<AppConfig>('GET', '/api/config'),
+  saveProvider: (p: SaveProviderInput) => req<{ ok: boolean; provider: ProviderInfo; activeModel: string | null; routing: Record<string, string> }>('POST', '/api/models/providers', p),
+  deleteProvider: (id: string) => req<{ ok: boolean; activeModel: string | null; routing: Record<string, string> }>('DELETE', `/api/models/providers/${encodeURIComponent(id)}`),
+  saveRouting: (routing: Record<string, string | null>) => req<{ ok: boolean; routing: Record<string, string>; activeModel: string | null }>('PUT', '/api/models/routing', { routing }),
   testModel: (ref: string) => req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { ref }),
+  testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean }) =>
+    req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { draft }),
   templates: () => req<Template[]>('GET', '/api/templates'),
   template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
   templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),

@@ -483,7 +483,7 @@ export function Workbench({ projectId }: { projectId: string }) {
               检查
             </button>
           </div>
-          {tab === 'ai' ? <AiPanel offline={!!cfg.data?.offline} activeModel={cfg.data?.activeModel ?? null} /> : null}
+          {tab === 'ai' ? <AiPanel activeModel={cfg.data?.activeModel ?? null} /> : null}
           {tab === 'props' ? <Inspector template={template} /> : null}
           {tab === 'check' ? <CheckPanel libreoffice={!!cfg.data?.libreoffice} onIssues={(iss) => setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)))} /> : null}
         </div>

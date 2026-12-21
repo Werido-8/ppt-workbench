@@ -17,7 +17,7 @@ function Timeline({ log }: { log: GenLogEntry[] }) {
           <div className="tl-body">
             <div className="h">
               <b>{e.label}</b>
-              <span className={`tag ${e.model === '离线规则模式' ? 'warn' : 'brand'}`}>{e.model}</span>
+              {e.model ? <span className="tag brand">{e.model}</span> : null}
               {e.skills?.map((s) => (
                 <span key={s} className="tag" title="本环节使用的 Skill">
                   Skill: {s}

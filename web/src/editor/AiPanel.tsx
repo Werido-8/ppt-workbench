@@ -163,7 +163,7 @@ function AiEmptyIllustration({ scopeType }: { scopeType: EditScope['type'] }) {
   );
 }
 
-export function AiPanel({ offline, activeModel }: { offline: boolean; activeModel?: string | null }) {
+export function AiPanel({ activeModel }: { activeModel?: string | null }) {
   const state = useEditor();
   const { deck, selected, slideId, proposal, projectId } = state;
   const [mode, setMode] = useState<'auto' | EditScope['type']>('auto');
@@ -216,7 +216,7 @@ export function AiPanel({ offline, activeModel }: { offline: boolean; activeMode
     petTaskStart('ai-edit', 'AI 精改中', text.slice(0, 20), 40);
     try {
       const r = await api.aiEdit(projectId, scope, text, deck);
-      const meta = `${r.mode === 'offline' ? '离线规则引擎' : r.model ?? 'AI 模型'} · ${r.ops.length} 项增量改动${r.rejected.length ? ` · 拦截 ${r.rejected.length} 项越界` : ''}`;
+      const meta = `${r.model ?? '模型引擎'} · ${r.ops.length} 项增量改动${r.rejected.length ? ` · 拦截 ${r.rejected.length} 项越界` : ''}`;
       const rej = r.rejected.length ? `\n已拦截越界：${r.rejected.map((x) => x.reason).join('；')}` : '';
       setMsgs((m) => [...m, { role: 'ai', text: r.summary + rej, meta, opsCount: r.ops.length }]);
       const bad = new Set(checkScope(deck, scope, r.ops).map((v) => v.index));
@@ -256,10 +256,10 @@ export function AiPanel({ offline, activeModel }: { offline: boolean; activeMode
       <div className="ai-scope">
         <div className="ai-header-row">
           <div className="ai-brand-pill">
-            <span className={`ai-pulse ${offline ? 'off' : 'on'}`} />
-            <span>{offline ? '离线规则引擎' : activeModel ? activeModel.split('/').pop() : 'AI 精改就绪'}</span>
+            <span className={`ai-pulse ${activeModel ? 'on' : 'off'}`} />
+            <span>{activeModel ? activeModel.split('/').pop() : '待配置模型'}</span>
           </div>
-          {offline ? (
+          {!activeModel ? (
             <button type="button" className="ai-cfg-link" onClick={() => navigate('/settings')}>
               配置模型 →
             </button>
@@ -299,12 +299,6 @@ export function AiPanel({ offline, activeModel }: { offline: boolean; activeMode
                 </button>
               ))}
             </div>
-            {offline ? (
-              <div className="ai-offline-tip">
-                当前为离线规则模式，支持字号/配色/加粗/对齐/重排/套用模板等快捷指令；
-                <a onClick={() => navigate('/settings')} style={{ cursor: 'pointer', marginLeft: 4 }}>接入大模型解锁自由改写 →</a>
-              </div>
-            ) : null}
           </div>
         ) : (
           <>

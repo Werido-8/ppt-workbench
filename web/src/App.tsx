@@ -160,16 +160,16 @@ export function App() {
           <span className="spacer" />
           <ThemeSwitcher variant="pill" />
           {cfg.data ? (
-            cfg.data.offline ? (
-              <a href="#/settings" className="tag warn" title="未配置模型密钥：生成与修改使用确定性规则，非 AI">
-                <span className="status-dot" />
-                离线规则模式
-              </a>
-            ) : (
-              <span className="tag ok" title="当前默认模型">
+            cfg.data.activeModel ? (
+              <a href="#/settings" className="tag ok" title="点击切换或配置默认模型">
                 <span className="status-dot" />
                 {cfg.data.activeModel}
-              </span>
+              </a>
+            ) : (
+              <a href="#/settings" className="tag warn" title="点击添加模型供应商与 API 密钥">
+                <span className="status-dot" />
+                配置模型
+              </a>
             )
           ) : null}
           <a href="#/new" className="btn primary sm">

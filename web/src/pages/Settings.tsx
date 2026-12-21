@@ -2,11 +2,98 @@ import { useMemo, useState } from 'react';
 import { Modal, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
 import { api } from '../api';
-import type { AppConfig, Pipeline, SkillInfo } from '../api';
+import type { AppConfig, Pipeline, ProviderInfo, SkillInfo } from '../api';
 import './pages.css';
 
 const SRC: Record<string, string> = { workspace: '工作区已有', builtin: '内置', custom: '自定义' };
 const MODE: Record<string, string> = { instructions: '指令注入', checker: '程序检查' };
+
+interface EndpointTemplate {
+  key: string;
+  label: string;
+  id: string;
+  name: string;
+  type: 'openai' | 'anthropic';
+  baseUrl: string;
+  models: string[];
+  noAuth?: boolean;
+  jsonMode?: boolean;
+}
+
+const ENDPOINT_TEMPLATES: EndpointTemplate[] = [
+  { key: 'custom', label: '自定义', id: '', name: '', type: 'openai', baseUrl: '', models: [], jsonMode: true },
+  {
+    key: 'siliconflow',
+    label: '硅基流动',
+    id: 'siliconflow',
+    name: '硅基流动 SiliconFlow',
+    type: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    models: ['Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+    jsonMode: true,
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    id: 'deepseek',
+    name: 'DeepSeek',
+    type: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat'],
+    jsonMode: true,
+  },
+  {
+    key: 'qwen',
+    label: '通义千问',
+    id: 'qwen',
+    name: '通义千问',
+    type: 'openai',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: ['qwen-plus', 'qwen-max'],
+    jsonMode: true,
+  },
+  {
+    key: 'glm',
+    label: '智谱 GLM',
+    id: 'glm',
+    name: '智谱 GLM',
+    type: 'openai',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    models: ['glm-4-plus'],
+    jsonMode: true,
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI',
+    id: 'openai',
+    name: 'OpenAI',
+    type: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-4.1'],
+    jsonMode: true,
+  },
+  {
+    key: 'anthropic',
+    label: 'Claude',
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    type: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    models: ['claude-sonnet-4-5'],
+    jsonMode: false,
+  },
+  {
+    key: 'ollama',
+    label: 'Ollama',
+    id: 'ollama',
+    name: '本地 Ollama',
+    type: 'openai',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    models: ['qwen2.5:14b'],
+    noAuth: true,
+    jsonMode: true,
+  },
+];
 
 export function Settings() {
   const cfg = useAsync(() => api.config(), []);
@@ -21,82 +108,438 @@ export function Settings() {
         <span className="page-title-ico">
           <Icon name="navSettings" size={18} />
         </span>
-        <div className="page-title-group">
-          <h1>模型与流程</h1>
-          <span className="desc">模型供应商、Skills 技能与自动化生成流程的配置总览</span>
-        </div>
+        <h1>模型与流程</h1>
       </div>
       {cfg.error ? <div className="err">{cfg.error.message}</div> : null}
-      {cfg.data ? <Providers cfg={cfg.data} /> : null}
+      {cfg.data ? <Providers cfg={cfg.data} reload={cfg.reload} /> : null}
 
-      <div className="section-h"><Icon name="bookOpen" size={16} className="section-h-ico" /><h2>Skills（技能）</h2><span className="muted small">按阶段绑定到生成流程，指令类 Skill 注入提示词，检查类 Skill 由程序执行</span></div>
+      <div className="section-h"><Icon name="bookOpen" size={16} className="section-h-ico" /><h2>Skills</h2></div>
       <SkillTable skills={skills.data ?? []} stages={stages} />
 
-      <div className="section-h"><Icon name="workflow" size={16} className="section-h-ico" /><h2>生成流程</h2><span className="muted small">流程 = 阶段链；每个阶段可绑定 Skills</span></div>
+      <div className="section-h"><Icon name="workflow" size={16} className="section-h-ico" /><h2>生成流程</h2></div>
       <Pipelines pipelines={pipes.data ?? []} stages={stages} skills={skills.data ?? []} reload={pipes.reload} />
 
-      <div className="section-h"><Icon name="layers" size={16} className="section-h-ico" /><h2>模板 ↔ 流程 ↔ Skills 关联</h2><span className="muted small">新建 PPT 选择模板后，默认使用模板推荐的流程</span></div>
+      <div className="section-h"><Icon name="layers" size={16} className="section-h-ico" /><h2>模板与流程</h2></div>
       <Assoc templates={tpls.data ?? []} pipelines={pipes.data ?? []} skills={skills.data ?? []} />
     </div>
   );
 }
 
-function Providers({ cfg }: { cfg: AppConfig }) {
+function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
   const [res, setRes] = useState<Record<string, { loading?: boolean; ok?: boolean; text: string }>>({});
+  const [modal, setModal] = useState<{ mode: 'add' } | { mode: 'edit'; provider: ProviderInfo } | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
   const test = async (ref: string) => {
     setRes((r) => ({ ...r, [ref]: { loading: true, text: '' } }));
     try {
       const r = await api.testModel(ref);
-      setRes((x) => ({ ...x, [ref]: { ok: true, text: `连通 · ${r.ms} ms · 回复：${r.reply}` } }));
+      setRes((x) => ({ ...x, [ref]: { ok: true, text: `${r.ms} ms · ${r.reply}` } }));
     } catch (e) {
       setRes((x) => ({ ...x, [ref]: { ok: false, text: (e as Error).message } }));
     }
   };
-  const anyConfigured = cfg.providers.some((p) => p.configured);
+
+  const setRoute = async (task: string, ref: string) => {
+    try {
+      await api.saveRouting({ ...cfg.routing, [task]: ref || null });
+      toast('默认路由已更新');
+      reload();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
+  const remove = async (p: ProviderInfo) => {
+    if (!window.confirm(`确认删除供应商「${p.name}」？`)) return;
+    setBusyId(p.id);
+    try {
+      await api.deleteProvider(p.id);
+      toast(`已删除供应商「${p.name}」`);
+      reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const allModels = cfg.providers.flatMap((p) =>
+    p.models.map((m) => ({ ref: `${p.id}:${m}`, label: `${p.name} · ${m}` })),
+  );
+
   return (
     <>
       <div className="section-h" style={{ marginTop: 0 }}>
         <Icon name="cpu" size={16} className="section-h-ico" />
         <h2>模型供应商</h2>
-        <span className={`tag ${cfg.offline ? 'warn' : 'ok'}`}>{cfg.offline ? '当前：离线规则模式' : `当前模型：${cfg.activeModel}`}</span>
-        <span className={`tag ${cfg.libreoffice ? 'ok' : 'warn'}`} title="用于服务端渲染检查（PPTX → 图片）">LibreOffice {cfg.libreoffice ? '可用 ✓' : '未检测到 ✗'}</span>
+        {cfg.activeModel ? (
+          <span className="tag ok"><span className="status-dot" />{cfg.activeModel}</span>
+        ) : (
+          <span className="tag warn"><span className="status-dot" />待配置模型</span>
+        )}
+        <span className={`tag ${cfg.libreoffice ? 'ok' : 'warn'}`}>LibreOffice {cfg.libreoffice ? '✓' : '✗'}</span>
+        <div className="actions">
+          <button type="button" className="btn primary sm" onClick={() => setModal({ mode: 'add' })}>
+            <Icon name="plus" size={14} />
+            添加供应商
+          </button>
+        </div>
       </div>
-      <div className="notice info" style={{ marginBottom: 12, lineHeight: 1.7 }}>
-        API 密钥<b>只从服务端环境变量 / <span className="mono">.env</span> 读取</b>，供应商清单来自 <span className="mono">config/models.json</span>（可复制 <span className="mono">config/models.example.json</span> 后修改）；密钥不会存入浏览器，也不会经由页面传输。
-        {anyConfigured ? null : <> 目前没有任何供应商配置了密钥，平台运行在<b>离线规则模式</b>：使用确定性的规则生成大纲与页面，<b>并非 AI 生成</b>；配置密钥并重启服务后即启用模型。</>}
-        {cfg.libreoffice ? null : <> 未检测到 LibreOffice 时，「渲染检查」阶段无法生成整页渲染图，仅做元素级规则检查。</>}
-      </div>
-      <div className="card" style={{ overflow: 'auto' }}>
-        <table className="tbl">
-          <thead><tr><th>供应商</th><th>类型</th><th>Base URL</th><th>模型</th><th>密钥环境变量</th><th>已配置</th><th>连通性测试</th></tr></thead>
-          <tbody>
-            {cfg.providers.length === 0 ? <tr><td colSpan={7} className="empty">未发现供应商配置（缺少 config/models.json）</td></tr> : null}
-            {cfg.providers.map((p) => (
-              <tr key={p.id}>
-                <td><b>{p.name}</b><div className="faint mono">{p.id}</div></td>
-                <td>{p.type}</td>
-                <td className="mono" style={{ wordBreak: 'break-all' }}>{p.baseUrl}</td>
-                <td>{p.models.length ? p.models.map((m) => <div key={m} className="mono">{m}</div>) : <span className="faint">—</span>}</td>
-                <td className="mono">{p.apiKeyEnv ?? '—'}</td>
-                <td>{p.configured ? <span className="tag ok">✓ 已配置</span> : <span className="tag warn">✗ 未配置</span>}</td>
-                <td>
-                  {p.models.map((m) => {
-                    const ref = `${p.id}:${m}`;
-                    const r = res[ref];
-                    return (
-                      <div key={ref} style={{ marginBottom: 6 }}>
-                        <button className="btn sm" disabled={r?.loading} onClick={() => test(ref)}>{r?.loading ? '测试中…' : `测试 ${m}`}</button>
-                        {r && !r.loading ? <div className={`test-res ${r.ok ? '' : 'err'}`} style={r.ok ? { color: 'var(--ok)' } : undefined}>{r.ok ? '✓ ' : '✗ '}{r.text}</div> : null}
-                      </div>
-                    );
-                  })}
-                </td>
+
+      {cfg.providers.length === 0 ? (
+        <button type="button" className="provider-empty-card" onClick={() => setModal({ mode: 'add' })}>
+          <span className="provider-empty-ico"><Icon name="plus" size={20} /></span>
+          <span className="provider-empty-title">添加模型供应商</span>
+          <span className="provider-empty-tags">硅基流动 · DeepSeek · 通义千问 · OpenAI · Claude · Ollama</span>
+        </button>
+      ) : (
+        <div className="card" style={{ overflow: 'auto' }}>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>供应商</th>
+                <th>协议</th>
+                <th>Base URL</th>
+                <th>模型</th>
+                <th>密钥</th>
+                <th>操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {cfg.providers.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <b>{p.name}</b>
+                    <div className="faint mono">{p.id}</div>
+                  </td>
+                  <td><span className="tag">{p.type}</span></td>
+                  <td className="mono" style={{ wordBreak: 'break-all', maxWidth: 260 }}>{p.baseUrl}</td>
+                  <td>
+                    {p.models.map((m) => {
+                      const ref = `${p.id}:${m}`;
+                      const r = res[ref];
+                      const isDef = cfg.activeModel === ref;
+                      return (
+                        <div key={ref} className="provider-model-row">
+                          <span className="mono">{m}</span>
+                          {isDef ? (
+                            <span className="tag brand">默认</span>
+                          ) : p.configured ? (
+                            <button type="button" className="btn ghost sm" onClick={() => setRoute('default', ref)}>设为默认</button>
+                          ) : null}
+                          <button type="button" className="btn sm" disabled={r?.loading || !p.configured} onClick={() => test(ref)}>
+                            <Icon name="play" size={11} />
+                            {r?.loading ? '测试中' : '测试'}
+                          </button>
+                          {r && !r.loading ? (
+                            <span className={`test-res ${r.ok ? '' : 'err'}`} style={r.ok ? { color: 'var(--ok)', marginTop: 0 } : { marginTop: 0 }}>
+                              {r.ok ? '✓ ' : '✗ '}{r.text}
+                            </span>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </td>
+                  <td>
+                    {p.configured ? (
+                      <span className="tag ok">{p.keyPreview ?? '已配置'}</span>
+                    ) : (
+                      <span className="tag warn">未配置</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      <button type="button" className="btn sm" onClick={() => setModal({ mode: 'edit', provider: p })}>
+                        <Icon name="sliders" size={12} />
+                        编辑
+                      </button>
+                      <button type="button" className="btn danger sm" disabled={busyId === p.id} onClick={() => remove(p)}>
+                        <Icon name="trash" size={12} />
+                        删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {allModels.length > 0 ? (
+        <div className="card routing-bar">
+          <div className="routing-field">
+            <label><Icon name="cpu" size={13} />默认模型</label>
+            <select className="select sm" value={cfg.routing?.default ?? ''} onChange={(e) => setRoute('default', e.target.value)}>
+              <option value="">未选择</option>
+              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
+            </select>
+          </div>
+          <div className="routing-field">
+            <label><Icon name="sparkles" size={13} />大纲策划</label>
+            <select className="select sm" value={cfg.routing?.outline ?? ''} onChange={(e) => setRoute('outline', e.target.value)}>
+              <option value="">跟随默认</option>
+              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
+            </select>
+          </div>
+          <div className="routing-field">
+            <label><Icon name="sliders" size={13} />AI 精改</label>
+            <select className="select sm" value={cfg.routing?.edit ?? ''} onChange={(e) => setRoute('edit', e.target.value)}>
+              <option value="">跟随默认</option>
+              {allModels.map((m) => <option key={m.ref} value={m.ref}>{m.label}</option>)}
+            </select>
+          </div>
+        </div>
+      ) : null}
+
+      {modal ? (
+        <ProviderModal
+          initial={modal.mode === 'edit' ? modal.provider : null}
+          onClose={() => setModal(null)}
+          onSaved={() => { setModal(null); reload(); }}
+        />
+      ) : null}
     </>
+  );
+}
+
+function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | null; onClose: () => void; onSaved: () => void }) {
+  const isEdit = !!initial;
+  const [presetKey, setPresetKey] = useState('custom');
+  const [id, setId] = useState(initial?.id ?? '');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [type, setType] = useState<'openai' | 'anthropic'>(initial?.type ?? 'openai');
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [clearKey, setClearKey] = useState(false);
+  const [noAuth, setNoAuth] = useState(initial?.noAuth ?? false);
+  const [jsonMode, setJsonMode] = useState(initial?.jsonMode ?? true);
+  const [modelsText, setModelsText] = useState(initial?.models.join('\n') ?? '');
+  const [setAsDefault, setSetAsDefault] = useState(!isEdit);
+  const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testRes, setTestRes] = useState<{ ok: boolean; text: string } | null>(null);
+  const [err, setErr] = useState('');
+
+  const applyPreset = (tpl: EndpointTemplate) => {
+    setPresetKey(tpl.key);
+    setErr('');
+    setTestRes(null);
+    if (tpl.key === 'custom') return;
+    if (!isEdit) setId(tpl.id);
+    setName(tpl.name);
+    setType(tpl.type);
+    setBaseUrl(tpl.baseUrl);
+    setModelsText(tpl.models.join('\n'));
+    setNoAuth(Boolean(tpl.noAuth));
+    setJsonMode(tpl.jsonMode !== false);
+  };
+
+  const parsedModels = useMemo(
+    () => modelsText.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean),
+    [modelsText],
+  );
+
+  const testDraft = async () => {
+    if (!baseUrl.trim() || !parsedModels.length) {
+      setErr('请先填写 Base URL 与至少一个模型 ID');
+      return;
+    }
+    setTesting(true);
+    setTestRes(null);
+    setErr('');
+    try {
+      const r = await api.testModelDraft({
+        id: id.trim() || undefined,
+        type,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim() || undefined,
+        noAuth,
+        model: parsedModels[0],
+        jsonMode,
+      });
+      setTestRes({ ok: true, text: `连通 · ${r.ms} ms · ${r.reply}` });
+    } catch (e) {
+      setTestRes({ ok: false, text: (e as Error).message });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const save = async () => {
+    if (!id.trim() || !baseUrl.trim() || !parsedModels.length) {
+      setErr('请填写供应商 ID、Base URL 与模型 ID');
+      return;
+    }
+    if (!noAuth && !apiKey.trim() && !(isEdit && initial?.hasKey && !clearKey)) {
+      setErr('请填写 API 密钥或勾选免密本地接口');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      await api.saveProvider({
+        id: id.trim(),
+        name: name.trim() || id.trim(),
+        type,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim() || undefined,
+        clearApiKey: clearKey || undefined,
+        noAuth,
+        jsonMode,
+        models: parsedModels,
+        setAsDefault,
+      });
+      toast(`已保存供应商「${name.trim() || id.trim()}」`);
+      onSaved();
+    } catch (e) {
+      setErr((e as Error).message);
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      wide
+      icon="cpu"
+      title={isEdit ? `编辑供应商：${initial.name}` : '添加模型供应商'}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={testing || busy} onClick={testDraft}>
+            <Icon name="play" size={13} />
+            {testing ? '测试中…' : '测试连接'}
+          </button>
+          <span className="spacer" />
+          <button type="button" className="btn" onClick={onClose}>
+            <Icon name="x" size={13} />
+            取消
+          </button>
+          <button type="button" className="btn primary" disabled={busy} onClick={save}>
+            <Icon name="save" size={13} />
+            保存
+          </button>
+        </>
+      }
+    >
+      {!isEdit ? (
+        <div className="field">
+          <label><Icon name="sparkles" size={13} />端点模板</label>
+          <div className="chips">
+            {ENDPOINT_TEMPLATES.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`chip ${presetKey === t.key ? 'active' : ''}`}
+                onClick={() => applyPreset(t)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="row" style={{ gap: 12 }}>
+        <div className="field" style={{ flex: 1 }}>
+          <label><Icon name="hash" size={13} />供应商 ID</label>
+          <input
+            className="input mono"
+            disabled={isEdit}
+            placeholder="如 siliconflow / deepseek"
+            value={id}
+            onChange={(e) => { setId(e.target.value); setErr(''); }}
+          />
+        </div>
+        <div className="field" style={{ flex: 1 }}>
+          <label><Icon name="type" size={13} />显示名称</label>
+          <input
+            className="input"
+            placeholder="如 硅基流动 SiliconFlow"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div className="field" style={{ width: 170 }}>
+          <label><Icon name="sliders" size={13} />接口协议</label>
+          <select className="select" value={type} onChange={(e) => setType(e.target.value as 'openai' | 'anthropic')}>
+            <option value="openai">OpenAI 兼容</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="field">
+        <label><Icon name="compass" size={13} />Base URL</label>
+        <input
+          className="input mono"
+          placeholder="https://api.siliconflow.cn/v1"
+          value={baseUrl}
+          onChange={(e) => { setBaseUrl(e.target.value); setErr(''); }}
+        />
+      </div>
+
+      <div className="field">
+        <label><Icon name="key" size={13} />API 密钥</label>
+        <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+          <input
+            className="input mono"
+            style={{ flex: 1 }}
+            type={showKey ? 'text' : 'password'}
+            disabled={noAuth || clearKey}
+            placeholder={isEdit && initial?.hasKey ? `留空保持原密钥（${initial.keyPreview}）` : 'sk-...'}
+            value={apiKey}
+            onChange={(e) => { setApiKey(e.target.value); setErr(''); }}
+          />
+          <button type="button" className="btn" onClick={() => setShowKey((s) => !s)} title={showKey ? '隐藏密钥' : '显示密钥'}>
+            <Icon name={showKey ? 'eyeOff' : 'eye'} size={14} />
+          </button>
+        </div>
+      </div>
+
+      <div className="field">
+        <label><Icon name="cpu" size={13} />模型 ID（逗号或换行分隔）</label>
+        <textarea
+          className="textarea mono"
+          style={{ minHeight: 82 }}
+          placeholder={'Qwen/Qwen2.5-72B-Instruct\ndeepseek-ai/DeepSeek-V3'}
+          value={modelsText}
+          onChange={(e) => { setModelsText(e.target.value); setErr(''); }}
+        />
+      </div>
+
+      <div className="row" style={{ gap: 16 }}>
+        <label className="chk-label">
+          <input type="checkbox" checked={jsonMode} onChange={(e) => setJsonMode(e.target.checked)} />
+          <span>支持 JSON 模式</span>
+        </label>
+        <label className="chk-label">
+          <input type="checkbox" checked={noAuth} onChange={(e) => setNoAuth(e.target.checked)} />
+          <span>免密本地接口</span>
+        </label>
+        <label className="chk-label">
+          <input type="checkbox" checked={setAsDefault} onChange={(e) => setSetAsDefault(e.target.checked)} />
+          <span>设为默认模型</span>
+        </label>
+        {isEdit && initial?.hasKey ? (
+          <label className="chk-label">
+            <input type="checkbox" checked={clearKey} onChange={(e) => { setClearKey(e.target.checked); if (e.target.checked) setApiKey(''); }} />
+            <span>清除已存密钥</span>
+          </label>
+        ) : null}
+      </div>
+
+      {testRes ? (
+        <div className={testRes.ok ? 'test-ok-banner' : 'err'} style={{ marginTop: 10 }}>
+          {testRes.ok ? '✓ ' : '✗ '}{testRes.text}
+        </div>
+      ) : null}
+      {err ? <div className="err" style={{ marginTop: 10 }}>{err}</div> : null}
+    </Modal>
   );
 }
 
@@ -216,11 +659,6 @@ function PipelineEditor({ init, isNew, stages, skills, onClose, onSaved }: { ini
       onClose={onClose}
       footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={busy} onClick={save}><Icon name="save" size={13} />保存</button></>}
     >
-      <div className="notice info" style={{ marginBottom: 10 }}>
-        steps 为按顺序执行的阶段数组：<span className="mono">{'{ "stage": "阶段ID", "skills": ["skill-id"], "model": "供应商:模型（可选）" }'}</span>。修改 id 即另存为新流程。
-      </div>
-      <div className="small muted" style={{ marginBottom: 6 }}>可用阶段：{Object.entries(stages).map(([k, v]) => `${k}（${v}）`).join('、')}</div>
-      <div className="small muted" style={{ marginBottom: 8 }}>可用 Skills：{skills.map((s) => s.id).join('、')}</div>
       <div className="field" style={{ marginBottom: 0 }}>
         <label><Icon name="terminal" size={13} />流程定义 JSON</label>
         <textarea className="textarea mono" style={{ minHeight: 340 }} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
