@@ -61,7 +61,8 @@ export type IconName =
   | 'cpu'
   | 'workbenchMark'
   | 'eye'
-  | 'eyeOff';
+  | 'eyeOff'
+  | 'pipette';
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   const props: React.SVGProps<SVGSVGElement> = {
@@ -534,6 +535,14 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: nu
           <circle cx="6" cy="6" r="3" />
           <circle cx="6" cy="18" r="3" />
           <path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+        </svg>
+      );
+    case 'pipette':
+      return (
+        <svg {...props}>
+          <path d="m2 22 1-1h3l9-9" />
+          <path d="M3 21v-3l9-9" />
+          <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
         </svg>
       );
   }

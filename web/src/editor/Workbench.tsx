@@ -1,6 +1,6 @@
 /** PPT 工作台：顶栏 + WPS 五标签功能区 + 左侧缩略图/大纲 + 中间画布/可拖拽演讲稿/状态栏 + 右侧 AI/WPS对象属性/检查 */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { Issue, SlideElement, Template } from '@pptw/core';
+import type { Issue, PatchOp, ShapeElement, SlideElement, TableElement, Template, TextElement, TextStyle } from '@pptw/core';
 import { SLIDE_H, SLIDE_W } from '@pptw/core';
 import { api, type Project } from '../api';
 import { SlideView } from '../render/SlideView';
@@ -8,7 +8,7 @@ import { Modal, confirmDialog, fmtTime, navigate, setBeforeNavigateGuard, toast,
 import { ThemeSwitcher } from '../theme';
 import { Icon } from '../components/Icons';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
-import { currentSlide, useEditor } from './store';
+import { buildFormatBrushSet, currentSlide, extractFormatBrush, useEditor } from './store';
 import { formatAutoSaveLabel, useSavePrefs } from './savePrefs';
 import { Ribbon, type RibbonTab } from './Ribbon';
 import { Canvas } from './Canvas';
@@ -262,9 +262,83 @@ export function Workbench({ projectId }: { projectId: string }) {
       }
       if (st.proposal || !slide) return;
       const inAuxPane = !!t?.closest?.('.wb-right, .modal, .wb-notes');
-      const hasTextSelection = !window.getSelection()?.isCollapsed;
+      const hasTextSelection = (window.getSelection()?.toString().length ?? 0) > 0;
       const sel = slide.elements.filter((x) => st.selected.includes(x.id));
+      const textTargets = sel.filter(
+        (x): x is TextElement | ShapeElement | TableElement => x.type === 'text' || (x.type === 'shape' && !!x.style) || x.type === 'table',
+      );
       const key = e.key.toLowerCase();
+
+      const patchStyle = (patch: Partial<TextStyle>, label: string) => {
+        if (!textTargets.length) return;
+        st.apply(
+          textTargets.map((el) => ({ op: 'update_element', slideId: slide.id, elementId: el.id, set: { style: patch } })),
+          label,
+        );
+      };
+
+      if (mod && e.shiftKey && key === 'c' && sel.length && !inAuxPane) {
+        e.preventDefault();
+        st.setFormatBrush(extractFormatBrush(sel[0], false));
+        toast('已复制元素格式（选中目标后按 Ctrl+Shift+V 应用）');
+        return;
+      }
+      if (mod && e.shiftKey && key === 'v' && sel.length && st.formatBrush && !inAuxPane) {
+        e.preventDefault();
+        const ops: PatchOp[] = [];
+        for (const el of sel) {
+          const set = buildFormatBrushSet(el, st.formatBrush);
+          if (set) ops.push({ op: 'update_element', slideId: slide.id, elementId: el.id, set });
+        }
+        if (ops.length) {
+          st.apply(ops, '粘贴格式');
+          toast('已应用格式');
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'u') && textTargets.length && !inAuxPane) {
+        e.preventDefault();
+        const firstStyle = textTargets[0].style;
+        if (key === 'b') patchStyle({ bold: !firstStyle?.bold }, firstStyle?.bold ? '取消加粗' : '加粗');
+        else if (key === 'i') patchStyle({ italic: !firstStyle?.italic }, firstStyle?.italic ? '取消斜体' : '斜体');
+        else patchStyle({ underline: !firstStyle?.underline }, firstStyle?.underline ? '取消下划线' : '下划线');
+        return;
+      }
+
+      if (mod && !e.shiftKey && (key === 'e' || key === 'l') && textTargets.length && !inAuxPane) {
+        e.preventDefault();
+        patchStyle({ align: key === 'e' ? 'center' : 'left' }, key === 'e' ? '居中对齐' : '左对齐');
+        return;
+      }
+
+      if (mod && (e.key === ']' || e.key === '[') && !inAuxPane) {
+        if (e.shiftKey && sel.length === 1) {
+          e.preventDefault();
+          const idx = slide.elements.findIndex((x) => x.id === sel[0].id);
+          const to = e.key === ']' ? slide.elements.length - 1 : 0;
+          if (idx >= 0 && to !== idx) st.apply([{ op: 'reorder_element', slideId: slide.id, elementId: sel[0].id, toIndex: to }], to > idx ? '置于顶层' : '置于底层');
+          return;
+        }
+        if (!e.shiftKey && textTargets.length) {
+          e.preventDefault();
+          const delta = e.key === ']' ? 2 : -2;
+          st.apply(
+            textTargets.map((el) => {
+              const cur = (el.type === 'shape' ? el.style?.fontSize : el.style.fontSize) ?? 16;
+              return { op: 'update_element', slideId: slide.id, elementId: el.id, set: { style: { fontSize: Math.max(8, Math.min(200, cur + delta)) } } };
+            }),
+            delta > 0 ? '增大字号' : '减小字号',
+          );
+          return;
+        }
+      }
+
+      if (mod && key === 'a' && !inAuxPane && st.focusPane === 'canvas') {
+        e.preventDefault();
+        if (slide.elements.length) st.select(slide.elements.map((x) => x.id));
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !inAuxPane) {
         if (sel.length) {
           e.preventDefault();
@@ -345,6 +419,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           e.preventDefault();
           const c = st.clipboard.map((x) => cloneElement(x));
           st.apply(c.map((x) => ({ op: 'add_element', slideId: slide.id, element: x })), '粘贴元素');
+          st.setClipboard(c.map((x) => structuredClone(x)));
           st.select(c.map((x) => x.id));
         }
       } else if (e.key === 'PageDown' || e.key === 'PageUp') {

@@ -8,6 +8,7 @@ import { LAYOUT_IDS, LAYOUT_INFO, applyPatch, resolveColor } from '@pptw/core';
 import { api } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
+import { ColorPicker } from '../components/ColorPicker';
 import { Select } from '../components/Select';
 import { toast, toastError, useAsync } from '../ui';
 import { currentSlide, extractFormatBrush, selectedElements, useEditor } from './store';
@@ -29,7 +30,6 @@ const FONTS = [
 ];
 const SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 64];
 const LINE_HEIGHTS = [1.0, 1.15, 1.25, 1.4, 1.5, 1.75, 2.0];
-const THEME_KEYS = ['primary', 'secondary', 'accent', 'text', 'textMuted', 'surface', 'line', 'background'] as const;
 
 const TRANSITIONS: { type: TransitionType; label: string; hasDir?: boolean }[] = [
   { type: 'none', label: '无切换' },
@@ -444,28 +444,15 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
                   </span>
                 </button>
                 {menu === 'textColor' ? (
-                  <div className="rb-pop" style={{ width: 204 }}>
-                    <div className="rb-pop-title">主题字体色</div>
-                    <div className="swatches" style={{ padding: '4px 4px 6px' }}>
-                      {THEME_KEYS.map((k) => (
-                        <button
-                          key={k}
-                          type="button"
-                          className="swatch"
-                          style={{ background: `#${deck.theme.colors[k]}` }}
-                          onClick={() => {
-                            patchTextStyle({ color: `theme:${k}` }, '修改字体色');
-                            setMenu(null);
-                          }}
-                        />
-                      ))}
-                      <input
-                        type="color"
-                        value={`#${resolveColor(activeStyle?.color, deck.theme, '111111')}`}
-                        onChange={(e) => patchTextStyle({ color: e.target.value.slice(1).toUpperCase() }, '修改字体色')}
-                        style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'none' }}
-                      />
-                    </div>
+                  <div className="rb-pop" style={{ width: 256, padding: 10 }}>
+                    <div className="rb-pop-title" style={{ marginBottom: 6 }}>字体颜色 / 取色器</div>
+                    <ColorPicker
+                      mode="panel"
+                      value={activeStyle?.color}
+                      deck={deck}
+                      onChange={(v) => v && patchTextStyle({ color: v }, '修改字体色')}
+                      onClose={() => setMenu(null)}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -766,28 +753,21 @@ export function Ribbon({ activeTab, template, onInsert, onPresent, onOpenVersion
                 背景色 ▾
               </button>
               {menu === 'bgColor' && slide ? (
-                <div className="rb-pop" style={{ width: 220 }}>
-                  <div className="rb-pop-title">当前页背景颜色</div>
-                  <div className="swatches" style={{ padding: 4 }}>
-                    {THEME_KEYS.map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        className="swatch"
-                        style={{ background: `#${deck.theme.colors[k]}` }}
-                        onClick={() => {
-                          st().apply([{ op: 'update_slide', slideId: slide.id, set: { background: { color: `theme:${k}` } } }], '修改背景');
-                          setMenu(null);
-                        }}
-                      />
-                    ))}
-                    <input
-                      type="color"
-                      value={`#${resolveColor(slide.background?.color, deck.theme, 'FFFFFF')}`}
-                      onChange={(e) => st().apply([{ op: 'update_slide', slideId: slide.id, set: { background: { color: e.target.value.slice(1).toUpperCase() } } }], '修改背景')}
-                      style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'none' }}
-                    />
-                  </div>
+                <div className="rb-pop" style={{ width: 256, padding: 10 }}>
+                  <div className="rb-pop-title" style={{ marginBottom: 6 }}>当前页背景颜色 / 取色器</div>
+                  <ColorPicker
+                    mode="panel"
+                    value={slide.background?.color}
+                    deck={deck}
+                    allowNone
+                    onChange={(v) =>
+                      st().apply(
+                        [{ op: 'update_slide', slideId: slide.id, set: { background: v ? { color: v } : undefined } }],
+                        '修改背景',
+                      )
+                    }
+                    onClose={() => setMenu(null)}
+                  />
                 </div>
               ) : null}
               <button

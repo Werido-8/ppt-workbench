@@ -434,6 +434,16 @@ function TextEditor({ el, slideId, onDone }: { el: SlideElement; slideId: string
       onMouseDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation();
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'b' || k === 'i' || k === 'u') {
+            e.preventDefault();
+            const patch: Partial<TextElement['style']> =
+              k === 'b' ? { bold: !style?.bold } : k === 'i' ? { italic: !style?.italic } : { underline: !style?.underline };
+            useEditor.getState().apply([{ op: 'update_element', slideId, elementId: el.id, set: { style: patch } }], '修改文字样式');
+            return;
+          }
+        }
         if (e.key === 'Escape') onDone();
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commit();
       }}

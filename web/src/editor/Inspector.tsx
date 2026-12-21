@@ -17,6 +17,7 @@ import type {
 import { LAYOUT_INFO, resolveColor, type LayoutId } from '@pptw/core';
 import { api } from '../api';
 import { toastError, useAsync } from '../ui';
+import { ColorPicker } from '../components/ColorPicker';
 import { Select } from '../components/Select';
 import { currentSlide, useEditor } from './store';
 
@@ -51,36 +52,6 @@ function Accordion({ title, defaultOpen = true, children }: { title: string; def
         <span>{title}</span>
       </button>
       {open ? <div className="acc-body">{children}</div> : null}
-    </div>
-  );
-}
-
-function ColorPicker({ value, deck, onChange, allowNone }: { value: string | null | undefined; deck: Deck; onChange: (v: string | null) => void; allowNone?: boolean }) {
-  const hex = value ? resolveColor(value, deck.theme) : null;
-  return (
-    <div className="swatches">
-      {THEME_KEYS.map((k) => (
-        <button
-          key={k}
-          type="button"
-          className={`swatch ${value === `theme:${k}` ? 'active' : ''}`}
-          title={`主题${THEME_LABEL[k]}`}
-          style={{ background: `#${deck.theme.colors[k]}` }}
-          onClick={() => onChange(`theme:${k}`)}
-        />
-      ))}
-      <input
-        type="color"
-        value={`#${hex ?? 'FFFFFF'}`}
-        onChange={(e) => onChange(e.target.value.slice(1).toUpperCase())}
-        title="自定义颜色"
-        style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'none' }}
-      />
-      {allowNone ? (
-        <button type="button" className={`btn sm ${value ? '' : 'primary'}`} style={{ height: 22, padding: '0 7px' }} onClick={() => onChange(null)}>
-          无
-        </button>
-      ) : null}
     </div>
   );
 }
