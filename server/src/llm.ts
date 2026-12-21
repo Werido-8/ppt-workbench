@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MODEL_CONFIG_FILE } from './config';
+import { formatFetchError, proxyFetch } from './httpProxy';
 
 export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'style';
 export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
@@ -244,12 +245,26 @@ export function saveRouting(
   return { routing: { ...cfg.routing }, reasoningEffort: cfg.reasoningEffort ?? 'auto' };
 }
 
+async function netFetch(url: string, init: RequestInit): Promise<Response> {
+  let lastErr: unknown;
+  for (let i = 0; i < 2; i++) {
+    try {
+      return await proxyFetch(url, init);
+    } catch (e) {
+      lastErr = e;
+      if (init.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) throw e;
+      if (i === 0) await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  throw new Error(`网络请求失败：${formatFetchError(lastErr)}`);
+}
+
 async function fetchJson(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeoutMs / 1000}s）`)), timeoutMs);
   signal?.addEventListener('abort', () => ctrl.abort(signal.reason));
   try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    const res = await netFetch(url, { ...init, signal: ctrl.signal });
     const text = await res.text();
     if (!res.ok) throw new Error(`模型接口返回 ${res.status}: ${text.slice(0, 300)}`);
     return JSON.parse(text);
@@ -373,7 +388,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
           try {
             const url = `${base}/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse`;
-            const res = await fetch(url, { method: 'POST', headers: reqHeaders, body: JSON.stringify(body), signal: ctrl.signal });
+            const res = await netFetch(url, { method: 'POST', headers: reqHeaders, body: JSON.stringify(body), signal: ctrl.signal });
             clearTimeout(timer);
             const ctype = res.headers.get('content-type') || '';
             if (res.ok && ctype.includes('text/event-stream')) {
@@ -456,7 +471,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           o.signal?.addEventListener('abort', onAbort, { once: true });
           const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
           try {
-            const res = await fetch(`${base}/v1/messages`, {
+            const res = await netFetch(`${base}/v1/messages`, {
               method: 'POST',
               headers: reqHeaders,
               body: JSON.stringify({ ...reqBody, stream: true }),
@@ -532,7 +547,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         o.signal?.addEventListener('abort', onAbort, { once: true });
         const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
         try {
-          const res = await fetch(`${base}/chat/completions`, {
+          const res = await netFetch(`${base}/chat/completions`, {
             method: 'POST',
             headers: reqHeaders,
             body: JSON.stringify({ ...body, stream: true }),
