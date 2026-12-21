@@ -69,13 +69,14 @@ export function SlideList({ template, issueSlides, onPresentSlide, onAiSlide }: 
     <div className="wb-left">
       <div className="wb-left-head">
         <div className="seg" style={{ width: '100%' }}>
-          <button type="button" className={viewMode === 'slides' ? 'on' : ''} style={{ flex: 1 }} onClick={() => setViewMode('slides')}>
+          <button type="button" className={viewMode === 'slides' ? 'on' : ''} style={{ flex: 1.25 }} onClick={() => setViewMode('slides')}>
             <Icon name="slides" size={12} />
-            幻灯片 ({deck.slides.length})
+            <span>幻灯片</span>
+            <span className="seg-cnt">{deck.slides.length}</span>
           </button>
           <button type="button" className={viewMode === 'outline' ? 'on' : ''} style={{ flex: 1 }} onClick={() => setViewMode('outline')}>
             <Icon name="outline" size={12} />
-            大纲
+            <span>大纲</span>
           </button>
         </div>
       </div>
