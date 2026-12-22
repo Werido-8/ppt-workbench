@@ -38,7 +38,7 @@ export function splitClientSlides(slidesHtml: string): string[] {
 
 /** 为左侧单页缩略图构造轻量化零脚本 iframe srcDoc */
 export function buildSlideThumbDoc(singleSlideHtml: string, headCss = ''): string {
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}${headCss || ''}</style></head><body>${singleSlideHtml}</body></html>`;
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}${headCss || ''}</style></head><body tabindex="-1">${singleSlideHtml}</body></html>`;
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -124,6 +124,18 @@ export function buildInteractiveIframeDoc(
       box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
       transition: none;
     }
+    #pptw-select-box.editing-text {
+      border-style: dashed;
+      border-color: #059669;
+      background: rgba(5, 150, 105, 0.03);
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
+    }
+    #pptw-select-box.editing-text .pptw-drag-grip {
+      background: #059669;
+    }
+    #pptw-select-box.editing-text .pptw-handle {
+      display: none;
+    }
     .pptw-handle {
       position: absolute;
       width: 9px;
@@ -179,7 +191,7 @@ export function buildInteractiveIframeDoc(
     ${headCss || ''}
   </style>
 </head>
-<body>
+<body tabindex="-1">
   <div id="slideshow-holder">
     <div id="slideshow-wrapper">${slidesHtml}</div>
   </div>
@@ -203,7 +215,47 @@ export function buildInteractiveIframeDoc(
 
     let currentSlide = ${initIdx};
     let selectedEl = null;
+    let editingEl = null;
     let currentZoom = 1;
+    const dragGrip = selectBox.querySelector('.pptw-drag-grip');
+
+    function isEditableTextEl(el) {
+      if (!el || el.closest('svg')) return false;
+      if (el.getAttribute('data-pptw-editable') === '1') return true;
+      return TEXT_TAGS.has(el.tagName.toUpperCase());
+    }
+
+    function enterTextEdit(el) {
+      if (!el || !isEditableTextEl(el)) return;
+      if (editingEl && editingEl !== el) exitTextEdit();
+      editingEl = el;
+      el.setAttribute('contenteditable', 'true');
+      selectBox.classList.add('editing-text');
+      if (dragGrip) dragGrip.textContent = '编辑文字 · Esc 退出';
+      el.focus();
+      // 光标移到末尾
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel && sel.removeAllRanges();
+        sel && sel.addRange(range);
+      } catch {}
+    }
+
+    function exitTextEdit(keepFocusOnCanvas) {
+      if (!editingEl) return;
+      const prev = editingEl;
+      editingEl = null;
+      prev.removeAttribute('contenteditable');
+      selectBox.classList.remove('editing-text');
+      if (dragGrip) dragGrip.textContent = '⋮⋮ 拖动';
+      try { prev.blur(); } catch {}
+      if (keepFocusOnCanvas) {
+        try { window.focus(); document.body.focus(); } catch {}
+      }
+    }
     let manualZoom = null;
     let idSeq = 1;
     let inputTimer = null;
@@ -306,11 +358,13 @@ export function buildInteractiveIframeDoc(
           if (!el.getAttribute('data-pptw-el')) {
             el.setAttribute('data-pptw-el', 'el-' + (idSeq++));
           }
-          // 确保所有可读叶子文本支持原地 contentEditable
+          // 双态模型：单击仅选中元素本身（支持直接拖动与快捷键），双击才进入 contentEditable 编辑文字
           const tag = el.tagName.toUpperCase();
-          if ((tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'P' || tag === 'LI') && !el.closest('svg')) {
-            if (!el.hasAttribute('contenteditable')) {
-              el.setAttribute('contenteditable', 'true');
+          const wasEditable = el.getAttribute('contenteditable') === 'true';
+          if (wasEditable || ((tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'P' || tag === 'LI') && !el.closest('svg'))) {
+            el.setAttribute('data-pptw-editable', '1');
+            if (el !== editingEl) {
+              el.removeAttribute('contenteditable');
             }
           }
         });
@@ -319,6 +373,10 @@ export function buildInteractiveIframeDoc(
 
     function getCleanSlidesHtml() {
       const clone = wrapper.cloneNode(true);
+      clone.querySelectorAll('[data-pptw-editable="1"]').forEach((el) => {
+        el.setAttribute('contenteditable', 'true');
+        el.removeAttribute('data-pptw-editable');
+      });
       clone.querySelectorAll('[data-pptw-el]').forEach((el) => el.removeAttribute('data-pptw-el'));
       clone.querySelectorAll('[data-orig-display]').forEach((el) => el.removeAttribute('data-orig-display'));
       return clone.innerHTML.trim();
@@ -326,6 +384,14 @@ export function buildInteractiveIframeDoc(
 
     function getCleanNodeHtml(el) {
       const clone = el.cloneNode(true);
+      if (clone.getAttribute('data-pptw-editable') === '1') {
+        clone.setAttribute('contenteditable', 'true');
+        clone.removeAttribute('data-pptw-editable');
+      }
+      clone.querySelectorAll('[data-pptw-editable="1"]').forEach((n) => {
+        n.setAttribute('contenteditable', 'true');
+        n.removeAttribute('data-pptw-editable');
+      });
       clone.removeAttribute('data-pptw-el');
       clone.querySelectorAll('[data-pptw-el]').forEach((n) => n.removeAttribute('data-pptw-el'));
       return clone.outerHTML;
@@ -429,6 +495,7 @@ export function buildInteractiveIframeDoc(
 
     function notifySelection(el) {
       if (!el) {
+        exitTextEdit(false);
         selectedEl = null;
         selectBox.style.display = 'none';
         window.parent.postMessage({ type: 'pptw:clear' }, '*');
@@ -562,9 +629,9 @@ export function buildInteractiveIframeDoc(
         return;
       }
 
-      // 3) 直接拖拽画布上的非文本编辑元素（如图片、SVG、卡片）
+      // 3) 直接拖拽画布上任意未处于文字输入态的元素（含标题、段落、图片、SVG、卡片）
       const target = resolvePickTarget(raw);
-      if (target && !target.isContentEditable) {
+      if (target && target !== editingEl && !editingEl?.contains(raw)) {
         e.preventDefault();
         const wr = wrapper.getBoundingClientRect();
         const scale = wr.width > 0 ? wr.width / 1280 : (currentZoom || 1);
@@ -654,6 +721,8 @@ export function buildInteractiveIframeDoc(
       }
       const raw = e.target;
       if (raw instanceof Element && (raw.closest('#pptw-select-box'))) return;
+      if (editingEl && raw instanceof Node && editingEl.contains(raw)) return;
+      exitTextEdit(false);
       const target = resolvePickTarget(raw);
       hoverBox.style.display = 'none';
       hoverTag.style.display = 'none';
@@ -662,6 +731,21 @@ export function buildInteractiveIframeDoc(
         return;
       }
       notifySelection(target);
+      // 单击选中时主动聚焦画布文档，确保 Delete / Ctrl+C / Ctrl+V / 方向键立即生效
+      try { window.focus(); document.body.focus(); } catch {}
+    }, true);
+
+    document.addEventListener('dblclick', (e) => {
+      const raw = e.target;
+      if (!(raw instanceof Element)) return;
+      if (raw.closest('#pptw-select-box')) return;
+      const target = resolvePickTarget(raw);
+      if (target && isEditableTextEl(target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifySelection(target);
+        enterTextEdit(target);
+      }
     }, true);
 
     wrapper.addEventListener('input', () => {
@@ -683,15 +767,25 @@ export function buildInteractiveIframeDoc(
     document.addEventListener('keydown', (e) => {
       const el = e.target;
       const isMod = e.ctrlKey || e.metaKey;
-      const editing = el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+      const editing = !!editingEl || (el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'));
 
       if (e.key === 'Escape') {
+        if (editingEl) {
+          exitTextEdit(true);
+          return;
+        }
         if (editing && el.blur) {
           el.blur();
-          // 第一次 Esc 仅退出文字输入光标，保留元素选中以便直接方向键微调或删除
           return;
         }
         notifySelection(null);
+        return;
+      }
+
+      // 选中文本元素后按 Enter 快速进入编辑文字态
+      if (!editing && !isMod && e.key === 'Enter' && selectedEl && isEditableTextEl(selectedEl)) {
+        e.preventDefault();
+        enterTextEdit(selectedEl);
         return;
       }
 
@@ -984,7 +1078,7 @@ export function buildStandaloneExportHtml(slidesHtml: string, headCss = '', titl
     ${headCss || ''}
   </style>
 </head>
-<body>
+<body tabindex="-1">
   <div id="nav-controls">
     <div class="nav-pill">
       <button id="prev-slide" title="上一页">‹</button>
