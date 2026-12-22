@@ -198,7 +198,7 @@ export function buildInteractiveIframeDoc(
       position: relative;
       overflow: hidden;
     }
-    .slide-container:not(.active) {
+    html.pptw-ready .slide-container:not(.active) {
       display: none !important;
     }
 
@@ -679,6 +679,7 @@ export function buildInteractiveIframeDoc(
       if (!slides.length) return;
       currentSlide = Math.max(0, Math.min(slides.length - 1, currentSlide));
       slides.forEach((s, i) => s.classList.toggle('active', i === currentSlide));
+      document.documentElement.classList.add('pptw-ready');
       if (presentMode) applyPresentMotion(slides[currentSlide]);
       if (selectedEl && !slides[currentSlide].contains(selectedEl)) {
         notifySelection(null);
@@ -688,14 +689,15 @@ export function buildInteractiveIframeDoc(
 
     function updateScale() {
       const hs = getComputedStyle(holder);
-      const padX = parseFloat(hs.paddingLeft) + parseFloat(hs.paddingRight);
-      const padY = parseFloat(hs.paddingTop) + parseFloat(hs.paddingBottom);
-      const availW = Math.max(200, holder.clientWidth - padX);
-      const availH = Math.max(120, holder.clientHeight - padY);
+      const padX = (parseFloat(hs.paddingLeft) || 0) + (parseFloat(hs.paddingRight) || 0);
+      const padY = (parseFloat(hs.paddingTop) || 0) + (parseFloat(hs.paddingBottom) || 0);
+      const availW = Math.max(200, (holder.clientWidth || window.innerWidth || 960) - padX);
+      const availH = Math.max(120, (holder.clientHeight || window.innerHeight || 540) - padY);
       const fitScale = presentMode
         ? Math.min(availW / 1280, availH / 720)
         : Math.min(availW / 1280, availH / 720, 1.25);
       currentZoom = presentMode ? fitScale : (manualZoom !== null ? manualZoom : fitScale);
+      if (!Number.isFinite(currentZoom) || currentZoom <= 0.05) currentZoom = 0.75;
       // 使用 transform: scale 替代 CSS zoom，避免 Chromium 在小数 zoom + GPU 图层合成时丢失 img 的 -webkit-mask-image
       wrapper.style.zoom = '';
       wrapper.style.transform = 'scale(' + currentZoom + ')';
@@ -1284,10 +1286,12 @@ export function buildInteractiveIframeDoc(
       }
     });
 
-    preserveOrigDisplays();
-    assignElementIds();
+    try { preserveOrigDisplays(); } catch {}
+    try { assignElementIds(); } catch {}
     updateUi();
     updateScale();
+    requestAnimationFrame(() => { updateUi(); updateScale(); });
+    window.addEventListener('load', () => { updateUi(); updateScale(); });
     window.addEventListener('resize', updateScale);
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(updateScale).observe(holder);

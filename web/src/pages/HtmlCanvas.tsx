@@ -1974,6 +1974,26 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               {outline?.slides?.slice(slideHtmlList.length).map((olSlide, offset) => {
                 const idx = slideHtmlList.length + offset;
                 const isThisGenerating = generating && !!generatingTarget && generatingTarget.mode !== 'full' && generatingTarget.slideIndex === idx;
+                const layoutBadge =
+                  olSlide.layout === 'cover'
+                    ? '封面'
+                    : olSlide.layout === 'closing'
+                      ? '封底'
+                      : olSlide.layout === 'agenda'
+                        ? '目录'
+                        : olSlide.layout === 'section'
+                          ? '章节'
+                          : olSlide.layout === 'two-column'
+                            ? '双栏'
+                            : olSlide.layout === 'cards'
+                              ? '卡片'
+                              : olSlide.layout === 'process'
+                                ? '流程'
+                                : olSlide.layout === 'table'
+                                  ? '表格'
+                                  : olSlide.layout === 'kpi'
+                                    ? '指标'
+                                    : '内页';
                 return (
                   <div
                     key={`ol-q-${idx}`}
@@ -1991,11 +2011,19 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                     <div className="hc-thumb-num">{String(idx + 1).padStart(2, '0')}</div>
                     <div className={`hc-thumb-frame ${isThisGenerating ? 'hc-thumb-loading-frame' : 'hc-thumb-queue-frame'}`}>
                       {isThisGenerating ? <span className="hc-thumb-shimmer" aria-hidden="true" /> : null}
+                      <div className="hc-thumb-queue-head">
+                        <span className="hc-thumb-layout-tag">{layoutBadge}</span>
+                        <span className={`hc-thumb-status-pill ${isThisGenerating ? 'is-gen' : ''}`}>
+                          {isThisGenerating ? <Icon name="loader" size={10} /> : <i className="hc-thumb-dot" />}
+                          <span>{isThisGenerating ? '创作中' : '排队中'}</span>
+                        </span>
+                      </div>
                       <div className="hc-thumb-queue-title">{olSlide.title}</div>
-                      <span className="hc-thumb-loading-label">
-                        <Icon name={isThisGenerating ? 'loader' : 'fileText'} size={11} />
-                        {isThisGenerating ? '创作中…' : '大纲排队'}
-                      </span>
+                      <div className="hc-thumb-wire" aria-hidden="true">
+                        <span className="w1" />
+                        <span className="w2" />
+                      </div>
+                      {isThisGenerating ? <div className="hc-thumb-progress" aria-hidden="true"><i /></div> : null}
                     </div>
                   </div>
                 );
@@ -2086,7 +2114,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             }}
           >
             {isViewingLoadingSlide ? (
-              <div className="hc-aurora-stage">
+              <div className={`hc-aurora-stage ${html ? 'hc-aurora-overlay' : ''}`}>
                 <div className="hc-aurora-sweep" aria-hidden="true" />
                 <div className="hc-aurora-skeleton" aria-hidden="true">
                   <div className="sk-row sk-top">
@@ -2177,7 +2205,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               <iframe
                 ref={iframeRef}
                 className="hc-iframe"
-                style={isViewingLoadingSlide ? { display: 'none' } : undefined}
+                style={isViewingLoadingSlide ? { visibility: 'hidden' } : undefined}
                 title={title}
                 sandbox="allow-scripts allow-same-origin"
                 srcDoc={iframeSrcDoc}
