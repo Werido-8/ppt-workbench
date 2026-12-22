@@ -1056,27 +1056,32 @@ export async function registerRoutes(app: FastifyInstance) {
 
     try {
       send({ type: 'start' });
-      const { parsed, model } = await generateHtmlCanvasSlides({
+      const { parsed, model, action, focusSlideIndex } = await generateHtmlCanvasSlides({
         project: p,
         prompt: b.data.prompt,
         currentHtml: b.data.currentHtml,
         currentHeadCss: b.data.currentHeadCss,
+        prevMessages: p.htmlDeck?.messages,
+        prevSlideCount: p.htmlDeck?.slideCount,
         extraImageUrls: b.data.extraImageUrls,
         signal: ac.signal,
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
       });
 
-      const assistantReply = b.data.currentHtml
-        ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页），点击任意文字或元素均可直接编辑或发起局部精改。`
-        : `已为你生成 ${parsed.slideCount} 页可编辑 HTML 演示幻灯片「${parsed.title}」，点击任意文字或元素均可直接精改。`;
+      const assistantReply =
+        action === 'append'
+          ? `已为你追加新页面，当前共 ${parsed.slideCount} 页。`
+          : b.data.currentHtml
+            ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
+            : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
 
-      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply);
+      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply, action);
       Projects.update(id, {
         htmlDeck: nextHtmlDeck,
         title: parsed.title || p.title,
         status: 'generated',
       });
-      send({ type: 'result', data: nextHtmlDeck });
+      send({ type: 'result', data: { ...nextHtmlDeck, focusSlideIndex } });
     } catch (e) {
       if (!ac.signal.aborted) {
         send({ type: 'error', message: (e as Error).message || '生成失败' });
@@ -1123,25 +1128,79 @@ export async function registerRoutes(app: FastifyInstance) {
     const b = z
       .object({
         title: z.string().min(1).max(120).optional(),
-        html: z.string().min(1).max(1200000),
-        headCss: z.string().max(150000).optional(),
+        html: z.string().min(1).max(1600000),
+        headCss: z.string().max(200000).optional(),
         slideCount: z.number().int().min(1).max(100).optional(),
         messages: z.array(z.any()).max(60).optional(),
+        recordVersion: z
+          .object({
+            action: z.enum(['patch', 'restore', 'generate', 'append']),
+            prompt: z.string().max(2000),
+            summary: z.string().max(120),
+            images: z.array(z.string()).max(6).optional(),
+          })
+          .optional(),
       })
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
     const nowIso = new Date().toISOString();
     const prev = p.htmlDeck;
+    const prevVersions = prev?.versions ?? [];
+    let versions = prevVersions;
+    let activeVersionId = prev?.activeVersionId;
+    if (b.data.recordVersion) {
+      const nextNum = (prevVersions[prevVersions.length - 1]?.version ?? 0) + 1;
+      const vid = `v-${Date.now().toString(36)}-${nextNum}`;
+      versions = [
+        ...prevVersions,
+        {
+          id: vid,
+          version: nextNum,
+          action: b.data.recordVersion.action,
+          prompt: b.data.recordVersion.prompt,
+          summary: b.data.recordVersion.summary,
+          ...(b.data.recordVersion.images?.length ? { images: b.data.recordVersion.images } : {}),
+          html: b.data.html,
+          headCss: b.data.headCss ?? prev?.headCss,
+          slideCount: b.data.slideCount ?? prev?.slideCount ?? 1,
+          model: prev?.model,
+          at: nowIso,
+        },
+      ].slice(-30);
+      activeVersionId = vid;
+    }
     const next = {
       title: b.data.title ?? prev?.title ?? p.title,
       html: b.data.html,
       headCss: b.data.headCss ?? prev?.headCss,
       slideCount: b.data.slideCount ?? prev?.slideCount ?? 1,
       messages: b.data.messages ?? prev?.messages ?? [],
+      versions,
+      activeVersionId,
       model: prev?.model,
       updatedAt: nowIso,
     };
     const updatedAt = Projects.update(id, { htmlDeck: next, title: next.title, status: 'generated' });
+    return { ok: true, updatedAt, htmlDeck: next };
+  });
+
+  app.post('/api/projects/:id/canvas/versions/:vid/restore', async (req, reply) => {
+    const { id, vid } = req.params as { id: string; vid: string };
+    const p = Projects.get(id);
+    const prev = p?.htmlDeck;
+    if (!p || !prev) return notFound(reply);
+    const target = (prev.versions ?? []).find((v) => v.id === vid);
+    if (!target) return notFound(reply, '历史版本');
+    const nowIso = new Date().toISOString();
+    const next = {
+      ...prev,
+      html: target.html,
+      headCss: target.headCss,
+      slideCount: target.slideCount,
+      activeVersionId: target.id,
+      updatedAt: nowIso,
+    };
+    const updatedAt = Projects.update(id, { htmlDeck: next, status: 'generated' });
     return { ok: true, updatedAt, htmlDeck: next };
   });
 

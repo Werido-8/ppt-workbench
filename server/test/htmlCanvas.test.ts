@@ -100,6 +100,62 @@ describe('Gemini 同款 AI 直出 HTML 幻灯片画布闭环', () => {
     expect(parsed.slideCount).toBe(2);
     expect(parsed.headCss).toContain('.x{color:red}');
     expect(parsed.slidesHtml).not.toContain('<script');
+
+    // 未闭合围栏也能干净剥离，绝不泄漏 ```html 到画面
+    const unclosed = parseHtmlSlides('```html\n<div class="slide-container" id="slide2"><h1>第二页</h1></div>');
+    expect(unclosed.slidesHtml).not.toContain('```');
+    expect(unclosed.slideCount).toBe(1);
+  });
+
+  it('追加第二页走增量拼接、自动记录 V1/V2 版本流水线并支持一键回退', async () => {
+    const { detectAppendIntent } = await import('../src/gen/htmlSlideCanvas');
+    expect(detectAppendIntent('我需要继续生成第二页，参考这个图吧', true)).toBe(true);
+    expect(detectAppendIntent('重新生成整份幻灯片', true)).toBe(false);
+
+    const cr = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { brief: { topic: '流水线版本测试' } },
+    });
+    const pid = cr.json().id as string;
+
+    // V1: 首次生成
+    const g1 = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/canvas/generate`,
+      payload: { prompt: '生成第一页本体介绍' },
+    });
+    expect(g1.statusCode).toBe(200);
+    const p1 = (await app.inject({ method: 'GET', url: `/api/projects/${pid}` })).json();
+    expect(p1.htmlDeck.versions).toHaveLength(1);
+    const v1Id = p1.htmlDeck.versions[0].id as string;
+
+    // V2: 追加第二页（增量模式，不重写第一页）
+    const g2 = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/canvas/generate`,
+      payload: {
+        prompt: '继续生成第二页，展示业务价值',
+        currentHtml: p1.htmlDeck.html,
+        currentHeadCss: p1.htmlDeck.headCss,
+      },
+    });
+    expect(g2.statusCode).toBe(200);
+    expect(g2.body).toContain('"focusSlideIndex":1');
+
+    const p2 = (await app.inject({ method: 'GET', url: `/api/projects/${pid}` })).json();
+    expect(p2.htmlDeck.slideCount).toBe(2);
+    expect(p2.htmlDeck.versions).toHaveLength(2);
+    expect(p2.htmlDeck.versions[1].action).toBe('append');
+
+    // 回退至 V1
+    const rest = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/canvas/versions/${v1Id}/restore`,
+    });
+    expect(rest.statusCode).toBe(200);
+    expect(rest.json().htmlDeck.slideCount).toBe(1);
+    expect(rest.json().htmlDeck.activeVersionId).toBe(v1Id);
   });
 
   it('直出流式生成 -> 任意元素局部 Patch -> 原地保存 -> 转入工作台 Deck -> 导出可编辑 PPTX', async () => {

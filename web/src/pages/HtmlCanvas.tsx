@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type HtmlCanvasMessage, type HtmlDeckState, type Project } from '../api';
+import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type Project } from '../api';
 import { Icon } from '../components/Icons';
 import { convertHtmlSlidesToDeck } from '../canvas/htmlToDeck';
 import { buildInteractiveIframeDoc, buildStandaloneExportHtml } from '../canvas/iframeShell';
-import { navigate, toast, toastError } from '../ui';
+import { fmtTime, navigate, toast, toastError } from '../ui';
 
 interface SelectedElState {
   slideIndex: number;
@@ -52,21 +52,27 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [slideCount, setSlideCount] = useState(0);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [messages, setMessages] = useState<HtmlCanvasMessage[]>([]);
+  const [versions, setVersions] = useState<HtmlCanvasVersion[]>([]);
+  const [activeVersionId, setActiveVersionId] = useState<string | undefined>(undefined);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [modelLabel, setModelLabel] = useState<string | null>(null);
 
   // iframe 重载触发器：仅全量生成或 Undo/Redo 时递增，避免原地改字/热更新闪屏
   const [docEpoch, setDocEpoch] = useState(0);
   const docHtmlRef = useRef({ html: '', headCss: '' });
+  const initSlideRef = useRef(0);
+  const pendingPatchMetaRef = useRef<{ instruction: string; label: string; images?: string[] } | null>(null);
 
   // Undo / Redo 历史栈
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
 
-  // 生成流状态
+  // 生成流状态（思考过程默认收起，保持画面极简高级）
   const [generating, setGenerating] = useState(false);
   const [streamThought, setStreamThought] = useState('');
   const [streamChars, setStreamChars] = useState(0);
-  const [showThought, setShowThought] = useState(true);
+  const [showThought, setShowThought] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const thoughtBoxRef = useRef<HTMLPreElement>(null);
 
@@ -124,26 +130,35 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   }, [historyIdx]);
 
   const schedulePersist = useCallback(
-    (nextHtml: string, nextCss: string, nextCount: number, nextTitle?: string) => {
+    (
+      nextHtml: string,
+      nextCss: string,
+      nextCount: number,
+      nextTitle?: string,
+      recordVersion?: { action: 'patch' | 'restore' | 'generate' | 'append'; prompt: string; summary: string; images?: string[] },
+    ) => {
       setSavedFlag(false);
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(async () => {
         setSaving(true);
         try {
-          await api.canvasSave(projectId, {
+          const saved = await api.canvasSave(projectId, {
             title: nextTitle ?? latestStateRef.current.title,
             html: nextHtml,
             headCss: nextCss,
             slideCount: nextCount,
             messages: latestStateRef.current.messages,
+            ...(recordVersion ? { recordVersion } : {}),
           });
+          if (saved.htmlDeck?.versions) setVersions(saved.htmlDeck.versions);
+          if (saved.htmlDeck?.activeVersionId) setActiveVersionId(saved.htmlDeck.activeVersionId);
           setSavedFlag(true);
         } catch {
           /* ignore transient save error */
         } finally {
           setSaving(false);
         }
-      }, 500);
+      }, recordVersion ? 80 : 500);
     },
     [projectId],
   );
@@ -163,7 +178,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setSelected(null);
       setStreamThought('');
       setStreamChars(0);
-      setShowThought(true);
+      setShowThought(false);
 
       const optimisticUser: HtmlCanvasMessage = {
         id: `m-local-${Date.now()}`,
@@ -197,12 +212,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               completed = true;
               const res = ev.data as HtmlDeckState;
               const nextCss = res.headCss || '';
+              const nextFocus = typeof res.focusSlideIndex === 'number' ? Math.max(0, Math.min((res.slideCount || 1) - 1, res.focusSlideIndex)) : 0;
               setTitle(res.title || 'AI 直出幻灯片');
               setHtml(res.html);
               setHeadCss(nextCss);
               setSlideCount(res.slideCount || 1);
-              setCurrentSlide(0);
+              setCurrentSlide(nextFocus);
+              initSlideRef.current = nextFocus;
               setMessages(res.messages ?? []);
+              if (res.versions) setVersions(res.versions);
+              if (res.activeVersionId) setActiveVersionId(res.activeVersionId);
               if (res.model) setModelLabel(res.model);
               docHtmlRef.current = { html: res.html, headCss: nextCss };
               setDocEpoch((n) => n + 1);
@@ -243,8 +262,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           setHeadCss(css);
           setSlideCount(p.htmlDeck.slideCount || 1);
           setMessages(p.htmlDeck.messages ?? []);
+          setVersions(p.htmlDeck.versions ?? []);
+          setActiveVersionId(p.htmlDeck.activeVersionId);
           setModelLabel(p.htmlDeck.model ?? null);
           docHtmlRef.current = { html: p.htmlDeck.html, headCss: css };
+          initSlideRef.current = 0;
           setDocEpoch((n) => n + 1);
           setHistory([{ html: p.htmlDeck.html, headCss: css, slideCount: p.htmlDeck.slideCount || 1 }]);
           setHistoryIdx(0);
@@ -337,7 +359,22 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         setSlideCount(nextCount);
         docHtmlRef.current = { html: msg.slidesHtml, headCss: latestStateRef.current.headCss };
         pushHistory({ html: msg.slidesHtml, headCss: latestStateRef.current.headCss, slideCount: nextCount });
-        schedulePersist(msg.slidesHtml, latestStateRef.current.headCss, nextCount);
+        const patchMeta = msg.reason === 'patch' ? pendingPatchMetaRef.current : null;
+        if (patchMeta) pendingPatchMetaRef.current = null;
+        schedulePersist(
+          msg.slidesHtml,
+          latestStateRef.current.headCss,
+          nextCount,
+          undefined,
+          patchMeta
+            ? {
+                action: 'patch',
+                prompt: patchMeta.instruction,
+                summary: `精改「${patchMeta.label}」· ${nextCount} 页`,
+                images: patchMeta.images,
+              }
+            : undefined,
+        );
       }
     };
     window.addEventListener('message', onMessage);
@@ -348,7 +385,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const iframeSrcDoc = useMemo(() => {
     if (!docHtmlRef.current.html) return '';
     return buildInteractiveIframeDoc(docHtmlRef.current.html, docHtmlRef.current.headCss, {
-      activeIndex: currentSlide,
+      activeIndex: initSlideRef.current,
       darkBackdrop: darkStage,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -453,6 +490,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         instruction: patchInput.trim(),
         extraImageUrls,
       });
+      pendingPatchMetaRef.current = {
+        instruction: patchInput.trim(),
+        label: selected.label,
+        ...(extraImageUrls.length ? { images: extraImageUrls } : {}),
+      };
       sendToIframe({
         type: 'pptw:apply-patch',
         mode: res.mode,
@@ -593,6 +635,32 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     return { left, top, width: popW };
   }, [selected]);
 
+  const handleRestoreVersion = async (ver: HtmlCanvasVersion) => {
+    if (generating || restoringId) return;
+    setRestoringId(ver.id);
+    try {
+      const res = await api.canvasRestoreVersion(projectId, ver.id);
+      const nextCss = res.htmlDeck.headCss || '';
+      setHtml(res.htmlDeck.html);
+      setHeadCss(nextCss);
+      setSlideCount(res.htmlDeck.slideCount || 1);
+      setActiveVersionId(res.htmlDeck.activeVersionId);
+      if (res.htmlDeck.versions) setVersions(res.htmlDeck.versions);
+      const nextIdx = Math.min(currentSlide, Math.max(0, (res.htmlDeck.slideCount || 1) - 1));
+      setCurrentSlide(nextIdx);
+      initSlideRef.current = nextIdx;
+      setSelected(null);
+      docHtmlRef.current = { html: res.htmlDeck.html, headCss: nextCss };
+      setDocEpoch((n) => n + 1);
+      pushHistory({ html: res.htmlDeck.html, headCss: nextCss, slideCount: res.htmlDeck.slideCount || 1 });
+      toast(`已回退至 V${ver.version}`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
 
@@ -633,6 +701,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         </div>
       ) : null}
 
+      {/* 主画布 + 可展开的创作流水线版本面板 */}
+      <div className={`hc-workspace ${timelineOpen && !fullscreen ? 'with-timeline' : ''}`}>
       {/* 中央主预览与编辑卡片（1:1 对标 Gemini Canvas 卡片） */}
       <div className={`hc-card ${darkStage ? 'dark-stage' : ''}`}>
         <div className="hc-card-head">
@@ -669,6 +739,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             <span className={`hc-save-dot ${saving ? 'saving' : savedFlag ? 'saved' : ''}`} title={saving ? '保存中…' : savedFlag ? '已保存至本地项目' : '有未保存修改'}>
               <Icon name={saving ? 'loader' : 'check'} size={14} />
             </span>
+
+            <button
+              type="button"
+              className={`hc-pipeline-btn ${timelineOpen ? 'active' : ''}`}
+              onClick={() => setTimelineOpen((v) => !v)}
+              title="查看创作流水线与历史版本回退"
+            >
+              <Icon name="history" size={14} />
+              <span>流水线{versions.length ? ` (${versions.length})` : ''}</span>
+            </button>
 
             <button type="button" className="hc-icon-btn" onClick={handleUndo} disabled={!canUndo || generating} title="撤销">
               <Icon name="undo" size={16} />
@@ -756,19 +836,56 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </div>
           ) : null}
 
-          {/* 生成中毛玻璃流光占位（复刻截图 2、3） */}
+          {/* 生成中：Gemini 级极光流光骨架 + 弹性跃动光球 Loading + 默认收起的思考过程 */}
           {generating ? (
-            <div className="hc-shimmer-stage">
-              <div className="hc-shimmer-overlay">
-                <div className="hc-gen-badge">
-                  <span className="hc-wave" aria-hidden="true"><i /><i /><i /></span>
+            <div className="hc-aurora-stage">
+              <div className="hc-aurora-sweep" aria-hidden="true" />
+              <div className="hc-aurora-skeleton" aria-hidden="true">
+                <div className="sk-row sk-top">
+                  <div className="sk-col-lg">
+                    <span className="sk-bar w30" />
+                    <span className="sk-bar h26 w75" />
+                    <span className="sk-bar w90" />
+                  </div>
+                  <div className="sk-col-sm">
+                    <span className="sk-bar w55" />
+                    <span className="sk-bar w85" />
+                    <span className="sk-bar w70" />
+                  </div>
+                </div>
+                <div className="sk-row sk-mid">
+                  <div className="sk-card" />
+                  <div className="sk-card" />
+                  <div className="sk-card" />
+                </div>
+                <div className="sk-row sk-foot">
+                  <span className="sk-bar h16 w65" />
+                </div>
+              </div>
+
+              <div className="hc-loader-center">
+                <div className="hc-orb-loader" aria-hidden="true">
+                  <div className="hc-orb-col"><i className="hc-orb o1" /><em className="hc-orb-shadow s1" /></div>
+                  <div className="hc-orb-col"><i className="hc-orb o2" /><em className="hc-orb-shadow s2" /></div>
+                  <div className="hc-orb-col"><i className="hc-orb o3" /><em className="hc-orb-shadow s3" /></div>
+                </div>
+                <div className="hc-loader-pill">
                   <span>
                     {streamChars > 0
-                      ? `正在呈现幻灯片视觉与布局…`
+                      ? '正在雕琢幻灯片视觉与布局…'
                       : streamThought
-                        ? '正在构思画面结构与视觉细节…'
+                        ? '正在构思画面结构与细节…'
                         : '正在解析参考资料并启动创作…'}
                   </span>
+                  {streamThought ? (
+                    <button
+                      type="button"
+                      className="hc-thought-toggle"
+                      onClick={() => setShowThought((v) => !v)}
+                    >
+                      {showThought ? '收起思考' : '查看思考'}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="hc-stop-btn"
@@ -781,15 +898,9 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                     停止
                   </button>
                 </div>
-                {streamThought ? (
+                {streamThought && showThought ? (
                   <div className="hc-thought-card">
-                    <div className="hc-thought-head" onClick={() => setShowThought((v) => !v)}>
-                      <span>推理与构图过程</span>
-                      <span>{showThought ? '收起' : '展开'}</span>
-                    </div>
-                    {showThought ? (
-                      <pre ref={thoughtBoxRef} className="hc-thought-body">{streamThought}</pre>
-                    ) : null}
+                    <pre ref={thoughtBoxRef} className="hc-thought-body">{streamThought}</pre>
                   </div>
                 ) : null}
               </div>
@@ -880,6 +991,73 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </div>
           ) : null}
         </div>
+      </div>
+
+      {/* 右侧创作流水线与版本回退面板 */}
+      {timelineOpen && !fullscreen ? (
+        <aside className="hc-pipeline-drawer" aria-label="创作流水线与版本控制">
+          <div className="hc-pipe-head">
+            <div className="hc-pipe-title">
+              <Icon name="history" size={15} />
+              <span>创作流水线</span>
+              <span className="hc-pipe-count">{versions.length} 个版本</span>
+            </div>
+            <button type="button" className="hc-icon-btn" onClick={() => setTimelineOpen(false)} title="收起流水线">
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          <div className="hc-pipe-list">
+            {versions.length === 0 ? (
+              <div className="hc-pipe-empty">每次生成、追加页面或局部精改都会自动形成可回退的版本节点。</div>
+            ) : (
+              [...versions].reverse().map((v) => {
+                const isActive = v.id === activeVersionId;
+                const actionLabel =
+                  v.action === 'append' ? '追加新页' : v.action === 'patch' ? '局部精改' : v.action === 'restore' ? '版本回退' : '生成画布';
+                return (
+                  <div key={v.id} className={`hc-pipe-node ${isActive ? 'active' : ''}`}>
+                    <div className="hc-pipe-rail">
+                      <span className="hc-pipe-dot" />
+                      <span className="hc-pipe-line" />
+                    </div>
+                    <div className="hc-pipe-body">
+                      <div className="hc-pipe-meta">
+                        <span className="hc-pipe-ver">V{v.version}</span>
+                        <span className={`hc-pipe-tag t-${v.action}`}>{actionLabel}</span>
+                        <span className="hc-pipe-pages">{v.slideCount} 页</span>
+                        <span className="hc-pipe-time">{fmtTime(v.at)}</span>
+                      </div>
+                      <div className="hc-pipe-prompt" title={v.prompt}>{v.prompt}</div>
+                      {v.images?.length ? (
+                        <div className="hc-pipe-thumbs">
+                          {v.images.map((u, idx) => (
+                            <img key={idx} src={u} alt="参考图" />
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="hc-pipe-foot">
+                        <span className="hc-pipe-summary">{v.summary}</span>
+                        {isActive ? (
+                          <span className="hc-pipe-cur">当前版本</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="hc-pipe-restore"
+                            disabled={generating || restoringId !== null}
+                            onClick={() => void handleRestoreVersion(v)}
+                          >
+                            {restoringId === v.id ? '回退中…' : '回退至此版本'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      ) : null}
       </div>
 
       {/* 底部常驻多模态追问栏（复刻 Gemini 底部输入胶囊） */}

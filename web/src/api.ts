@@ -46,12 +46,29 @@ export interface HtmlCanvasMessage {
   at: string;
 }
 
+export interface HtmlCanvasVersion {
+  id: string;
+  version: number;
+  action: 'generate' | 'append' | 'patch' | 'restore';
+  prompt: string;
+  summary: string;
+  images?: string[];
+  html: string;
+  headCss?: string;
+  slideCount: number;
+  model?: string;
+  at: string;
+}
+
 export interface HtmlDeckState {
   title: string;
   html: string;
   headCss?: string;
   slideCount: number;
   messages: HtmlCanvasMessage[];
+  versions?: HtmlCanvasVersion[];
+  activeVersionId?: string;
+  focusSlideIndex?: number;
   model?: string;
   updatedAt: string;
 }
@@ -383,8 +400,17 @@ export const api = {
   ) => req<{ ok: boolean; mode: 'element' | 'slide'; html: string; model: string }>('POST', `/api/projects/${id}/canvas/patch`, body),
   canvasSave: (
     id: string,
-    body: { title?: string; html: string; headCss?: string; slideCount?: number; messages?: HtmlCanvasMessage[] },
+    body: {
+      title?: string;
+      html: string;
+      headCss?: string;
+      slideCount?: number;
+      messages?: HtmlCanvasMessage[];
+      recordVersion?: { action: 'patch' | 'restore' | 'generate' | 'append'; prompt: string; summary: string; images?: string[] };
+    },
   ) => req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('PATCH', `/api/projects/${id}/canvas`, body),
+  canvasRestoreVersion: (id: string, vid: string) =>
+    req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('POST', `/api/projects/${id}/canvas/versions/${encodeURIComponent(vid)}/restore`),
   canvasToDeck: (id: string, deck: Deck) =>
     req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),
   exportCustomDeckPptx: async (id: string, deck: Deck, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {

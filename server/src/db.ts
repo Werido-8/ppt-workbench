@@ -93,12 +93,28 @@ export interface HtmlCanvasMessage {
   at: string;
 }
 
+export interface HtmlCanvasVersion {
+  id: string;
+  version: number;
+  action: 'generate' | 'append' | 'patch' | 'restore';
+  prompt: string;
+  summary: string;
+  images?: string[];
+  html: string;
+  headCss?: string;
+  slideCount: number;
+  model?: string;
+  at: string;
+}
+
 export interface HtmlDeckState {
   title: string;
   html: string;
   headCss?: string;
   slideCount: number;
   messages: HtmlCanvasMessage[];
+  versions?: HtmlCanvasVersion[];
+  activeVersionId?: string;
   model?: string;
   updatedAt: string;
 }

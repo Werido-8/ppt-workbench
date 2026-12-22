@@ -4,7 +4,7 @@
  * - 模型直接输出 1280×720 自包含 HTML + Flexbox + Font Awesome 图标 + 无文本内联 SVG；
  * - 支持全量/多轮对话生成（流式思考 + 实时输出）与任意 DOM 元素点选后的局部精准 Patch。
  */
-import type { HtmlCanvasMessage, HtmlDeckState, ProjectRow } from '../db';
+import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
 import { getLlm, type ImagePart } from '../llm';
 import { getTemplate } from '../registry';
@@ -41,9 +41,16 @@ const PATCH_SYSTEM_PROMPT = `你是精准的 HTML 演示幻灯片局部修改专
 
 function stripCodeFence(raw: string): string {
   const trimmed = raw.trim();
-  const fence = trimmed.match(/```(?:html|xml)?\s*([\s\S]*?)```/i);
-  if (fence && fence[1]?.trim()) return fence[1].trim();
-  return trimmed;
+  const closed = trimmed.match(/```(?:html|xml)?\s*([\s\S]*?)```/i);
+  if (closed && closed[1]?.trim()) return closed[1].trim();
+  // 兼容偶发未闭合的代码块围栏，避免 ```html 泄漏到页面 DOM
+  return trimmed.replace(/^```(?:html|xml)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+}
+
+export function detectAppendIntent(prompt: string, hasCurrentHtml: boolean): boolean {
+  if (!hasCurrentHtml) return false;
+  if (/重做|重写|重新生成整份|替换全部|清空重来|只保留一页/i.test(prompt)) return false;
+  return /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页|第\s*[2-9一二三四五六七八九十]+\s*页/i.test(prompt);
 }
 
 function stripScripts(html: string): string {
@@ -162,29 +169,67 @@ function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[]
   return { images, contextText };
 }
 
-/** 全量直出 / 多轮对话更新 HTML 幻灯片（支持流式思考与正文推送） */
+function countSlides(html: string): number {
+  const m = html.match(/class=["'][^"']*\bslide-container\b[^"']*["']/gi);
+  return m ? m.length : 0;
+}
+
+/** 格式化最近几轮对话历史，让多轮追问具备稳定上下文记忆 */
+function formatHistoryMemo(messages?: HtmlCanvasMessage[]): string {
+  if (!messages?.length) return '';
+  const recent = messages.slice(-10);
+  const lines = recent.map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content.slice(0, 240)}`);
+  return `【历史对话上下文（请延续之前已确定的风格与要求）】\n${lines.join('\n')}`;
+}
+
+/** 全量直出 / 增量追加新页 / 多轮对话更新 HTML 幻灯片（支持流式思考与正文推送） */
 export async function generateHtmlCanvasSlides(opts: {
   project: ProjectRow;
   prompt: string;
   currentHtml?: string;
   currentHeadCss?: string;
+  prevMessages?: HtmlCanvasMessage[];
+  prevSlideCount?: number;
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
-}): Promise<{ parsed: ParsedHtmlSlides; model: string }> {
+}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number }> {
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   }
 
-  const { images, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  const hasCurrent = !!opts.currentHtml?.trim();
+  const isAppend = detectAppendIntent(opts.prompt, hasCurrent);
+  const prevCount = hasCurrent ? Math.max(1, opts.prevSlideCount || countSlides(opts.currentHtml!)) : 0;
 
-  const userParts: string[] = [`用户需求：${opts.prompt}`];
-  if (opts.currentHtml?.trim()) {
+  // 追加新页且本次新贴了参考图时，把本次新图排在最前面，避免被旧图干扰
+  const { images, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  const historyMemo = formatHistoryMemo(opts.prevMessages);
+
+  const userParts: string[] = [];
+  if (historyMemo) userParts.push(historyMemo);
+  userParts.push(`本次用户需求：${opts.prompt}`);
+
+  if (isAppend && opts.currentHtml) {
+    const nextIdx = prevCount + 1;
+    const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
+    const openingHeader = opts.currentHtml.slice(0, 1200);
     userParts.push(
-      `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改、增页或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${opts.currentHtml}`,
+      `【增量追加模式（重要）】：当前演示文稿已有 ${prevCount} 页，系统会自动保留前 ${prevCount} 页不变。
+请你**只输出新增的第 ${nextIdx} 页（或新增的多页）完整 <div class="slide-container" id="slide${nextIdx}" ...>...</div>**，切勿重复输出前 ${prevCount} 页！
+要求：
+1. 严格延续前页的配色、字体与精致设计水准，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节，不要遗漏任何区域；
+2. 新页内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${nextIdx}_ 前缀，避免与前页 ID 冲突。
+${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
+前页根容器样式参考：\n${openingHeader}`,
+    );
+  } else if (opts.currentHtml?.trim()) {
+    userParts.push(
+      `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${opts.currentHtml}`,
     );
   }
+
   if (contextText) {
     userParts.push(contextText);
   }
@@ -196,13 +241,42 @@ export async function generateHtmlCanvasSlides(opts: {
 
   const raw = await llm.chat(messages, {
     temperature: 0.45,
-    maxTokens: 16000,
+    maxTokens: 32000,
     signal: opts.signal,
     onChunk: opts.onChunk ? (delta, kind) => opts.onChunk?.({ kind, text: delta }) : undefined,
   });
 
-  const parsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
-  return { parsed, model: llm.label };
+  const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
+
+  if (isAppend && opts.currentHtml) {
+    // 若模型仍不小心把前页也一起输出了（总页数 > prevCount 且包含 id="slide1"），则直接采用全量结果；否则干净拼接到已有幻灯片之后
+    const modelReturnedAll = newParsed.slideCount > prevCount && /id=["']slide1["']/i.test(newParsed.slidesHtml);
+    if (modelReturnedAll) {
+      return {
+        parsed: newParsed,
+        model: llm.label,
+        action: 'append',
+        focusSlideIndex: Math.max(0, newParsed.slideCount - 1),
+      };
+    }
+    // 去掉新增页上的 active 类冲突，确保宿主脚本统一控制 active
+    const appendedHtml = `${opts.currentHtml.trim()}\n\n${newParsed.slidesHtml.trim()}`;
+    const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');
+    const totalCount = prevCount + newParsed.slideCount;
+    return {
+      parsed: {
+        title: opts.project.htmlDeck?.title || opts.project.title || newParsed.title,
+        slidesHtml: appendedHtml,
+        headCss: mergedCss,
+        slideCount: totalCount,
+      },
+      model: llm.label,
+      action: 'append',
+      focusSlideIndex: prevCount,
+    };
+  }
+
+  return { parsed: newParsed, model: llm.label, action: 'generate', focusSlideIndex: 0 };
 }
 
 /** 局部元素点选修改：只改选中的 DOM 节点（或整页回退） */
@@ -259,6 +333,7 @@ export function buildHtmlDeckState(
   model: string,
   userMsg: HtmlCanvasMessage,
   assistantReply: string,
+  action: 'generate' | 'append' = 'generate',
 ): HtmlDeckState {
   const now = new Date().toISOString();
   const assistantMsg: HtmlCanvasMessage = {
@@ -267,12 +342,30 @@ export function buildHtmlDeckState(
     content: assistantReply,
     at: now,
   };
+  const prevVersions = prev?.versions ?? [];
+  const nextVerNum = (prevVersions[prevVersions.length - 1]?.version ?? 0) + 1;
+  const verId = `v-${Date.now().toString(36)}-${nextVerNum}`;
+  const versionEntry: HtmlCanvasVersion = {
+    id: verId,
+    version: nextVerNum,
+    action,
+    prompt: userMsg.content,
+    summary: action === 'append' ? `追加新页 · 共 ${parsed.slideCount} 页` : prev ? `重绘更新 · 共 ${parsed.slideCount} 页` : `首次生成 · ${parsed.slideCount} 页`,
+    ...(userMsg.images?.length ? { images: userMsg.images } : {}),
+    html: parsed.slidesHtml,
+    headCss: parsed.headCss || undefined,
+    slideCount: parsed.slideCount,
+    model,
+    at: now,
+  };
   return {
     title: parsed.title,
     html: parsed.slidesHtml,
     headCss: parsed.headCss || undefined,
     slideCount: parsed.slideCount,
     messages: [...(prev?.messages ?? []), userMsg, assistantMsg].slice(-40),
+    versions: [...prevVersions, versionEntry].slice(-30),
+    activeVersionId: verId,
     model,
     updatedAt: now,
   };
