@@ -389,4 +389,42 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     expect(multimodalCalls.length).toBeGreaterThanOrEqual(4);
     expect(st.deck?.slides.some((s) => s.elements.some((e) => e.type === 'image' && e.src.startsWith(`/assets/${pid}/ai-`)))).toBe(true);
   });
+
+  it('后台生成任务断线不中止，支持 status/stream 断线恢复查询', async () => {
+    const cr = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { brief: { topic: '可恢复后台任务测试', designMode: 'ai-freeform', pageCount: 4 } },
+    });
+    expect(cr.statusCode).toBe(200);
+    const pid = cr.json().id as string;
+
+    const genRes = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/generate/outline`,
+    });
+    expect(genRes.statusCode).toBe(200);
+    expect(genRes.body).toContain('"type":"result"');
+
+    const stRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${pid}/generate/status`,
+    });
+    expect(stRes.statusCode).toBe(200);
+    expect(stRes.json().status).toBe('done');
+    expect(stRes.json().phase).toBe('outline');
+    expect(Array.isArray(stRes.json().log)).toBe(true);
+
+    const streamRes = await app.inject({
+      method: 'GET',
+      url: `/api/projects/${pid}/generate/stream`,
+    });
+    expect(streamRes.statusCode).toBe(200);
+    expect(streamRes.body).toContain('"type":"snapshot"');
+    expect(streamRes.body).toContain('"type":"result"');
+
+    const activeRes = await app.inject({ method: 'GET', url: '/api/generate/active' });
+    expect(activeRes.statusCode).toBe(200);
+    expect(Array.isArray(activeRes.json())).toBe(true);
+  });
 });

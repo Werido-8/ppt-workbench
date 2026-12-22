@@ -494,25 +494,154 @@ export async function registerRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ---------------- 生成（SSE 实时进度 + 可打断） ----------------
-  const running = new Set<string>();
-  const runningControllers = new Map<string, AbortController>();
-  async function runGen(phase: 'outline' | 'deck', id: string, req: { raw: NodeJS.EventEmitter }, reply: FastifyReply) {
+  // ---------------- 生成（后台常驻任务 + SSE 实时广播 + 断线续传 + 主动打断） ----------------
+  interface GenJob {
+    projectId: string;
+    phase: 'outline' | 'deck';
+    status: 'running' | 'done' | 'error' | 'cancelled';
+    ac: AbortController;
+    startedAt: number;
+    log: GenLogEntry[];
+    liveStage: { stage: string; label: string; model?: string; thought: string; text: string } | null;
+    result?: unknown;
+    error?: string;
+    listeners: Set<{ send: (d: unknown) => void; end: () => void }>;
+    expireTimer?: ReturnType<typeof setTimeout>;
+  }
+  const activeJobs = new Map<string, GenJob>();
+
+  function upsertJobLog(log: GenLogEntry[], e: GenLogEntry): GenLogEntry[] {
+    const i = log.findIndex((x) => x.stage === e.stage && x.status === 'running');
+    if (i >= 0) {
+      const next = [...log];
+      next[i] = e;
+      return next;
+    }
+    return [...log, e];
+  }
+
+  function attachJobSse(job: GenJob, req: { raw: NodeJS.EventEmitter }, reply: FastifyReply, replaySnapshot: boolean) {
+    const safeSend = sse(reply);
+    const sub = {
+      send: (d: unknown) => {
+        if (!reply.raw.writableEnded) safeSend(d);
+      },
+      end: () => {
+        if (!reply.raw.writableEnded) reply.raw.end();
+      },
+    };
+    const cleanup = () => {
+      job.listeners.delete(sub);
+    };
+    req.raw.on('close', cleanup);
+
+    if (replaySnapshot) {
+      sub.send({
+        type: 'snapshot',
+        data: {
+          phase: job.phase,
+          status: job.status,
+          startedAt: job.startedAt,
+          log: job.log,
+          liveStream: job.liveStage,
+          result: job.result,
+          error: job.error,
+        },
+      });
+    }
+
+    if (job.status === 'running') {
+      job.listeners.add(sub);
+    } else {
+      if (job.status === 'done' && job.result !== undefined) sub.send({ type: 'result', data: job.result });
+      else if (job.status === 'error' && job.error) sub.send({ type: 'error', message: job.error });
+      req.raw.off('close', cleanup);
+      sub.end();
+    }
+  }
+
+  function startGenJob(phase: 'outline' | 'deck', id: string, req: { raw: NodeJS.EventEmitter }, reply: FastifyReply) {
     const p = Projects.get(id);
     if (!p?.brief) return reply.code(400).send({ error: '项目缺少需求信息' });
     if (phase === 'deck' && !p.outline) return reply.code(400).send({ error: '请先生成并确认大纲' });
-    if (running.has(id)) return reply.code(409).send({ error: '该项目正在生成中' });
-    running.add(id);
-    const ac = new AbortController();
-    runningControllers.set(id, ac);
-    const onClose = () => {
-      if (!reply.raw.writableEnded) ac.abort();
+    const existing = activeJobs.get(id);
+    if (existing?.status === 'running') return reply.code(409).send({ error: '该项目正在生成中' });
+    if (existing?.expireTimer) clearTimeout(existing.expireTimer);
+
+    const prevLog = phase === 'deck' ? p.genLog.filter((l) => ['understand', 'analyze_refs', 'outline'].includes(l.stage)) : [];
+    const job: GenJob = {
+      projectId: id,
+      phase,
+      status: 'running',
+      ac: new AbortController(),
+      startedAt: Date.now(),
+      log: phase === 'deck' ? [...prevLog] : [],
+      liveStage: null,
+      listeners: new Set(),
     };
-    req.raw.on('close', onClose);
-    const safeSend = sse(reply);
+    activeJobs.set(id, job);
+
+    const broadcast = (d: unknown) => {
+      for (const sub of [...job.listeners]) {
+        try {
+          sub.send(d);
+        } catch {
+          job.listeners.delete(sub);
+        }
+      }
+    };
+
+    const closeAllListeners = () => {
+      for (const sub of [...job.listeners]) {
+        try {
+          sub.end();
+        } catch {
+          /* ignore */
+        }
+      }
+      job.listeners.clear();
+    };
+
     const send: StageEnv['emit'] = (d) => {
-      if (!reply.raw.writableEnded && !ac.signal.aborted) safeSend(d);
+      if (job.ac.signal.aborted) return;
+      if (d.type === 'stage' && d.entry) {
+        job.log = upsertJobLog(job.log, d.entry);
+        if (d.entry.status === 'running') {
+          job.liveStage = { stage: d.entry.stage, label: d.entry.label, model: d.entry.model, thought: '', text: '' };
+        } else {
+          // 实时将阶段进度落盘，避免途中切页/刷新丢失阶段记录
+          try {
+            Projects.update(id, { genLog: job.log });
+          } catch {
+            /* ignore if project deleted */
+          }
+        }
+      } else if (d.type === 'chunk' && d.stage) {
+        const cur =
+          job.liveStage && job.liveStage.stage === d.stage
+            ? job.liveStage
+            : { stage: d.stage, label: job.liveStage?.label || d.stage, model: job.liveStage?.model, thought: '', text: '' };
+        if (d.reset) {
+          job.liveStage = {
+            ...cur,
+            thought: d.kind === 'thought' ? (d.text ?? '') : cur.thought,
+            text: d.kind === 'text' ? (d.text ?? '') : '',
+          };
+        } else {
+          const cap = (s: string) => (s.length > 50_000 ? s.slice(-45_000) : s);
+          job.liveStage = {
+            ...cur,
+            thought: d.kind === 'thought' ? cap(cur.thought + (d.text ?? '')) : cur.thought,
+            text: d.kind === 'text' ? cap(cur.text + (d.text ?? '')) : cur.text,
+          };
+        }
+      }
+      broadcast(d);
     };
+
+    // 先挂载发起者的 SSE（断开页面连接只解除订阅，不终止后台生成）
+    attachJobSse(job, req, reply, false);
+
     const assets = Assets.list(id);
     const imgAssets = assets.filter((a) => a.kind === 'image');
     const contentImgAssets = imgAssets.filter((a) => a.role !== 'style');
@@ -526,46 +655,108 @@ export async function registerRoutes(app: FastifyInstance) {
       styleImages: styleImgAssets.map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename })),
       outline: phase === 'deck' ? structuredClone(p.outline!) : undefined,
     };
-    const env: StageEnv = { emit: send, resolveAsset, saveRender, signal: ac.signal };
-    const prevLog = phase === 'deck' ? p.genLog.filter((l) => ['understand', 'analyze_refs', 'outline'].includes(l.stage)) : [];
-    try {
-      const log = await runPhase(phase, st, p.brief.pipelineId, env);
-      const genLog: GenLogEntry[] = [...prevLog, ...log];
-      if (phase === 'outline') {
-        const rawTopic = p.brief.topic?.trim() ?? '';
-        const looksConversational = !rawTopic || /^(请)?(帮我|替我|给我)?(生成|制作|做|写|整理|设计)|的?\s*ppt(吧|呀|啊)?[。！!？?]?$/i.test(rawTopic);
-        const distilled = st.outline!.title;
-        const nextBrief = looksConversational && distilled ? { ...p.brief, topic: distilled } : p.brief;
-        Projects.update(id, { outline: st.outline!, status: 'outlined', genLog, title: distilled, brief: nextBrief });
-        send({ type: 'result', data: { outline: st.outline, brief: nextBrief } });
-      } else {
-        const deck = { ...st.deck!, id };
-        deck.meta = { ...(deck.meta ?? {}), issues: st.issues, renders: st.renders, review: st.review };
-        Projects.update(id, { deck, status: 'generated', genLog, templateId: st.template?.id ?? null, title: deck.title });
-        Versions.create(id, '生成初稿', 'generate', deck);
-        send({ type: 'result', data: { deck, issues: st.issues, renders: st.renders } });
+    const env: StageEnv = { emit: send, resolveAsset, saveRender, signal: job.ac.signal };
+
+    void (async () => {
+      try {
+        const log = await runPhase(phase, st, p.brief!.pipelineId, env);
+        const genLog: GenLogEntry[] = [...prevLog, ...log];
+        job.log = genLog;
+        if (phase === 'outline') {
+          const rawTopic = p.brief!.topic?.trim() ?? '';
+          const looksConversational = !rawTopic || /^(请)?(帮我|替我|给我)?(生成|制作|做|写|整理|设计)|的?\s*ppt(吧|呀|啊)?[。！!？?]?$/i.test(rawTopic);
+          const distilled = st.outline!.title;
+          const nextBrief = looksConversational && distilled ? { ...p.brief!, topic: distilled } : p.brief!;
+          Projects.update(id, { outline: st.outline!, status: 'outlined', genLog, title: distilled, brief: nextBrief });
+          job.status = 'done';
+          job.result = { outline: st.outline, brief: nextBrief };
+          broadcast({ type: 'result', data: job.result });
+        } else {
+          const deck = { ...st.deck!, id };
+          deck.meta = { ...(deck.meta ?? {}), issues: st.issues, renders: st.renders, review: st.review };
+          Projects.update(id, { deck, status: 'generated', genLog, templateId: st.template?.id ?? null, title: deck.title });
+          Versions.create(id, '生成初稿', 'generate', deck);
+          job.status = 'done';
+          job.result = { deck, issues: st.issues, renders: st.renders };
+          broadcast({ type: 'result', data: job.result });
+        }
+      } catch (e) {
+        const errObj = e as { log?: GenLogEntry[]; aborted?: boolean; message: string };
+        const log = errObj.log ?? [];
+        job.log = [...prevLog, ...log];
+        try {
+          Projects.update(id, { genLog: job.log });
+        } catch {
+          /* ignore */
+        }
+        if (errObj.aborted || job.ac.signal.aborted) {
+          job.status = 'cancelled';
+        } else {
+          job.status = 'error';
+          job.error = errObj.message;
+          broadcast({ type: 'error', message: errObj.message });
+        }
+      } finally {
+        closeAllListeners();
+        job.expireTimer = setTimeout(() => {
+          if (activeJobs.get(id) === job) activeJobs.delete(id);
+        }, 5 * 60_000);
       }
-    } catch (e) {
-      const errObj = e as { log?: GenLogEntry[]; aborted?: boolean; message: string };
-      const log = errObj.log ?? [];
-      Projects.update(id, { genLog: [...prevLog, ...log] });
-      if (!errObj.aborted && !ac.signal.aborted) {
-        send({ type: 'error', message: errObj.message });
-      }
-    } finally {
-      req.raw.off('close', onClose);
-      runningControllers.delete(id);
-      running.delete(id);
-      if (!reply.raw.writableEnded) reply.raw.end();
-    }
+    })();
   }
-  app.post('/api/projects/:id/generate/outline', async (req, reply) => runGen('outline', (req.params as { id: string }).id, req, reply));
-  app.post('/api/projects/:id/generate/deck', async (req, reply) => runGen('deck', (req.params as { id: string }).id, req, reply));
+
+  app.post('/api/projects/:id/generate/outline', async (req, reply) => startGenJob('outline', (req.params as { id: string }).id, req, reply));
+  app.post('/api/projects/:id/generate/deck', async (req, reply) => startGenJob('deck', (req.params as { id: string }).id, req, reply));
+  app.get('/api/projects/:id/generate/status', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const job = activeJobs.get(id);
+    if (job) {
+      return {
+        active: job.status === 'running',
+        phase: job.phase,
+        status: job.status,
+        startedAt: job.startedAt,
+        log: job.log,
+        liveStream: job.liveStage,
+        result: job.result,
+        error: job.error,
+      };
+    }
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    return {
+      active: false,
+      phase: p.deck ? 'deck' : p.outline ? 'outline' : undefined,
+      status: p.status === 'generated' ? 'done' : p.outline ? 'outlined' : 'idle',
+      log: p.genLog,
+    };
+  });
+  app.get('/api/projects/:id/generate/stream', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const job = activeJobs.get(id);
+    if (!job) return reply.code(404).send({ error: '当前没有可恢复的生成任务' });
+    attachJobSse(job, req, reply, true);
+  });
+  app.get('/api/generate/active', async () => {
+    return [...activeJobs.values()]
+      .filter((j) => j.status === 'running')
+      .map((j) => {
+        const p = Projects.get(j.projectId);
+        return {
+          projectId: j.projectId,
+          title: p?.title ?? '未命名演示',
+          phase: j.phase,
+          startedAt: j.startedAt,
+          log: j.log,
+        };
+      });
+  });
   app.post('/api/projects/:id/generate/cancel', async (req) => {
     const id = (req.params as { id: string }).id;
-    const ac = runningControllers.get(id);
-    if (ac) {
-      ac.abort();
+    const job = activeJobs.get(id);
+    if (job?.status === 'running') {
+      job.status = 'cancelled';
+      job.ac.abort();
       return { ok: true, cancelled: true };
     }
     return { ok: true, cancelled: false };

@@ -2,20 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from '@pptw/core';
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
-import { api, stream, type AssetInfo, type Brief, type GenLogEntry, type StreamEvent } from '../api';
+import { api, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
-import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
+import { useGenTasks, type LiveStreamState } from '../gen/genTaskStore';
 import { navigate, toast, toastError, useAsync } from '../ui';
-
-interface LiveStreamState {
-  stage: string;
-  label: string;
-  model?: string;
-  thought: string;
-  text: string;
-}
 
 function StreamOutputBox({
   streamData,
@@ -121,17 +113,6 @@ function Timeline({ log }: { log: GenLogEntry[] }) {
       ))}
     </div>
   );
-}
-
-/** 合并 running/done 事件为每个阶段一条 */
-function upsert(log: GenLogEntry[], e: GenLogEntry): GenLogEntry[] {
-  const i = log.findIndex((x) => x.stage === e.stage && x.status === 'running');
-  if (i >= 0) {
-    const n = [...log];
-    n[i] = e;
-    return n;
-  }
-  return [...log, e];
 }
 
 /** 从阶段一「需求理解」Markdown 提取待确认问题 */
@@ -423,20 +404,16 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [useTemplate, setUseTemplate] = useState(true);
   const [files, setFiles] = useState<File[]>([]);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [log, setLog] = useState<GenLogEntry[]>([]);
+  const [prepBusy, setPrepBusy] = useState(false);
   const [outline, setOutline] = useState<Outline | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [deckLog, setDeckLog] = useState<GenLogEntry[]>([]);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [done, setDone] = useState<{ slides: number; issues: number } | null>(null);
   const [dropOver, setDropOver] = useState(false);
   const [styleDropOver, setStyleDropOver] = useState(false);
   const [styleUploading, setStyleUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const styleFileRef = useRef<HTMLInputElement>(null);
-  const genAbortRef = useRef<AbortController | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [aborted, setAborted] = useState(false);
 
   // Step 3 一屏联动与大纲互动助手状态
   const [leftTab, setLeftTab] = useState<'progress' | 'chat'>('progress');
@@ -445,43 +422,106 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [chatMsgs, setChatMsgs] = useState<{ role: 'user' | 'assistant'; text: string; refused?: boolean; updatedPages?: number[] }[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
-  const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
+  const [dbLog, setDbLog] = useState<GenLogEntry[]>([]);
   const [showRawStream, setShowRawStream] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
+  const activeJob = useGenTasks((s) => (pid ? s.jobs[pid] : undefined));
+  const jobRunning = activeJob?.status === 'running';
+  const busy = prepBusy || jobRunning;
+  const aborted = activeJob?.status === 'cancelled';
+  const error = localError ?? (activeJob?.status === 'error' ? activeJob.error ?? '生成失败' : null);
+  const log = activeJob?.phase === 'outline' && activeJob.log.length ? activeJob.log : dbLog;
+  const deckLog = activeJob?.phase === 'deck' ? activeJob.log : dbLog;
+  const liveStream = activeJob?.liveStream ?? null;
+
   const sc = scenarios.data?.find((s) => s.id === brief.scenario);
 
   useEffect(() => {
-    if (!busy) {
+    if (!jobRunning || !activeJob) {
       setElapsedSec(0);
       return;
     }
-    const t0 = Date.now();
-    const timer = setInterval(() => setElapsedSec((Date.now() - t0) / 1000), 200);
+    const t0 = activeJob.startedAt || Date.now();
+    setElapsedSec(Math.max(0, (Date.now() - t0) / 1000));
+    const timer = setInterval(() => setElapsedSec(Math.max(0, (Date.now() - t0) / 1000)), 200);
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [jobRunning, activeJob?.startedAt]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMsgs, leftTab]);
 
-  // 继续未完成的项目
+  // 同步后台任务完成后的结果（即便途中切出过页面，返回后仍可无缝接续）
+  const handledJobKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeJob) return;
+    if (activeJob.status === 'done' && activeJob.phase === 'outline' && activeJob.outlineResult) {
+      const sig = `outline:${activeJob.startedAt}`;
+      if (handledJobKeyRef.current !== sig) {
+        handledJobKeyRef.current = sig;
+        const o = activeJob.outlineResult.outline;
+        setOutline(o);
+        if (activeJob.outlineResult.brief?.topic) setBrief((b) => ({ ...b, topic: activeJob.outlineResult!.brief!.topic }));
+        else if (!brief.topic.trim()) setBrief((b) => ({ ...b, topic: o.title }));
+        setActiveSlideIdx(0);
+        setLeftTab('chat');
+      }
+    } else if (activeJob.status === 'done' && activeJob.phase === 'deck' && activeJob.deckResult) {
+      const sig = `deck:${activeJob.startedAt}`;
+      if (handledJobKeyRef.current !== sig) {
+        handledJobKeyRef.current = sig;
+        const d = activeJob.deckResult;
+        setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
+        setStep(4);
+      }
+    }
+  }, [activeJob, brief.topic]);
+
+  // 继续未完成的项目，并恢复进行中/刚结束的后台进度
   useEffect(() => {
     if (!initialId) return;
-    api.project(initialId).then((p) => {
-      if (p.deck) return navigate(`/p/${p.id}`);
+    let alive = true;
+    Promise.all([
+      api.project(initialId),
+      useGenTasks.getState().reconnectProject({ projectId: initialId }),
+    ]).then(([p, bgJob]) => {
+      if (!alive) return;
+      if (bgJob?.status === 'running') {
+        if (p.brief) {
+          setBrief(p.brief);
+          setUseTemplate(!!p.brief.templateId);
+        }
+        setAssets(p.assets);
+        setDbLog(p.genLog);
+        if (p.outline) setOutline(p.outline);
+        setStep(bgJob.phase === 'deck' ? 4 : 3);
+        setLeftTab('progress');
+        return;
+      }
+      if (p.deck && bgJob?.phase !== 'deck') return navigate(`/p/${p.id}`);
       if (p.brief) {
         setBrief(p.brief);
         setUseTemplate(!!p.brief.templateId);
       }
       setAssets(p.assets);
-      setLog(p.genLog);
+      setDbLog(p.genLog);
       if (p.outline) {
         setOutline(p.outline);
+        setStep(bgJob?.phase === 'deck' ? 4 : 3);
+        if (!bgJob?.phase) setLeftTab('chat');
+      } else if (
+        bgJob?.phase === 'outline' ||
+        p.genLog.some((l) => ['understand', 'analyze_refs', 'outline'].includes(l.stage))
+      ) {
         setStep(3);
+        setLeftTab('progress');
       }
     }, toastError);
+    return () => {
+      alive = false;
+    };
   }, [initialId]);
 
   useEffect(() => {
@@ -503,64 +543,49 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     return pid;
   };
 
-  const next1 = async () => {
+  const prepareStep1 = async (goDirectOutline: boolean) => {
     if (!brief.topic.trim() && !brief.requirements?.trim() && !files.length && !assets.length) {
-      return setError('请输入 PPT 主题、内容要求或上传参考资料（主题留空时 AI 将自动提炼大标题）');
+      return setLocalError('请输入 PPT 主题、内容要求或上传参考资料（主题留空时 AI 将自动提炼大标题）');
     }
-    setError(null);
-    setBusy(true);
+    setLocalError(null);
+    setPrepBusy(true);
     try {
       const id = await saveBrief();
+      let latestAssets = assets;
       if (files.length) {
         const r = await api.uploadFiles(id, files);
         const errs = r.filter((x) => 'error' in x) as { filename: string; error: string }[];
         if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
         setFiles([]);
+        latestAssets = (await api.project(id)).assets;
+        setAssets(latestAssets);
+      } else {
+        latestAssets = (await api.project(id)).assets;
+        setAssets(latestAssets);
       }
-      setAssets((await api.project(id)).assets);
+      if (goDirectOutline && useTemplate && brief.templateId) {
+        setStep(3);
+        setLeftTab('progress');
+        setOutline(null);
+        setShowRawStream(false);
+        setHighlightPages([]);
+        void useGenTasks.getState().startGeneration({
+          projectId: id,
+          title: brief.topic.trim() || brief.requirements?.trim().slice(0, 20) || '新建 PPT',
+          phase: 'outline',
+        });
+        return;
+      }
       if (useTemplate && !brief.templateId && sc?.recommendedTemplates[0]) set('templateId', sc.recommendedTemplates[0]);
       setStep(2);
     } catch (e) {
       toastError(e);
     } finally {
-      setBusy(false);
+      setPrepBusy(false);
     }
   };
 
-  const handleStreamEvent = (e: StreamEvent, onDoneResult: (data: unknown) => void, labelPrefix: string, stagePct: () => void) => {
-    if (e.type === 'stage' && e.entry) {
-      setLog((l) => (labelPrefix === 'outline' ? upsert(l, e.entry!) : l));
-      if (labelPrefix === 'deck') setDeckLog((l) => upsert(l, e.entry!));
-      if (e.entry.status === 'running') {
-        setLiveStream({ stage: e.entry.stage, label: e.entry.label, model: e.entry.model, thought: '', text: '' });
-      }
-      if (e.entry.status === 'done') stagePct();
-    } else if (e.type === 'chunk' && e.stage) {
-      setLiveStream((prev) => {
-        const cur: LiveStreamState =
-          prev && prev.stage === e.stage
-            ? prev
-            : { stage: e.stage!, label: prev?.label || e.stage!, model: prev?.model, thought: '', text: '' };
-        if (e.reset) {
-          return {
-            ...cur,
-            thought: e.kind === 'thought' ? (e.text ?? '') : cur.thought + (e.kind === 'text' ? '' : ''),
-            text: e.kind === 'text' ? (e.text ?? '') : '',
-          };
-        }
-        return {
-          ...cur,
-          thought: e.kind === 'thought' ? cur.thought + (e.text ?? '') : cur.thought,
-          text: e.kind === 'text' ? cur.text + (e.text ?? '') : cur.text,
-        };
-      });
-    } else if (e.type === 'result') {
-      onDoneResult(e.data);
-    } else if (e.type === 'error') {
-      setError(e.message ?? '生成失败');
-      petTaskError(labelPrefix, labelPrefix === 'outline' ? '大纲生成' : 'PPT 生成', e.message ?? '生成失败');
-    }
-  };
+  const next1 = () => void prepareStep1(false);
 
   const uploadImagesInStep2 = async (imgFiles: File[], role: 'style' | 'ref' = 'style') => {
     const imgs = imgFiles.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
@@ -592,75 +617,34 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
   const genOutline = async () => {
     const hasUploadedImages = assets.some((a) => a.kind === 'image');
-    if (useTemplate && !brief.templateId) return setError('请选择模板，或改为上传参考图 / 描述风格');
+    if (useTemplate && !brief.templateId) return setLocalError('请选择模板，或改为上传参考图 / 描述风格');
     if (!useTemplate && !brief.styleDescription?.trim() && !hasUploadedImages) {
-      return setError('请上传至少 1 张参考图片，或填写期望的设计风格描述');
+      return setLocalError('请上传至少 1 张参考图片，或填写期望的设计风格描述');
     }
-    genAbortRef.current?.abort();
-    const ac = new AbortController();
-    genAbortRef.current = ac;
-    setError(null);
-    setAborted(false);
-    setBusy(true);
-    setStep(3);
-    setLeftTab('progress');
-    setOutline(null);
-    setLog([]);
-    setLiveStream(null);
-    setShowRawStream(false);
-    setHighlightPages([]);
-    let stageDone = 0;
-    petTaskStart('outline', '生成大纲', brief.topic.slice(0, 18), 15);
+    setLocalError(null);
+    setPrepBusy(true);
     try {
       const id = await saveBrief();
-      await stream(
-        `/api/projects/${id}/generate/outline`,
-        (e) =>
-          handleStreamEvent(
-            e,
-            (raw) => {
-              const data = raw as { outline: Outline; brief?: Brief };
-              const o = data.outline;
-              setOutline(o);
-              if (data.brief?.topic) setBrief((b) => ({ ...b, topic: data.brief!.topic }));
-              else if (!brief.topic.trim()) setBrief((b) => ({ ...b, topic: o.title }));
-              setActiveSlideIdx(0);
-              setLeftTab('chat');
-              petTaskDone('outline', '大纲已就绪', `共 ${o.slides.length} 页结构`);
-            },
-            'outline',
-            () => {
-              stageDone++;
-              petTaskProgress('outline', '生成大纲', '阶段完成', Math.min(92, 20 + stageDone * 24));
-            },
-          ),
-        ac.signal,
-      );
+      setStep(3);
+      setLeftTab('progress');
+      setOutline(null);
+      setShowRawStream(false);
+      setHighlightPages([]);
+      void useGenTasks.getState().startGeneration({
+        projectId: id,
+        title: brief.topic.trim() || brief.requirements?.trim().slice(0, 20) || '新建 PPT',
+        phase: 'outline',
+      });
     } catch (e) {
-      if (ac.signal.aborted || (e as Error).name === 'AbortError') {
-        setAborted(true);
-        toast('已打断大纲生成，可返回修改需求或重试');
-      } else {
-        setError((e as Error).message);
-        petTaskError('outline', '大纲生成', (e as Error).message);
-      }
+      setLocalError((e as Error).message);
+      toastError(e);
     } finally {
-      if (genAbortRef.current === ac) genAbortRef.current = null;
-      setBusy(false);
+      setPrepBusy(false);
     }
   };
 
   const abortGeneration = async () => {
-    genAbortRef.current?.abort();
-    setAborted(true);
-    setBusy(false);
-    if (pid) {
-      try {
-        await api.cancelGen(pid);
-      } catch {
-        /* ignore */
-      }
-    }
+    if (pid) await useGenTasks.getState().abortProject(pid);
   };
 
   const sendOutlineChat = async (textOverride?: string) => {
@@ -675,8 +659,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       const r = await api.outlineChat(pid, { message: msg, outline, history });
       setChatMsgs((m) => [...m, { role: 'assistant', text: r.reply, refused: r.refused, updatedPages: r.updatedPages }]);
       if (!r.refused && r.outline) {
-        setError(null);
-        setAborted(false);
+        setLocalError(null);
         setOutline(r.outline);
         if (!brief.topic.trim() && r.outline.title) setBrief((b) => ({ ...b, topic: r.outline!.title }));
         setHighlightPages(r.updatedPages ?? []);
@@ -692,49 +675,22 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
   const genDeck = async () => {
     if (!pid || !outline) return;
-    genAbortRef.current?.abort();
-    const ac = new AbortController();
-    genAbortRef.current = ac;
-    setBusy(true);
-    setAborted(false);
+    setLocalError(null);
     setDone(null);
-    setError(null);
-    setStep(4);
-    setDeckLog([]);
-    setLiveStream(null);
-    let stageDone = 0;
-    petTaskStart('deck', '生成整份 PPT', `${outline.slides.length} 页`, 12);
+    setPrepBusy(true);
     try {
       await api.updateProject(pid, { outline });
-      await stream(
-        `/api/projects/${pid}/generate/deck`,
-        (e) =>
-          handleStreamEvent(
-            e,
-            (raw) => {
-              const d = raw as { deck: Deck; issues?: unknown[] };
-              setDone({ slides: d.deck.slides.length, issues: d.issues?.length ?? 0 });
-              petTaskDone('deck', 'PPT 生成完成', `已生成 ${d.deck.slides.length} 页，可进入工作台`);
-            },
-            'deck',
-            () => {
-              stageDone++;
-              petTaskProgress('deck', '生成整份 PPT', '阶段完成', Math.min(95, 16 + stageDone * 18));
-            },
-          ),
-        ac.signal,
-      );
+      setStep(4);
+      void useGenTasks.getState().startGeneration({
+        projectId: pid,
+        title: outline.title || brief.topic.trim() || '新建 PPT',
+        phase: 'deck',
+      });
     } catch (e) {
-      if (ac.signal.aborted || (e as Error).name === 'AbortError') {
-        setAborted(true);
-        toast('已打断生成，可返回大纲或修改需求后重试');
-      } else {
-        setError((e as Error).message);
-        petTaskError('deck', 'PPT 生成', (e as Error).message);
-      }
+      setLocalError((e as Error).message);
+      toastError(e);
     } finally {
-      if (genAbortRef.current === ac) genAbortRef.current = null;
-      setBusy(false);
+      setPrepBusy(false);
     }
   };
 
@@ -762,12 +718,26 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
         </div>
       </div>
       <div className="steps">
-        {STEPS.map((s, i) => (
-          <div key={s} className={`st ${step === i + 1 ? 'on' : step > i + 1 ? 'done' : ''}`}>
-            <b>{step > i + 1 ? '✓' : i + 1}</b>
-            {s}
-          </div>
-        ))}
+        {STEPS.map((s, i) => {
+          const idx = i + 1;
+          const canClick =
+            idx !== step &&
+            ((idx === 1 && !busy) ||
+              (idx === 2 && !busy) ||
+              (idx === 3 && (!!outline || activeJob?.phase === 'outline' || dbLog.some((l) => l.stage === 'outline'))));
+          return (
+            <div
+              key={s}
+              className={`st ${step === idx ? 'on' : step > idx ? 'done' : ''}`}
+              style={canClick ? { cursor: 'pointer' } : undefined}
+              title={canClick ? `点击切换到「${s}」` : undefined}
+              onClick={() => canClick && setStep(idx)}
+            >
+              <b>{step > idx ? '✓' : idx}</b>
+              {s}
+            </div>
+          );
+        })}
       </div>
       {error ? <div className="notice" style={{ marginBottom: 12 }}>{error}</div> : null}
 
@@ -875,15 +845,29 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
               ) : null}
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn" onClick={() => navigate('/')}>
               <Icon name="x" size={13} />
               取消
             </button>
-            <button className="btn primary" disabled={busy} onClick={next1}>
-              {busy ? '处理中…' : '下一步：选择模板'}
-              <Icon name="arrowRight" size={14} />
-            </button>
+            {useTemplate && brief.templateId ? (
+              <>
+                <button className="btn" disabled={busy} onClick={next1}>
+                  <Icon name="sliders" size={13} />
+                  调整模板与流程
+                </button>
+                <button className="btn primary" disabled={busy} onClick={() => void prepareStep1(true)}>
+                  <Icon name="sparkles" size={14} />
+                  {busy ? '处理中…' : '直接生成大纲'}
+                  <Icon name="arrowRight" size={14} />
+                </button>
+              </>
+            ) : (
+              <button className="btn primary" disabled={busy} onClick={next1}>
+                {busy ? '处理中…' : '下一步：选择模板'}
+                <Icon name="arrowRight" size={14} />
+              </button>
+            )}
           </div>
         </div>
       ) : null}

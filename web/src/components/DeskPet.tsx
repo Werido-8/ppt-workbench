@@ -194,7 +194,7 @@ function RobotSvg({
 
 export function DeskPet({ compact }: { compact: boolean }) {
   const { theme, cycleTheme } = useTheme();
-  const { mood, bubble, tasks, ideas, minimized, dx, dy, setMood, say, clearFinishedTasks, addIdea, removeIdea, setMinimized, setOffset, resetPosition } = usePet();
+  const { mood, bubble, bubbleRoute, unreadDone, tasks, ideas, minimized, dx, dy, setMood, say, clearUnread, clearFinishedTasks, addIdea, removeIdea, setMinimized, setOffset, resetPosition } = usePet();
 
   const [open, setOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<'ideas' | 'tasks'>('ideas');
@@ -321,10 +321,22 @@ export function DeskPet({ compact }: { compact: boolean }) {
 
   const handleAvatarClick = () => {
     if (draggingRef.current) return;
+    if (!open && (unreadDone > 0 || runningTask)) {
+      setPanelTab('tasks');
+      clearUnread();
+    }
     setOpen((v) => !v);
-    if (!runningTask) {
+    if (!runningTask && unreadDone === 0) {
       say(POKE_LINES[Math.floor(Math.random() * POKE_LINES.length)], 'happy', 2600);
     }
+  };
+
+  const jumpToTaskRoute = (route?: string) => {
+    if (!route) return;
+    clearUnread();
+    setOpen(false);
+    say(null);
+    navigate(route);
   };
 
   const handleIdeaSubmit = (e: React.FormEvent) => {
@@ -402,11 +414,28 @@ export function DeskPet({ compact }: { compact: boolean }) {
         transform: `translate3d(${dx}px, ${dy}px, 0)`,
       }}
     >
-      {/* 互动气泡（任务进度 / 贴士 / 欢呼） */}
+      {/* 互动气泡（任务进度 / 完成可直达跳转 / 贴士） */}
       {bubble && !open ? (
-        <div className={`pet-bubble mood-${mood}`} onClick={() => setOpen(true)} title="点击打开灵感与任务面板">
+        <div
+          className={`pet-bubble mood-${mood} ${bubbleRoute ? 'clickable' : ''}`}
+          onClick={() => {
+            if (bubbleRoute) {
+              jumpToTaskRoute(bubbleRoute);
+            } else {
+              if (runningTask || unreadDone > 0) {
+                setPanelTab('tasks');
+                clearUnread();
+              }
+              setOpen(true);
+            }
+          }}
+          title={bubbleRoute ? '点击直达查看最新进度或结果' : '点击打开灵感与任务面板'}
+        >
           <span className="pet-bubble-dot" />
-          <span>{bubble}</span>
+          <span className="pet-bubble-txt">
+            {bubble}
+            {bubbleRoute ? <span className="pet-bubble-go">直达 →</span> : null}
+          </span>
         </div>
       ) : null}
 
@@ -449,9 +478,16 @@ export function DeskPet({ compact }: { compact: boolean }) {
               <Icon name="sparkles" size={12} />
               灵感便签 ({ideas.length})
             </button>
-            <button type="button" className={panelTab === 'tasks' ? 'active' : ''} onClick={() => setPanelTab('tasks')}>
+            <button
+              type="button"
+              className={panelTab === 'tasks' ? 'active' : ''}
+              onClick={() => {
+                setPanelTab('tasks');
+                clearUnread();
+              }}
+            >
               <Icon name="history" size={12} />
-              任务动态 {runningTask ? '●' : tasks.length ? `(${tasks.length})` : ''}
+              任务动态 {runningTask ? '●' : unreadDone > 0 ? `(${unreadDone} 完成)` : tasks.length ? `(${tasks.length})` : ''}
             </button>
           </div>
 
@@ -510,7 +546,12 @@ export function DeskPet({ compact }: { compact: boolean }) {
                   <div className="pet-empty">暂无任务记录。生成大纲、AI 精改或导出 PPTX 时，我会在这里实时播报进度。</div>
                 ) : (
                   tasks.map((t) => (
-                    <div key={t.id} className={`pet-task-item st-${t.status}`}>
+                    <div
+                      key={t.id}
+                      className={`pet-task-item st-${t.status} ${t.route ? 'has-link' : ''}`}
+                      onClick={() => t.route && jumpToTaskRoute(t.route)}
+                      title={t.route ? '点击进入查看' : undefined}
+                    >
                       <div className="pet-task-top">
                         <span className={`pet-task-dot st-${t.status}`} />
                         <b>{t.title}</b>
@@ -522,6 +563,13 @@ export function DeskPet({ compact }: { compact: boolean }) {
                       {t.status === 'running' ? (
                         <div className="pet-task-bar">
                           <span style={{ width: `${t.progress ?? 35}%` }} />
+                        </div>
+                      ) : null}
+                      {t.route ? (
+                        <div className="pet-task-go-row">
+                          <span className="pet-task-go-btn">
+                            {t.actionLabel ?? (t.status === 'running' ? '查看实时进度' : '进入查看')} →
+                          </span>
                         </div>
                       ) : null}
                     </div>
@@ -569,7 +617,13 @@ export function DeskPet({ compact }: { compact: boolean }) {
         title="点击打开灵感与任务 · 按住可拖拽位置"
       >
         <RobotSvg theme={theme} mood={mood} look={look} blink={blink} progress={runningTask ? (runningTask.progress ?? 30) : null} />
-        {runningTask ? <span className="pet-badge working" /> : ideas.length > 0 ? <span className="pet-badge">{Math.min(9, ideas.length)}</span> : null}
+        {runningTask ? (
+          <span className="pet-badge working" />
+        ) : unreadDone > 0 ? (
+          <span className="pet-badge done" title="有已完成任务可查看">✓</span>
+        ) : ideas.length > 0 ? (
+          <span className="pet-badge">{Math.min(9, ideas.length)}</span>
+        ) : null}
       </button>
     </div>
   );

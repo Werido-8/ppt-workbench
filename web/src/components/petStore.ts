@@ -14,6 +14,8 @@ export interface PetTask {
   detail?: string;
   status: 'running' | 'done' | 'error';
   progress?: number; // 0..100
+  route?: string;
+  actionLabel?: string;
   updatedAt: number;
 }
 
@@ -79,13 +81,16 @@ function savePrefs(p: PetPrefs) {
 interface PetState {
   mood: PetMood;
   bubble: string | null;
+  bubbleRoute: string | null;
+  unreadDone: number;
   tasks: PetTask[];
   ideas: PetIdea[];
   minimized: boolean;
   dx: number;
   dy: number;
   setMood(mood: PetMood): void;
-  say(text: string | null, mood?: PetMood, durationMs?: number): void;
+  say(text: string | null, mood?: PetMood, durationMs?: number, route?: string | null): void;
+  clearUnread(): void;
   upsertTask(task: PetTask): void;
   clearFinishedTasks(): void;
   addIdea(text: string): void;
@@ -103,6 +108,8 @@ const initPrefs = typeof window !== 'undefined' ? loadPrefs() : { minimized: fal
 export const usePet = create<PetState>((set, get) => ({
   mood: 'idle',
   bubble: null,
+  bubbleRoute: null,
+  unreadDone: 0,
   tasks: [],
   ideas: typeof window !== 'undefined' ? loadIdeas() : [],
   minimized: initPrefs.minimized,
@@ -111,13 +118,13 @@ export const usePet = create<PetState>((set, get) => ({
   setMood(mood) {
     set({ mood });
   },
-  say(text, mood, durationMs = 3600) {
+  say(text, mood, durationMs = 3600, route = null) {
     if (bubbleTimer) clearTimeout(bubbleTimer);
     if (moodTimer) clearTimeout(moodTimer);
-    set((s) => ({ bubble: text, mood: mood ?? s.mood }));
+    set((s) => ({ bubble: text, bubbleRoute: route ?? null, mood: mood ?? s.mood }));
     if (text && durationMs > 0) {
       bubbleTimer = setTimeout(() => {
-        set({ bubble: null });
+        set({ bubble: null, bubbleRoute: null });
       }, durationMs);
     }
     if (mood && mood !== 'idle' && mood !== 'working' && mood !== 'sleepy' && durationMs > 0) {
@@ -127,15 +134,20 @@ export const usePet = create<PetState>((set, get) => ({
       }, durationMs);
     }
   },
+  clearUnread() {
+    set({ unreadDone: 0 });
+  },
   upsertTask(task) {
     set((s) => {
       const idx = s.tasks.findIndex((t) => t.id === task.id);
       const next = idx >= 0 ? s.tasks.map((t, i) => (i === idx ? task : t)) : [task, ...s.tasks].slice(0, 12);
-      return { tasks: next };
+      const prev = idx >= 0 ? s.tasks[idx] : null;
+      const becameDone = task.status === 'done' && prev?.status === 'running' && !!task.route;
+      return { tasks: next, unreadDone: becameDone ? s.unreadDone + 1 : s.unreadDone };
     });
   },
   clearFinishedTasks() {
-    set((s) => ({ tasks: s.tasks.filter((t) => t.status === 'running') }));
+    set((s) => ({ tasks: s.tasks.filter((t) => t.status === 'running'), unreadDone: 0 }));
   },
   addIdea(text) {
     const clean = text.trim();
@@ -174,27 +186,97 @@ export const usePet = create<PetState>((set, get) => ({
   },
 }));
 
-/** 全局便捷触发器：在任何页面/API 调用中汇报进度给电子宠物 */
-export function petTaskStart(id: string, title: string, detail?: string, progress = 15) {
+/** 全局便捷触发器：在任何页面/API 调用中汇报进度给电子宠物（支持附带可点击直达路由） */
+export function petTaskStart(
+  id: string,
+  title: string,
+  detail?: string,
+  progress = 15,
+  nav?: { route?: string; actionLabel?: string },
+) {
   const st = usePet.getState();
-  st.upsertTask({ id, title, detail, status: 'running', progress, updatedAt: Date.now() });
-  st.say(detail ? `${title} · ${detail}` : `${title}…`, 'working', 0);
+  st.upsertTask({
+    id,
+    title,
+    detail,
+    status: 'running',
+    progress,
+    route: nav?.route,
+    actionLabel: nav?.actionLabel ?? (nav?.route ? '查看进度' : undefined),
+    updatedAt: Date.now(),
+  });
+  st.say(detail ? `${title} · ${detail}` : `${title}…`, 'working', 0, nav?.route ?? null);
 }
 
-export function petTaskProgress(id: string, title: string, detail: string, progress: number) {
+export function petTaskProgress(
+  id: string,
+  title: string,
+  detail: string,
+  progress: number,
+  nav?: { route?: string; actionLabel?: string },
+) {
   const st = usePet.getState();
-  st.upsertTask({ id, title, detail, status: 'running', progress: Math.max(5, Math.min(98, Math.round(progress))), updatedAt: Date.now() });
-  st.say(`${title} · ${detail}`, 'working', 0);
+  const prev = st.tasks.find((t) => t.id === id);
+  const route = nav?.route ?? prev?.route;
+  const actionLabel = nav?.actionLabel ?? prev?.actionLabel ?? (route ? '查看进度' : undefined);
+  st.upsertTask({
+    id,
+    title,
+    detail,
+    status: 'running',
+    progress: Math.max(5, Math.min(98, Math.round(progress))),
+    route,
+    actionLabel,
+    updatedAt: Date.now(),
+  });
+  st.say(`${title} · ${detail}`, 'working', 0, route ?? null);
 }
 
-export function petTaskDone(id: string, title: string, detail?: string) {
+export function petTaskDone(
+  id: string,
+  title: string,
+  detail?: string,
+  nav?: { route?: string; actionLabel?: string },
+) {
   const st = usePet.getState();
-  st.upsertTask({ id, title, detail, status: 'done', progress: 100, updatedAt: Date.now() });
-  st.say(detail ? `${title}：${detail}` : `${title}完成！`, 'success', 4200);
+  const prev = st.tasks.find((t) => t.id === id);
+  const route = nav?.route ?? prev?.route;
+  const actionLabel = nav?.actionLabel ?? (route ? '点击进入' : undefined);
+  st.upsertTask({
+    id,
+    title,
+    detail,
+    status: 'done',
+    progress: 100,
+    route,
+    actionLabel,
+    updatedAt: Date.now(),
+  });
+  st.say(
+    detail ? `${title}：${detail}` : `${title}完成！`,
+    'success',
+    route ? 12000 : 4200,
+    route ?? null,
+  );
 }
 
-export function petTaskError(id: string, title: string, detail?: string) {
+export function petTaskError(
+  id: string,
+  title: string,
+  detail?: string,
+  nav?: { route?: string; actionLabel?: string },
+) {
   const st = usePet.getState();
-  st.upsertTask({ id, title, detail, status: 'error', updatedAt: Date.now() });
-  st.say(detail ? `${title}失败：${detail}` : `${title}遇到了一点问题`, 'error', 5000);
+  const prev = st.tasks.find((t) => t.id === id);
+  const route = nav?.route ?? prev?.route;
+  st.upsertTask({
+    id,
+    title,
+    detail,
+    status: 'error',
+    route,
+    actionLabel: nav?.actionLabel ?? (route ? '查看详情' : undefined),
+    updatedAt: Date.now(),
+  });
+  st.say(detail ? `${title}失败：${detail}` : `${title}遇到了一点问题`, 'error', 7000, route ?? null);
 }

@@ -9,6 +9,7 @@ import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
 import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
+import { useGenTasks } from '../gen/genTaskStore';
 
 const tplPreviewCache = new Map<string, Deck>();
 
@@ -187,6 +188,19 @@ export function Home() {
   const list = useAsync(() => api.projects(), []);
   const templates = useAsync(() => api.templates(), []);
   const scenarios = useAsync(() => api.scenarios(), []);
+  const genJobs = useGenTasks((s) => s.jobs);
+  const doneSignature = useMemo(
+    () =>
+      Object.values(genJobs)
+        .filter((j) => j.status === 'done')
+        .map((j) => `${j.projectId}:${j.phase}`)
+        .join(','),
+    [genJobs],
+  );
+  useEffect(() => {
+    if (doneSignature) list.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doneSignature]);
   const { theme } = useTheme();
 
   // 空白演示弹窗
@@ -960,12 +974,27 @@ export function Home() {
       <div className="gallery-grid">
         {filtered.map((p, idx) => {
           const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId || '自定义风格');
-          const [stLabel, stTone] = STATUS[p.status] ?? [p.status, ''];
+          const bgJob = genJobs[p.id];
+          const isRunning = bgJob?.status === 'running';
+          const isBgDoneOutline = bgJob?.status === 'done' && bgJob.phase === 'outline';
+          const isBgDoneDeck = bgJob?.status === 'done' && bgJob.phase === 'deck';
+          const [stLabel, stTone] = isRunning
+            ? [bgJob.phase === 'deck' ? '生成 PPT 中…' : '生成大纲中…', 'brand']
+            : isBgDoneDeck
+              ? ['已生成', 'ok']
+              : isBgDoneOutline
+                ? ['待确认大纲', 'brand']
+                : STATUS[p.status] ?? [p.status, ''];
+          const targetRoute = isRunning
+            ? `/new/${p.id}`
+            : p.status === 'generated' || isBgDoneDeck
+              ? `/p/${p.id}`
+              : `/new/${p.id}`;
           return (
             <article
               key={p.id}
               className="deck-card"
-              onClick={() => navigate(p.status === 'generated' ? `/p/${p.id}` : `/new/${p.id}`)}
+              onClick={() => navigate(targetRoute)}
             >
               <ProjectCover project={p} index={idx} tplName={tplName} />
               <div className="deck-meta">

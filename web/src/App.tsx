@@ -11,6 +11,7 @@ import { SlideView } from './render/SlideView';
 import { ThemeSwitcher } from './theme';
 import { Icon } from './components/Icons';
 import { DeskPet } from './components/DeskPet';
+import { useGenTasks } from './gen/genTaskStore';
 
 function RenderOnly({ projectId, index }: { projectId: string; index: number }) {
   const p = useAsync(() => api.project(projectId), [projectId]);
@@ -133,6 +134,9 @@ class ErrorBoundary extends React.Component<{ resetKey: string; children: React.
 export function App() {
   const route = useRoute();
   const cfg = useAsync(() => api.config(), []);
+  React.useEffect(() => {
+    void useGenTasks.getState().syncActiveFromServer();
+  }, []);
   // 单页渲染（用于一致性校验与自动化截图）：#/render/<projectId>/<页序号>
   if (route[0] === 'render' && route[1]) return <RenderOnly projectId={route[1]} index={Number(route[2] ?? 0)} />;
   // 工作台全屏

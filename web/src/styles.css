@@ -2847,6 +2847,27 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .pet-bubble.mood-success .pet-bubble-dot { background: var(--ok); }
 .pet-bubble.mood-error .pet-bubble-dot { background: var(--danger); }
 .pet-bubble.mood-working .pet-bubble-dot { animation: pulse 0.8s infinite alternate; }
+.pet-bubble.clickable {
+  cursor: pointer;
+}
+.pet-bubble.clickable:hover {
+  border-color: var(--accent);
+}
+.pet-bubble-txt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pet-bubble-go {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.pet-badge.done {
+  background: var(--ok);
+}
 
 @keyframes pet-pop {
   from { opacity: 0; transform: translateY(6px) scale(0.95); }
@@ -2956,6 +2977,24 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .pet-task-detail { font-size: 11px; color: var(--muted); margin-top: 3px; }
 .pet-task-bar { height: 4px; border-radius: 99px; background: var(--panel-muted); overflow: hidden; margin-top: 6px; }
 .pet-task-bar span { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.35s ease; }
+.pet-task-item.has-link {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.pet-task-item.has-link:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pet-task-go-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.pet-task-go-btn {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
 
 .pet-panel-foot {
   display: flex;

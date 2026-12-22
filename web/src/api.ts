@@ -209,8 +209,9 @@ export async function stream(
   url: string,
   onEvent: (e: StreamEvent) => void,
   signal?: AbortSignal,
+  method: 'GET' | 'POST' = 'POST',
 ): Promise<void> {
-  const res = await fetch(url, { method: 'POST', headers: headers(false), signal });
+  const res = await fetch(url, { method, headers: headers(false), signal });
   if (!res.ok || !res.body) {
     const t = await res.text();
     throw new Error((t && JSON.parse(t).error) || `请求失败（${res.status}）`);
@@ -262,6 +263,19 @@ export const api = {
   createProject: (brief: Brief) => req<Project>('POST', '/api/projects', { brief }),
   createBlank: (title: string, templateId: string) => req<Project>('POST', '/api/projects', { blank: true, title, templateId }),
   updateProject: (id: string, body: { brief?: Brief; outline?: Outline; deck?: Deck; title?: string; baseUpdatedAt?: string }) => req<{ ok: boolean; updatedAt: string }>('PATCH', `/api/projects/${id}`, body),
+  genStatus: (id: string) =>
+    req<{
+      active: boolean;
+      phase?: 'outline' | 'deck';
+      status?: string;
+      startedAt?: number;
+      log: GenLogEntry[];
+      liveStream?: { stage: string; label: string; model?: string; thought: string; text: string } | null;
+      result?: unknown;
+      error?: string;
+    }>('GET', `/api/projects/${id}/generate/status`),
+  activeGenerations: () =>
+    req<{ projectId: string; title: string; phase: 'outline' | 'deck'; startedAt: number; log: GenLogEntry[] }[]>('GET', '/api/generate/active'),
   cancelGen: (id: string) => req<{ ok: boolean; cancelled: boolean }>('POST', `/api/projects/${id}/generate/cancel`),
   outlineChat: (id: string, body: { message: string; outline?: Outline | null; history?: { role: 'user' | 'assistant'; content: string }[] }) =>
     req<{ ok: boolean; refused: boolean; reply: string; outline?: Outline; updatedPages: number[] }>('POST', `/api/projects/${id}/outline/chat`, body),
