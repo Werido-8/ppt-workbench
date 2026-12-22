@@ -360,9 +360,18 @@ export function Home() {
     });
   };
 
-  // 画廊筛选
+  // 画廊筛选与一屏分页（零纵向滚动 + 抽象滑块分页器）
   const [filter, setFilter] = useState<'all' | 'generated' | 'draft'>('all');
   const [q, setQ] = useState('');
+  const [galleryPage, setGalleryPage] = useState(0);
+  const [pageDir, setPageDir] = useState<'next' | 'prev'>('next');
+  const [pageSize, setPageSize] = useState<number>(() => (typeof window !== 'undefined' && window.innerHeight < 840 ? 3 : 6));
+
+  useEffect(() => {
+    const onResize = () => setPageSize(window.innerHeight < 840 ? 3 : 6);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -425,6 +434,31 @@ export function Home() {
       return true;
     });
   }, [list.data, filter, q]);
+
+  type GallerySlot = { kind: 'project'; project: ProjectSummary; idx: number } | { kind: 'add' };
+  const gallerySlots = useMemo<GallerySlot[]>(() => {
+    const arr: GallerySlot[] = filtered.map((project, idx) => ({ kind: 'project', project, idx }));
+    if (!list.loading) arr.push({ kind: 'add' });
+    return arr;
+  }, [filtered, list.loading]);
+
+  const totalPages = Math.max(1, Math.ceil(gallerySlots.length / pageSize));
+  const safePage = Math.min(galleryPage, totalPages - 1);
+  const pageSlots = useMemo(
+    () => gallerySlots.slice(safePage * pageSize, safePage * pageSize + pageSize),
+    [gallerySlots, safePage, pageSize],
+  );
+
+  useEffect(() => {
+    setGalleryPage(0);
+  }, [filter, q, pageSize]);
+
+  const goGalleryPage = (next: number) => {
+    const clamped = Math.max(0, Math.min(totalPages - 1, next));
+    if (clamped === safePage) return;
+    setPageDir(clamped > safePage ? 'next' : 'prev');
+    setGalleryPage(clamped);
+  };
 
   const stripTriggerToken = (tr: TriggerState) => {
     if (!tr) return;
@@ -1230,92 +1264,158 @@ export function Home() {
         </div>
       ) : null}
 
-      <div className="gallery-grid">
-        {filtered.map((p, idx) => {
-          const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId || '自定义风格');
-          const bgJob = genJobs[p.id];
-          const isRunning = bgJob?.status === 'running';
-          const isBgDoneOutline = bgJob?.status === 'done' && bgJob.phase === 'outline';
-          const isBgDoneDeck = bgJob?.status === 'done' && bgJob.phase === 'deck';
-          const [stLabel, stTone] = isRunning
-            ? [bgJob.phase === 'deck' ? '生成 PPT 中…' : '生成大纲中…', 'brand']
-            : isBgDoneDeck
-              ? ['已生成', 'ok']
-              : isBgDoneOutline
-                ? ['待确认大纲', 'brand']
-                : STATUS[p.status] ?? [p.status, ''];
-          const targetRoute = isRunning
-            ? `/new/${p.id}`
-            : p.isHtmlCanvas
-              ? `/canvas/${p.id}`
-              : p.status === 'generated' || isBgDoneDeck
-                ? `/p/${p.id}`
-                : `/new/${p.id}`;
-          return (
-            <article
-              key={p.id}
-              className="deck-card"
-              onClick={() => navigate(targetRoute)}
-            >
-              <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
-              <div className="deck-meta">
-                <div className="deck-meta-text">
-                  <div className="deck-meta-name">{p.title}</div>
-                  <div className="deck-meta-sub">
-                    {p.isHtmlCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
+      <div className="gallery-carousel-wrap">
+        {totalPages > 1 ? (
+          <button
+            type="button"
+            className="gallery-side-arrow prev"
+            disabled={safePage <= 0}
+            onClick={() => goGalleryPage(safePage - 1)}
+            aria-label="上一页"
+            title="上一页"
+          >
+            <Icon name="chevronLeft" size={18} />
+          </button>
+        ) : null}
+
+        <div key={`${safePage}-${pageSize}`} className={`gallery-grid gallery-paged dir-${pageDir}`}>
+          {pageSlots.map((slot) => {
+            if (slot.kind === 'add') {
+              return (
+                <div
+                  key="ghost-add"
+                  role="button"
+                  tabIndex={0}
+                  className="ghost-add-card"
+                  onClick={() => navigate('/new')}
+                  onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && navigate('/new')}
+                >
+                  <span className="ghost-add-circle">
+                    <Icon name="plus" size={20} />
+                  </span>
+                  <div className="ghost-add-title">新建演示文稿</div>
+                  <div className="ghost-add-sub">AI 匹配企业母版生成大纲与全套幻灯片</div>
+                  <div className="ghost-add-actions" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" className="btn sm" onClick={() => setBlank(true)}>
+                      <Icon name="filePlus" size={12} />
+                      新建空白稿
+                    </button>
                   </div>
                 </div>
-                <span className={`tag ${p.isHtmlCanvas ? 'brand' : stTone}`}>{p.isHtmlCanvas ? '直出画布' : stLabel}</span>
-                <button
-                  type="button"
-                  className="btn ghost sm danger"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    const ok = await confirmDialog({
-                      title: '删除演示项目',
-                      message: `确定删除「${p.title}」？删除后项目内容与历史版本将一并移除且不可恢复。`,
-                    });
-                    if (!ok) return;
-                    try {
-                      await api.deleteProject(p.id);
-                      toast(`已删除「${p.title}」`);
-                      list.reload();
-                    } catch (err) {
-                      toastError(err);
-                    }
-                  }}
-                >
-                  <Icon name="trash" size={13} />
-                  删除
-                </button>
-              </div>
-            </article>
-          );
-        })}
+              );
+            }
+            const { project: p, idx } = slot;
+            const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId || '自定义风格');
+            const bgJob = genJobs[p.id];
+            const isRunning = bgJob?.status === 'running';
+            const isBgDoneOutline = bgJob?.status === 'done' && bgJob.phase === 'outline';
+            const isBgDoneDeck = bgJob?.status === 'done' && bgJob.phase === 'deck';
+            const [stLabel, stTone] = isRunning
+              ? [bgJob.phase === 'deck' ? '生成 PPT 中…' : '生成大纲中…', 'brand']
+              : isBgDoneDeck
+                ? ['已生成', 'ok']
+                : isBgDoneOutline
+                  ? ['待确认大纲', 'brand']
+                  : STATUS[p.status] ?? [p.status, ''];
+            const targetRoute = isRunning
+              ? `/new/${p.id}`
+              : p.isHtmlCanvas
+                ? `/canvas/${p.id}`
+                : p.status === 'generated' || isBgDoneDeck
+                  ? `/p/${p.id}`
+                  : `/new/${p.id}`;
+            return (
+              <article
+                key={p.id}
+                className="deck-card"
+                onClick={() => navigate(targetRoute)}
+              >
+                <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
+                <div className="deck-meta">
+                  <div className="deck-meta-text">
+                    <div className="deck-meta-name">{p.title}</div>
+                    <div className="deck-meta-sub">
+                      {p.isHtmlCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
+                    </div>
+                  </div>
+                  <span className={`tag ${p.isHtmlCanvas ? 'brand' : stTone}`}>{p.isHtmlCanvas ? '直出画布' : stLabel}</span>
+                  <button
+                    type="button"
+                    className="btn ghost sm danger"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      const ok = await confirmDialog({
+                        title: '删除演示项目',
+                        message: `确定删除「${p.title}」？删除后项目内容与历史版本将一并移除且不可恢复。`,
+                      });
+                      if (!ok) return;
+                      try {
+                        await api.deleteProject(p.id);
+                        toast(`已删除「${p.title}」`);
+                        list.reload();
+                      } catch (err) {
+                        toastError(err);
+                      }
+                    }}
+                  >
+                    <Icon name="trash" size={13} />
+                    删除
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
 
-        {/* 虚线占位新增卡片：点击即进入新建演示，也可一键建空白稿 */}
-        {!list.loading ? (
-          <div
-            role="button"
-            tabIndex={0}
-            className="ghost-add-card"
-            onClick={() => navigate('/new')}
-            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && navigate('/new')}
+        {totalPages > 1 ? (
+          <button
+            type="button"
+            className="gallery-side-arrow next"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => goGalleryPage(safePage + 1)}
+            aria-label="下一页"
+            title="下一页"
           >
-            <span className="ghost-add-circle">
-              <Icon name="plus" size={20} />
-            </span>
-            <div className="ghost-add-title">新建演示文稿</div>
-            <div className="ghost-add-sub">AI 匹配企业母版生成大纲与全套幻灯片</div>
-            <div className="ghost-add-actions" onClick={(e) => e.stopPropagation()}>
-              <button type="button" className="btn sm" onClick={() => setBlank(true)}>
-                <Icon name="filePlus" size={12} />
-                新建空白稿
-              </button>
-            </div>
-          </div>
+            <Icon name="chevronRight" size={18} />
+          </button>
         ) : null}
       </div>
+
+      {/* 极简抽象胶囊滑块分页器（无数字，支持点击滑块与左右轻点切换） */}
+      {totalPages > 1 ? (
+        <nav className="gallery-pager" aria-label="画廊分页">
+          <button
+            type="button"
+            className="gallery-pager-btn"
+            disabled={safePage <= 0}
+            onClick={() => goGalleryPage(safePage - 1)}
+            aria-label="上一页"
+          >
+            <Icon name="chevronLeft" size={14} />
+          </button>
+          <div className="gallery-pager-track">
+            {Array.from({ length: totalPages }, (_, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`gallery-pager-pill ${i === safePage ? 'active' : ''}`}
+                onClick={() => goGalleryPage(i)}
+                aria-label={`切换到第 ${i + 1} 屏`}
+                aria-current={i === safePage ? 'page' : undefined}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            className="gallery-pager-btn"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => goGalleryPage(safePage + 1)}
+            aria-label="下一页"
+          >
+            <Icon name="chevronRight" size={14} />
+          </button>
+        </nav>
+      ) : null}
 
       {blank ? (
         <Modal
