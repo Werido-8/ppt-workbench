@@ -329,6 +329,10 @@ export const api = {
   template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
   templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),
   saveTemplate: (t: Template) => req<Template>('PUT', `/api/templates/${t.id}`, t),
+  saveProjectAsTemplate: (
+    projectId: string,
+    body: { name?: string; category?: string; description?: string; tags?: string[] },
+  ) => req<Template>('POST', `/api/projects/${projectId}/save-as-template`, body),
   deleteTemplate: (id: string) => req<{ result: string; preservedAssets?: boolean }>('DELETE', `/api/templates/${id}`),
   importTemplate: (file: File, fields: Record<string, string>) => upload<Template & { importMode?: string; notice?: string }>('/api/templates/import', [file], fields),
   templateSourceUrl: (id: string) => `/api/templates/${id}/source.pptx`,

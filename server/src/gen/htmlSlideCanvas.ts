@@ -238,12 +238,41 @@ function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[]
   let tplAssetHint = '';
   const tplImages: ImagePart[] = [];
   if (tpl) {
-    const dna = extractTemplateVisualDNA(tpl, { maxVisualRefs: 4, maxTotalBytes: 3_000_000 });
-    tplImages.push(...dna.slideReferenceImages.slice(0, 4));
-    if (dna.assetManifestText) {
-      tplAssetHint = `\n【所选母版「${tpl.name}」参考信息】\n主题色：${JSON.stringify(tpl.theme.colors)}\n可用母版图片素材：\n${dna.assetManifestText}`;
+    if (tpl.kind === 'html-canvas' && tpl.htmlTemplate?.html) {
+      const tplSlides = splitBalancedSlides(tpl.htmlTemplate.html);
+      const coverAnchor = extractVisualStyleAnchor(tplSlides[0], tpl.htmlTemplate.headCss);
+      const coverChrome = tplSlides[0]
+        ? tplSlides[0].replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '<!-- svg -->').slice(0, 2800)
+        : '';
+      const innerChrome = tplSlides[1] ? extractInnerSlideChrome(tplSlides[1]) : '';
+      const tplMedia = (tpl.mediaAssets ?? []).map((a, i) => ({
+        url: a.url,
+        label: `母版素材 #${i + 1}: ${a.name} (url=${a.url})`,
+        priority: 90 - i,
+      }));
+      if (tplMedia.length > 0) {
+        tplImages.push(...loadVisualImagesFromItems(tplMedia, { maxCount: 4, maxTotalBytes: 3_000_000 }));
+      }
+      const mediaListText = tplMedia.length
+        ? `\n可直接复用的母版图片素材 URL（仅复用纯背景/装饰图，严禁直接照搬原主题文字）：\n${tplMedia.map((m) => `- ${m.url}`).join('\n')}`
+        : '';
+      tplAssetHint = [
+        `\n【所选直出母版「${tpl.name}」视觉与版式规范（必须高度继承其配色体系、字体层级、封面构图、内页页眉/页脚风格与留白节奏，但全部文案与内容严格替换为当前新主题）】`,
+        coverAnchor,
+        coverChrome ? `<!-- 封面版式结构参考 -->\n${coverChrome}` : '',
+        innerChrome ? `<!-- 内页页眉与页脚结构参考 -->\n${innerChrome}` : '',
+        mediaListText,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     } else {
-      tplAssetHint = `\n【所选母版「${tpl.name}」参考信息】\n主题色：${JSON.stringify(tpl.theme.colors)}`;
+      const dna = extractTemplateVisualDNA(tpl, { maxVisualRefs: 4, maxTotalBytes: 3_000_000 });
+      tplImages.push(...dna.slideReferenceImages.slice(0, 4));
+      if (dna.assetManifestText) {
+        tplAssetHint = `\n【所选母版「${tpl.name}」参考信息】\n主题色：${JSON.stringify(tpl.theme.colors)}\n可用母版图片素材：\n${dna.assetManifestText}`;
+      } else {
+        tplAssetHint = `\n【所选母版「${tpl.name}」参考信息】\n主题色：${JSON.stringify(tpl.theme.colors)}`;
+      }
     }
   }
 

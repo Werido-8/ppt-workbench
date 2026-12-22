@@ -46,7 +46,15 @@ export const TemplateSchema = z.object({
   layouts: z.array(z.enum(LAYOUT_IDS)).optional(),
   pipelines: z.array(z.string()).optional(),
   footerText: z.string().optional(),
-  kind: z.enum(['procedural', 'native-pptx']).optional(),
+  kind: z.enum(['procedural', 'native-pptx', 'html-canvas']).optional(),
+  htmlTemplate: z
+    .object({
+      html: z.string().min(1),
+      headCss: z.string().optional(),
+      slideCount: z.number().int().min(1),
+      sourceProjectId: z.string().optional(),
+    })
+    .optional(),
   sourcePptx: z.string().optional(),
   slideSize: z.object({ w: z.number(), h: z.number(), cx: z.number(), cy: z.number() }).optional(),
   nativeSlides: z.array(z.any()).optional(),
@@ -115,6 +123,44 @@ export function saveTemplate(input: unknown): Template {
 }
 
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
+
+/** 将项目中的本地图片素材复制到模板独立目录 /assets/tpl-<tplId>/ 并重写 HTML/CSS 中的 URL，避免原项目删除后模板图片失效 */
+export function copyProjectAssetsToTemplate(
+  tplId: string,
+  projectId: string,
+  html: string,
+  headCss = '',
+): { html: string; headCss: string; mediaAssets: { name: string; url: string }[] } {
+  if (!SAFE_ID.test(tplId)) throw new Error('模板 id 非法');
+  const combined = `${html}\n${headCss}`;
+  const escProj = projectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`/assets/${escProj}/([^"'\\s)<>]+)`, 'g');
+  const files = new Set<string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(combined)) !== null) {
+    if (m[1]) files.add(path.basename(m[1]));
+  }
+  const mediaAssets: { name: string; url: string }[] = [];
+  let nextHtml = html;
+  let nextCss = headCss;
+  if (files.size > 0) {
+    const srcDir = path.join(ASSET_DIR, projectId);
+    const dstDir = path.join(ASSET_DIR, `tpl-${tplId}`);
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const fname of files) {
+      const srcPath = path.join(srcDir, fname);
+      if (!fs.existsSync(srcPath)) continue;
+      const dstPath = path.join(dstDir, fname);
+      fs.copyFileSync(srcPath, dstPath);
+      const oldUrl = `/assets/${projectId}/${fname}`;
+      const newUrl = `/assets/tpl-${tplId}/${fname}`;
+      nextHtml = nextHtml.split(oldUrl).join(newUrl);
+      nextCss = nextCss.split(oldUrl).join(newUrl);
+      mediaAssets.push({ name: fname, url: newUrl });
+    }
+  }
+  return { html: nextHtml, headCss: nextCss, mediaAssets };
+}
 
 export function saveNativeTemplateFiles(id: string, pptxBuf: Buffer, mediaFiles: { filename: string; data: Buffer }[]): void {
   if (!SAFE_ID.test(id)) throw new Error('模板 id 非法');

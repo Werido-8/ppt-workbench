@@ -59,8 +59,15 @@ export interface Template {
   pipelines?: string[];
   /** 页脚文字（公司名等） */
   footerText?: string;
-  /** 模板类型：procedural（内置/规则）或 native-pptx（原生 PPTX 底包） */
-  kind?: 'procedural' | 'native-pptx';
+  /** 模板类型：procedural（内置/规则）、native-pptx（原生 PPTX 底包）或 html-canvas（直出画布母版） */
+  kind?: 'procedural' | 'native-pptx' | 'html-canvas';
+  /** AI 直出画布沉淀的 HTML 视觉母版（含首图/内页结构与共用 CSS） */
+  htmlTemplate?: {
+    html: string;
+    headCss?: string;
+    slideCount: number;
+    sourceProjectId?: string;
+  };
   /** 原生底包文件名（如 custom-xxx.pptx） */
   sourcePptx?: string;
   /** 原生底包画幅尺寸 */

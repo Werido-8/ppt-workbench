@@ -9,7 +9,7 @@ import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
 import { deleteProvider, discoverModels, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
 import {
-  deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
+  copyProjectAssetsToTemplate, deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
 } from './registry';
 import { exportDeckPptx, exportPptx } from './export/pptx';
@@ -203,6 +203,87 @@ export async function registerRoutes(app: FastifyInstance) {
   // ---------------- 模板 ----------------
   app.get('/api/templates', async () => listTemplates());
   app.get('/api/templates/:id', async (req, reply) => getTemplate((req.params as { id: string }).id) ?? notFound(reply, '模板'));
+  /** 将已生成的 PPT（直出画布或经典矢量画布）一键保存为可复用模板母版 */
+  app.post('/api/projects/:id/save-as-template', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+
+    const Body = z.object({
+      name: z.string().trim().min(1).max(40).optional(),
+      category: z.string().trim().min(1).max(20).optional(),
+      description: z.string().trim().max(240).optional(),
+      tags: z.array(z.string().trim().min(1).max(20)).max(8).optional(),
+    });
+    const parsed = Body.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? '参数错误' });
+
+    const base = getFallbackTemplate();
+    const tplId = `tpl-${Date.now().toString(36)}`;
+    const tplName = (parsed.data.name || p.htmlDeck?.title || p.title || '自定义模板').slice(0, 40);
+    const tplCat = parsed.data.category || '自定义';
+
+    if (p.htmlDeck?.html?.trim()) {
+      const copied = copyProjectAssetsToTemplate(tplId, p.id, p.htmlDeck.html, p.htmlDeck.headCss || '');
+      const hexMatches = Array.from(new Set((copied.html.match(/#[0-9a-fA-F]{6}/g) ?? []).map((h) => h.slice(1).toUpperCase())));
+      const pickHex = (idx: number, fallback: string) => hexMatches[idx] || fallback;
+      const isDarkBg = /background[^;"]*#0[0-9a-f]{5}|#1[0-4][0-9a-f]{4}/i.test(copied.html.slice(0, 1200));
+      const slideCount = Math.max(1, p.htmlDeck.slideCount || 1);
+      const saved = saveTemplate({
+        ...base,
+        id: tplId,
+        name: tplName,
+        category: tplCat,
+        description:
+          parsed.data.description ||
+          `由直出画布「${p.htmlDeck.title || p.title}」沉淀的视觉母版（共 ${slideCount} 页${copied.mediaAssets.length ? `，含 ${copied.mediaAssets.length} 项素材` : ''}）`,
+        tags: Array.from(new Set(['直出母版', ...(parsed.data.tags ?? [])])),
+        theme: {
+          name: tplName,
+          colors: {
+            primary: pickHex(0, base.theme.colors.primary),
+            secondary: pickHex(1, base.theme.colors.secondary),
+            accent: pickHex(2, base.theme.colors.accent),
+            background: isDarkBg ? '0B1120' : 'FFFFFF',
+            surface: isDarkBg ? '1E293B' : 'F8FAFC',
+            text: isDarkBg ? 'F8FAFC' : '0F172A',
+            textMuted: isDarkBg ? '94A3B8' : '64748B',
+            line: isDarkBg ? '334155' : 'E2E8F0',
+          },
+          fonts: base.theme.fonts,
+        },
+        kind: 'html-canvas',
+        htmlTemplate: {
+          html: copied.html,
+          ...(copied.headCss ? { headCss: copied.headCss } : {}),
+          slideCount,
+          sourceProjectId: p.id,
+        },
+        ...(copied.mediaAssets.length ? { mediaAssets: copied.mediaAssets } : {}),
+        builtin: undefined,
+      });
+      return saved;
+    }
+
+    if (p.deck?.slides?.length) {
+      const saved = saveTemplate({
+        ...base,
+        id: tplId,
+        name: tplName,
+        category: tplCat,
+        description: parsed.data.description || `由演示项目「${p.title}」保存的模板（共 ${p.deck.slides.length} 页）`,
+        tags: Array.from(new Set(['自定义模板', ...(parsed.data.tags ?? [])])),
+        theme: p.deck.theme ?? base.theme,
+        master: p.deck.master ?? base.master,
+        kind: 'procedural',
+        builtin: undefined,
+      });
+      return saved;
+    }
+
+    return reply.code(400).send({ error: '该项目尚未生成任何幻灯片，无法保存为模板' });
+  });
+
   app.get('/api/templates/:id/preview', async (req, reply) => {
     const t = getTemplate((req.params as { id: string }).id);
     if (!t) return notFound(reply, '模板');

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
+import { buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { Modal, confirmDialog, navigate, toast, toastError, useAsync, useWidth } from '../ui';
@@ -24,10 +25,17 @@ const isHex = (v: string) => /^[0-9A-Fa-f]{6}$/.test(v);
 
 const PAGE_SIZE = 9;
 
-function Cover({ id, version }: { id: string; version: number }) {
+function Cover({ tpl }: { tpl: Template }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const [visible, setVisible] = useState(false);
   const [deck, setDeck] = useState<Deck | null>(null);
+  const isHtmlTpl = tpl.kind === 'html-canvas' && !!tpl.htmlTemplate?.html;
+
+  const firstHtmlSlideDoc = useMemo(() => {
+    if (!isHtmlTpl || !tpl.htmlTemplate?.html) return null;
+    const first = splitClientSlides(tpl.htmlTemplate.html)[0] ?? tpl.htmlTemplate.html;
+    return buildSlideThumbDoc(first, tpl.htmlTemplate.headCss || '');
+  }, [isHtmlTpl, tpl.htmlTemplate?.html, tpl.htmlTemplate?.headCss]);
 
   // 视口附近才无感触发封面预览拉取，大模板库滑动零卡顿
   useEffect(() => {
@@ -47,16 +55,40 @@ function Cover({ id, version }: { id: string; version: number }) {
   }, [ref]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || isHtmlTpl) return;
     let alive = true;
-    api.templatePreview(id).then(
+    api.templatePreview(tpl.id).then(
       (d) => alive && setDeck(d),
       () => undefined,
     );
     return () => {
       alive = false;
     };
-  }, [visible, id, version]);
+  }, [visible, isHtmlTpl, tpl.id, tpl.version]);
+
+  if (isHtmlTpl && firstHtmlSlideDoc && w > 0) {
+    const scale = w / 1280;
+    return (
+      <div className="cover" ref={ref} style={{ position: 'relative', overflow: 'hidden', background: '#fff' }}>
+        <iframe
+          title={tpl.name}
+          sandbox="allow-same-origin"
+          srcDoc={firstHtmlSlideDoc}
+          style={{
+            width: 1280,
+            height: 720,
+            border: 'none',
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            transformOrigin: 'top left',
+            transform: `scale(${scale})`,
+            pointerEvents: 'none',
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="cover" ref={ref}>
@@ -237,12 +269,18 @@ export function Templates() {
             }}
             data-id={t.id}
           >
-            <Cover id={t.id} version={t.version} />
+            <Cover tpl={t} />
             <div className="info">
               <h3>
                 {t.name}
                 <span className={`tag ${t.builtin ? '' : 'brand'}`}>
-                  {t.kind === 'native-pptx' ? `原生 PPTX · ${t.nativeSlides?.length ?? 0} 页` : t.builtin ? '内置' : '自定义'}
+                  {t.kind === 'html-canvas'
+                    ? `直出母版 · ${t.htmlTemplate?.slideCount ?? 1} 页`
+                    : t.kind === 'native-pptx'
+                      ? `原生 PPTX · ${t.nativeSlides?.length ?? 0} 页`
+                      : t.builtin
+                        ? '内置'
+                        : '自定义'}
                 </span>
                 {t.builtin && t.version > 1 ? <span className="tag warn">已修改</span> : null}
                 <span className="faint small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{t.version}</span>
@@ -421,17 +459,23 @@ function TemplateDetail({
   const [saveAs, setSaveAs] = useState(false);
   const [previewTab, setPreviewTab] = useState<'slides' | 'media'>('slides');
   const isNative = t.kind === 'native-pptx';
+  const isHtmlTpl = t.kind === 'html-canvas' && !!t.htmlTemplate?.html;
+  const htmlTplSlides = useMemo(
+    () => (isHtmlTpl && t.htmlTemplate?.html ? splitClientSlides(t.htmlTemplate.html) : []),
+    [isHtmlTpl, t.htmlTemplate?.html],
+  );
   const dirty = JSON.stringify(t) !== JSON.stringify(tpl);
   const styleChanged = JSON.stringify(t.style) !== JSON.stringify(tpl.style);
   const canDelete = true; // 内置模板：删除用户覆盖版本即恢复默认；无覆盖时服务端返回 not-found
 
   useEffect(() => {
+    if (isHtmlTpl) return;
     let alive = true;
     api.templatePreview(tpl.id).then((d) => alive && setDeck(d), toastError);
     return () => {
       alive = false;
     };
-  }, [tpl.id, tpl.version, rev]);
+  }, [isHtmlTpl, tpl.id, tpl.version, rev]);
 
   const footerIdx = t.master.elements.findIndex((e) => e.role === 'footer');
   const footerText = footerIdx >= 0 ? ((t.master.elements[footerIdx] as { text?: string }).text ?? '') : '';
@@ -629,7 +673,61 @@ function TemplateDetail({
           </div>
 
           <div className="previews">
-            {isNative ? (
+            {isHtmlTpl ? (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                  <div className="seg">
+                    <button className={previewTab === 'slides' ? 'on' : ''} onClick={() => setPreviewTab('slides')}>
+                      直出母版页面 ({htmlTplSlides.length})
+                    </button>
+                    <button className={previewTab === 'media' ? 'on' : ''} onClick={() => setPreviewTab('media')}>
+                      母版素材 ({t.mediaAssets?.length ?? 0})
+                    </button>
+                  </div>
+                  <span className="small muted">在首页输入 @ 选用此模板，AI 将继承封面与内页视觉规范</span>
+                </div>
+                {previewTab === 'media' ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 10 }}>
+                    {(t.mediaAssets ?? []).map((m) => (
+                      <div key={m.url} className="card" style={{ padding: 6, boxShadow: 'none' }}>
+                        <img src={m.url} alt={m.name} style={{ width: '100%', height: 76, objectFit: 'contain', background: 'var(--panel-muted)', borderRadius: 4, display: 'block' }} />
+                        <div className="small faint" style={{ marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={m.name}>{m.name}</div>
+                      </div>
+                    ))}
+                    {!t.mediaAssets?.length ? <div className="muted small">该模板无独立图片素材</div> : null}
+                  </div>
+                ) : (
+                  <div className="thumb-grid">
+                    {htmlTplSlides.map((sHtml, i) => (
+                      <div key={i} className="th" style={{ overflow: 'hidden' }}>
+                        <div style={{ position: 'relative', width: 240, height: 135, overflow: 'hidden', background: '#fff' }}>
+                          <iframe
+                            title={`模板第 ${i + 1} 页`}
+                            sandbox="allow-same-origin"
+                            srcDoc={buildSlideThumbDoc(sHtml, t.htmlTemplate?.headCss || '')}
+                            style={{
+                              width: 1280,
+                              height: 720,
+                              border: 'none',
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                              transformOrigin: 'top left',
+                              transform: `scale(${240 / 1280})`,
+                              pointerEvents: 'none',
+                            }}
+                          />
+                        </div>
+                        <div style={{ padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 6, borderTop: '1px solid var(--line)', lineHeight: 1.3 }}>
+                          <span className="small">第 {i + 1} 页</span>
+                          <span className="tag brand" style={{ height: 18, fontSize: 10 }}>{i === 0 ? '封面' : '内页'}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : isNative ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
                 <div className="seg">
                   <button className={previewTab === 'slides' ? 'on' : ''} onClick={() => setPreviewTab('slides')}>
@@ -647,7 +745,7 @@ function TemplateDetail({
                 {styleChanged ? <b style={{ color: 'var(--warn)' }}> 版式风格已修改，保存后才会重新生成预览。</b> : '版式风格（封面/卡片/标题样式）保存后重新生成预览。'}
               </div>
             )}
-            {isNative && previewTab === 'media' ? (
+            {isHtmlTpl ? null : isNative && previewTab === 'media' ? (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 10 }}>
                 {(t.mediaAssets ?? []).map((m) => (
                   <div key={m.url} className="card" style={{ padding: 6, boxShadow: 'none' }}>

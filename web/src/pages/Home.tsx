@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { api, type Brief, type HtmlCoverData, type ProjectCoverData, type ProjectSummary } from '../api';
-import { FA_CDN_LINK } from '../canvas/iframeShell';
+import { FA_CDN_LINK, buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
 import { VISUAL_STYLE_PRESETS, type VisualStylePreset } from '../canvas/stylePresets';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
@@ -16,6 +16,12 @@ import { useGenTasks } from '../gen/genTaskStore';
 const tplPreviewCache = new Map<string, Deck>();
 
 function TemplateMiniCover({ template }: { template: Template }) {
+  const htmlMiniDoc = useMemo(() => {
+    if (template.kind !== 'html-canvas' || !template.htmlTemplate?.html) return null;
+    const first = splitClientSlides(template.htmlTemplate.html)[0] ?? template.htmlTemplate.html;
+    return buildSlideThumbDoc(first, template.htmlTemplate.headCss || '');
+  }, [template]);
+
   const nativeDeck = useMemo<Deck | null>(() => {
     if (template.kind === 'native-pptx' && template.nativeSlides?.length) {
       return {
@@ -34,7 +40,7 @@ function TemplateMiniCover({ template }: { template: Template }) {
   const [fetched, setFetched] = useState<Deck | null>(() => tplPreviewCache.get(template.id) ?? null);
 
   useEffect(() => {
-    if (nativeDeck || fetched) return;
+    if (htmlMiniDoc || nativeDeck || fetched) return;
     let alive = true;
     api.templatePreview(template.id).then(
       (d) => {
@@ -46,7 +52,30 @@ function TemplateMiniCover({ template }: { template: Template }) {
     return () => {
       alive = false;
     };
-  }, [nativeDeck, fetched, template.id]);
+  }, [htmlMiniDoc, nativeDeck, fetched, template.id]);
+
+  if (htmlMiniDoc) {
+    return (
+      <span className="pop-tpl-mini" style={{ position: 'relative', overflow: 'hidden', background: '#fff' }}>
+        <iframe
+          title={template.name}
+          sandbox="allow-same-origin"
+          srcDoc={htmlMiniDoc}
+          style={{
+            width: 1280,
+            height: 720,
+            border: 'none',
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            transformOrigin: 'top left',
+            transform: `scale(${72 / 1280})`,
+            pointerEvents: 'none',
+          }}
+        />
+      </span>
+    );
+  }
 
   const coverDeck = nativeDeck ?? fetched;
   if (coverDeck && coverDeck.slides[0]) {
@@ -420,14 +449,10 @@ export function Home() {
     return () => document.removeEventListener('mousedown', onDocDown);
   }, []);
 
-  // 原生 PPTX 模板优先排序
+  // 直出母版与原生 PPTX 模板优先排序
   const sortedTemplates = useMemo<Template[]>(() => {
-    const arr = [...(templates.data ?? [])];
-    return arr.sort((a, b) => {
-      const an = a.kind === 'native-pptx' ? 0 : 1;
-      const bn = b.kind === 'native-pptx' ? 0 : 1;
-      return an - bn;
-    });
+    const rank = (t: Template) => (t.kind === 'html-canvas' ? 0 : t.kind === 'native-pptx' ? 1 : 2);
+    return [...(templates.data ?? [])].sort((a, b) => rank(a) - rank(b));
   }, [templates.data]);
 
   const atTemplates = useMemo(() => {
@@ -902,7 +927,11 @@ export function Home() {
                     <span className="ctx-pill tpl" title={`@${selectedTpl.name}`}>
                       <span className="ctx-swatch" style={{ background: `#${selectedTpl.theme.colors.primary}` }} />
                       <span className="ctx-fname">@{selectedTpl.name}</span>
-                      {selectedTpl.kind === 'native-pptx' ? <em className="ctx-badge">原生</em> : null}
+                      {selectedTpl.kind === 'html-canvas' ? (
+                        <em className="ctx-badge">直出</em>
+                      ) : selectedTpl.kind === 'native-pptx' ? (
+                        <em className="ctx-badge">原生</em>
+                      ) : null}
                       <button type="button" className="ctx-x" onClick={() => setSelectedTplId(null)} title="移除模板">
                         ✕
                       </button>

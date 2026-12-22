@@ -226,6 +226,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [shareBusy, setShareBusy] = useState(false);
   const [sharePassInput, setSharePassInput] = useState('');
 
+  // 一键保存为模板弹窗状态
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [saveTplName, setSaveTplName] = useState('');
+  const [saveTplCat, setSaveTplCat] = useState('自定义');
+  const [saveTplDesc, setSaveTplDesc] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+
   // 右侧三合一面板状态（默认加宽至 428px，支持左边缘拖拽自由调宽）
   const [rightTab, setRightTab] = useState<RightTab>('ai');
   const [chatScope, setChatScope] = useState<ChatScope>('auto');
@@ -998,6 +1005,44 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     return () => window.clearTimeout(timer);
   }, [fullscreen, docEpoch, presentMotion]);
 
+  const openSaveTplModal = () => {
+    setExportOpen(false);
+    setSaveTplName((title || '自定义模板').slice(0, 40));
+    setSaveTplCat('自定义');
+    setSaveTplDesc('');
+    setSaveTplOpen(true);
+  };
+
+  const submitSaveTpl = async () => {
+    if (savingTpl || !saveTplName.trim()) return;
+    setSavingTpl(true);
+    try {
+      // 先确保最新编辑已持久化再保存模板
+      if (html) {
+        await api.canvasSave(projectId, {
+          title: latestStateRef.current.title,
+          html: latestStateRef.current.html,
+          headCss: latestStateRef.current.headCss,
+          slideCount: latestStateRef.current.slideCount,
+          notes: latestStateRef.current.notes,
+          messages: latestStateRef.current.messages,
+        });
+        setSavedFlag(true);
+      }
+      const saved = await api.saveProjectAsTemplate(projectId, {
+        name: saveTplName.trim(),
+        category: saveTplCat.trim() || '自定义',
+        description: saveTplDesc.trim() || undefined,
+      });
+      setSaveTplOpen(false);
+      toast(`已存为模板「${saved.name}」，在首页输入 @ 即可直接复用`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
   const openShareModal = async () => {
     setShareOpen(true);
     setShareBusy(true);
@@ -1716,6 +1761,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 </div>
               ) : null}
             </div>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={!html || generating}
+              onClick={openSaveTplModal}
+              title="将当前 PPT 的视觉风格、版式结构与素材存为模板，下次 @ 直接复用"
+            >
+              <Icon name="navTemplates" size={13} />
+              存为模板
+            </button>
             <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => void openShareModal()} title="生成只读在线演示分享链接（拿链接即可大屏/手机演示）">
               <Icon name="arrowUp" size={13} />
               分享
@@ -1757,6 +1812,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                     <div>
                       <b>独立 HTML 幻灯片</b>
                       <span>单文件离线可演示，保留动效与翻页</span>
+                    </div>
+                  </button>
+                  <button type="button" onClick={openSaveTplModal}>
+                    <Icon name="navTemplates" size={15} />
+                    <div>
+                      <b>保存为可复用模板</b>
+                      <span>沉淀封面、内页版式与素材到模板库，首页 @ 直接调用</span>
                     </div>
                   </button>
                   <button type="button" onClick={handleTransferToWorkbench}>
@@ -3063,6 +3125,75 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       ) : null}
 
       {/* 在线只读演示分享弹窗 */}
+      {saveTplOpen ? (
+        <Modal
+          title="保存为可复用模板"
+          onClose={() => !savingTpl && setSaveTplOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn ghost" disabled={savingTpl} onClick={() => setSaveTplOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingTpl || !saveTplName.trim()}
+                onClick={() => void submitSaveTpl()}
+              >
+                <Icon name={savingTpl ? 'loader' : 'check'} size={13} />
+                {savingTpl ? '保存中…' : '保存到模板库'}
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>模板名称</label>
+              <input
+                className="input"
+                autoFocus
+                maxLength={40}
+                value={saveTplName}
+                onChange={(e) => setSaveTplName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && saveTplName.trim()) void submitSaveTpl();
+                }}
+                placeholder="如：蓝白科技方案母版"
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>模板分类</label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {['自定义', '科技平台', '政企汇报', '商务提案', '产品方案', '研发架构'].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`btn sm ${saveTplCat === c ? 'primary' : 'ghost'}`}
+                    onClick={() => setSaveTplCat(c)}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>模板说明（可选）</label>
+              <textarea
+                className="input"
+                rows={2}
+                maxLength={200}
+                value={saveTplDesc}
+                onChange={(e) => setSaveTplDesc(e.target.value)}
+                placeholder="简述该模板的适用场景与视觉风格（留空自动生成）"
+              />
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
+              将自动打包当前 {Math.max(1, slideHtmlList.length)} 页的配色、封面/内页版式及本地图片素材到独立模板目录；后续原项目即使删除也不影响模板使用。
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
       {shareOpen ? (
         <Modal
           title="在线演示分享链接"
