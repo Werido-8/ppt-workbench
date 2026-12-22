@@ -55,6 +55,68 @@ function petTaskId(projectId: string, phase: 'outline' | 'deck') {
   return `gen-${phase}-${projectId}`;
 }
 
+/** 当流在未收到 result/error 的情况下意外结束时，向服务端核对真实任务状态，防止前端永远卡在 running */
+async function reconcileEndedStream(
+  projectId: string,
+  title: string,
+  phase: 'outline' | 'deck',
+  signal: AbortSignal,
+  set: (fn: (s: GenTaskStore) => Partial<GenTaskStore>) => void,
+  get: () => GenTaskStore,
+) {
+  if (signal.aborted) return;
+  const cur = get().jobs[projectId];
+  if (!cur || cur.status !== 'running') return;
+  const tid = petTaskId(projectId, phase);
+  try {
+    const st = await api.genStatus(projectId);
+    if (signal.aborted) return;
+    if (st.active) {
+      // 后端仍在继续跑：自动续订 SSE 流
+      await stream(
+        `/api/projects/${projectId}/generate/stream`,
+        (e) => consumeEvent(projectId, title, phase, e, set),
+        signal,
+        'GET',
+      );
+      if (get().jobs[projectId]?.status !== 'running') return;
+    } else if (st.status === 'done' || (phase === 'outline' && st.status === 'outlined')) {
+      const p = await api.project(projectId);
+      if (phase === 'outline' && p.outline) {
+        consumeEvent(projectId, p.title || title, 'outline', { type: 'result', data: { outline: p.outline, brief: p.brief ?? undefined } }, set);
+        return;
+      }
+      if (phase === 'deck' && p.deck) {
+        consumeEvent(projectId, p.title || title, 'deck', { type: 'result', data: { deck: p.deck } }, set);
+        return;
+      }
+    }
+    const errMsg = st.error || '生成连接意外中断（服务端可能刚重启或超时），请点击「重新生成」';
+    set((s) => {
+      const latest = s.jobs[projectId];
+      if (!latest || latest.status !== 'running') return s;
+      return {
+        jobs: {
+          ...s.jobs,
+          [projectId]: { ...latest, status: st.status === 'cancelled' ? 'cancelled' : 'error', error: errMsg },
+        },
+      };
+    });
+    if (st.status !== 'cancelled') {
+      petTaskError(tid, phase === 'outline' ? '大纲生成' : 'PPT 生成', errMsg, { route: `/new/${projectId}`, actionLabel: '返回重试' });
+    }
+  } catch (e) {
+    if (signal.aborted) return;
+    const errMsg = (e as Error).message || '生成状态核对失败，请重试';
+    set((s) => {
+      const latest = s.jobs[projectId];
+      if (!latest || latest.status !== 'running') return s;
+      return { jobs: { ...s.jobs, [projectId]: { ...latest, status: 'error', error: errMsg } } };
+    });
+    petTaskError(tid, phase === 'outline' ? '大纲生成' : 'PPT 生成', errMsg, { route: `/new/${projectId}`, actionLabel: '返回重试' });
+  }
+}
+
 function consumeEvent(
   projectId: string,
   title: string,
@@ -236,6 +298,7 @@ export const useGenTasks = create<GenTaskStore>((set, get) => ({
         ac.signal,
         'POST',
       );
+      await reconcileEndedStream(projectId, title, phase, ac.signal, set, get);
     } catch (e) {
       if (ac.signal.aborted || (e as Error).name === 'AbortError') return;
       const msg = (e as Error).message || '生成失败';
@@ -307,7 +370,11 @@ export const useGenTasks = create<GenTaskStore>((set, get) => ({
         ac.signal,
         'GET',
       )
-        .catch(() => undefined)
+        .then(() => reconcileEndedStream(projectId, title, phase, ac.signal, set, get))
+        .catch((err) => {
+          if (ac.signal.aborted || (err as Error)?.name === 'AbortError') return;
+          void reconcileEndedStream(projectId, title, phase, ac.signal, set, get);
+        })
         .finally(() => {
           if (controllers.get(projectId) === ac) controllers.delete(projectId);
         });

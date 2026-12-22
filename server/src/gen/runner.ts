@@ -190,7 +190,7 @@ const STAGES: Record<Stage, StageFn> = {
     const chosen = getTemplate(st.brief.templateId);
     if (chosen) {
       st.template = chosen;
-      const dna = extractTemplateVisualDNA(chosen, { maxVisualRefs: 12, maxTotalBytes: 7_500_000 });
+      const dna = extractTemplateVisualDNA(chosen, { maxVisualRefs: 6, maxTotalBytes: 4_000_000 });
       if (llm && (dna.referenceImages.length > 0 || dna.assetManifest.length > 0)) {
         try {
           st.visualBlueprint = await llm.chat(
@@ -198,15 +198,15 @@ const STAGES: Record<Stage, StageFn> = {
               {
                 role: 'system',
                 content:
-                  '你是资深 PPT 视觉总监。请直接观察附带的参考模板图片与素材清单，总结 220 字以内的《视觉还原指南》：说明整体配色比例、卡片材质（纯白/微磨砂/描边/阴影）、装饰线条与徽章规律、插图/图标渲染风格，并点名最值得复用的模板素材 URL 及其适用场景。不要输出客套话。',
+                  '你是资深 PPT 视觉总监。请直接观察附带的参考模板图片与素材清单，用简洁中文总结 200 字以内的《视觉还原指南》：说明整体配色比例、卡片材质、装饰规律、插图/图标风格，并指出值得复用的模板素材 URL 及其适用场景。直接输出结论。',
               },
               {
                 role: 'user',
-                content: `模板名称：「${chosen.name}」（主题：${chosen.theme.name}）\n主题色：${JSON.stringify(chosen.theme.colors)}\n全部模板素材清单：\n${dna.assetManifestText || '无独立图片素材'}`,
+                content: `模板名称：「${chosen.name}」（主题：${chosen.theme.name}）\n主题色：${JSON.stringify(chosen.theme.colors)}\n模板素材清单：\n${dna.assetManifestText || '无独立图片素材'}`,
                 images: dna.referenceImages,
               },
             ],
-            { temperature: 0.25, maxTokens: 900, signal: env.signal },
+            { temperature: 0.2, maxTokens: 900, reasoningEffort: 'low', signal: env.signal },
           );
           return {
             summary: `已使用模板「${chosen.name}」并解析 ${dna.referenceImages.length} 张视觉素材`,

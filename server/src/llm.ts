@@ -51,6 +51,7 @@ export interface ChatOpts {
   json?: boolean;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
   onChunk?: (delta: string, kind: 'thought' | 'text', reset?: boolean) => void;
 }
@@ -404,6 +405,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
   const effort = resolveEffort(p, globalEffort);
 
   const runOnce = async (messages: ChatMessage[], o: ChatOpts): Promise<string> => {
+    const callEffort = o.reasoningEffort ?? effort;
     if (p.type === 'gemini') {
       const sysText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
       const contents = messages
@@ -411,15 +413,15 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: geminiUserParts(m) }));
       const baseMax = o.maxTokens ?? 8000;
       const bumpedMax =
-        effort === 'high' ? Math.max(baseMax, 24576) : effort === 'medium' ? Math.max(baseMax, 16384) : effort === 'low' ? Math.max(baseMax, 12288) : baseMax;
+        callEffort === 'high' ? Math.max(baseMax, 24576) : callEffort === 'medium' ? Math.max(baseMax, 16384) : callEffort === 'low' ? Math.max(baseMax, 12288) : baseMax;
       const generationConfig: Record<string, unknown> = {
         temperature: o.temperature ?? 0.4,
         maxOutputTokens: bumpedMax,
       };
       if (o.json && p.jsonMode !== false) generationConfig.responseMimeType = 'application/json';
-      if (effort === 'none') generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      else if (effort === 'low' || effort === 'medium' || effort === 'high') {
-        generationConfig.thinkingConfig = { thinkingLevel: effort.toUpperCase(), includeThoughts: true };
+      if (callEffort === 'none') generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      else if (callEffort === 'low' || callEffort === 'medium' || callEffort === 'high') {
+        generationConfig.thinkingConfig = { thinkingLevel: callEffort.toUpperCase(), includeThoughts: true };
       }
       const body: Record<string, unknown> = { contents, generationConfig };
       if (sysText.trim()) body.systemInstruction = { parts: [{ text: sysText }] };
@@ -503,8 +505,8 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
       const msgs = messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: anthropicUserContent(m) }));
       const reqBody: Record<string, unknown> = { model, max_tokens: o.maxTokens ?? 8000, temperature: o.temperature ?? 0.4, system, messages: msgs };
-      if (effort === 'low' || effort === 'medium' || effort === 'high') {
-        const budget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 10240;
+      if (callEffort === 'low' || callEffort === 'medium' || callEffort === 'high') {
+        const budget = callEffort === 'low' ? 1024 : callEffort === 'medium' ? 4096 : 10240;
         reqBody.thinking = { type: 'enabled', budget_tokens: budget };
         reqBody.max_tokens = Math.max(Number(reqBody.max_tokens), budget + 4000);
         reqBody.temperature = 1; // Anthropic extended thinking requires temperature=1
@@ -577,11 +579,11 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
     }
 
     const baseMax = o.maxTokens ?? 8000;
-    const bumpedMax = effort !== 'auto' && effort !== 'none' ? Math.max(baseMax, 16384) : baseMax;
+    const bumpedMax = callEffort !== 'auto' && callEffort !== 'none' ? Math.max(baseMax, 16384) : baseMax;
     const oaiMessages = messages.map((m) => ({ role: m.role, content: openAiUserContent(m) }));
     const body: Record<string, unknown> = { model, messages: oaiMessages, temperature: o.temperature ?? 0.4, max_tokens: bumpedMax };
     if (o.json && p.jsonMode) body.response_format = { type: 'json_object' };
-    if (effort !== 'auto') body.reasoning_effort = effort;
+    if (callEffort !== 'auto') body.reasoning_effort = callEffort;
     const reqHeaders = { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers ?? {}) };
     if (o.onChunk) {
       const ctrl = new AbortController();
