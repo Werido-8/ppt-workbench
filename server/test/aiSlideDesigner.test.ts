@@ -19,6 +19,7 @@ const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 let app: FastifyInstance;
 let mockServer: http.Server;
 let mockBaseUrl = '';
+const seenGeminiChatCalls: { inlineCount: number; prompt: string }[] = [];
 
 const sampleTpl: Template = {
   id: 'tpl-free-test',
@@ -58,6 +59,48 @@ beforeAll(async () => {
             candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: TINY_PNG_B64 } }] } }],
           }),
         );
+      }
+      if (req.url?.includes('gemini-4-hydrogen:generateContent')) {
+        const parsed = JSON.parse(body) as { contents?: { parts?: { text?: string; inlineData?: unknown }[] }[]; systemInstruction?: { parts?: { text?: string }[] } };
+        const parts = parsed.contents?.flatMap((c) => c.parts ?? []) ?? [];
+        const inlineCount = parts.filter((p) => !!p.inlineData).length;
+        const prompt = `${parsed.systemInstruction?.parts?.map((p) => p.text).join('\n') ?? ''}\n${parts.map((p) => p.text ?? '').join('\n')}`;
+        seenGeminiChatCalls.push({ inlineCount, prompt });
+
+        let textOut = '正常';
+        if (prompt.includes('多模态资料分析助手')) {
+          textOut = '## 参考图与文档分析\n- 已结合上传参考图与文档提取核心结构';
+        } else if (prompt.includes('内容策划专家')) {
+          textOut = JSON.stringify({
+            title: '多模态融合项目方案',
+            slides: [
+              { layout: 'cover', title: '多模态融合项目方案', subtitle: '参考图视觉延续' },
+              { layout: 'image-text', title: '核心建设架构', bullets: ['基于参考图视觉风格生成', '兼顾文档真实指标'] },
+            ],
+          });
+        } else if (prompt.includes('选择最接近的基础结构')) {
+          textOut = JSON.stringify({
+            baseTemplateId: 'default-fallback',
+            theme: {
+              name: '定制参考风格',
+              colors: { primary: '0F766E', secondary: '14B8A6', accent: '2DD4BF', background: 'F8FAFC', surface: 'FFFFFF', text: '0F172A', textMuted: '64748B', line: 'CBD5E1' },
+              fonts: { heading: 'Microsoft YaHei', body: 'Microsoft YaHei' },
+            },
+            style: { titleAccent: 'bar', titleColor: 'text', coverStyle: 'split', cardStyle: 'filled', cardRadius: 12, sectionStyle: 'tint' },
+            visualBlueprint: '深青渐变配通透圆角卡片',
+            reason: '从用户参考图提取深青磨砂风格',
+          });
+        } else if (prompt.includes('1280×720 矢量幻灯片 JSON')) {
+          textOut = JSON.stringify({
+            background: { color: 'theme:background' },
+            elements: [
+              { type: 'text', role: 'title', x: 56, y: 40, w: 800, h: 48, text: '核心建设架构', style: { fontSize: 26, color: 'theme:text', bold: true } },
+              { type: 'imageSlot', x: 680, y: 140, w: 520, h: 420, cropShape: 'roundRect', prompt: 'clean futuristic emerald architecture diagram matching reference style' },
+            ],
+          });
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: textOut }] } }] }));
       }
       res.writeHead(404);
       res.end('{}');
@@ -251,13 +294,19 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     });
     const pid = cr.json().id as string;
 
+    let capturedImagesCount = 0;
+    let capturedPrompt = '';
     const mockLlm: LlmClient = {
       label: 'gemini-mock:gemini-4-hydrogen',
-      async chat() {
+      async chat(messages) {
+        const userMsg = messages.find((m) => m.role === 'user');
+        capturedImagesCount = userMsg?.images?.length ?? 0;
+        capturedPrompt = userMsg?.content ?? '';
         return JSON.stringify({
           background: { color: 'theme:background' },
           elements: [
             { type: 'text', role: 'title', x: 56, y: 120, w: 800, h: 64, text: '翡翠科技项目介绍', style: { fontSize: 36, color: 'FFFFFF', bold: true } },
+            { type: 'image', role: 'decoration', x: 900, y: 120, w: 280, h: 200, src: '/assets/tpl-emerald-test/cover-bg.png', fit: 'contain', clipShape: 'roundRect' },
           ],
         });
       },
@@ -268,7 +317,76 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
       { title: '翡翠科技项目介绍', slides: [{ layout: 'cover', title: '翡翠科技项目介绍' }] },
       { projectId: pid, llm: mockLlm, refs: [], images: [] },
     );
+    expect(capturedImagesCount).toBe(1);
+    expect(capturedPrompt).toContain('/assets/tpl-emerald-test/cover-bg.png');
     expect(out.deck.slides[0].background?.image).toBe('/assets/tpl-emerald-test/cover-bg.png');
+    expect(out.deck.slides[0].elements.some((e) => e.type === 'image' && e.src === '/assets/tpl-emerald-test/cover-bg.png')).toBe(true);
     expect(out.deck.meta?.styleReferenceCount).toBe(1);
+  });
+
+  it('无模板模式：同时上传风格参考图与文档（?role=style / PATCH role）并完整贯穿分析、风格、大纲、生成与多模态生图', async () => {
+    seenGeminiChatCalls.length = 0;
+    const { runPhase } = await import('../src/gen/runner');
+    const { resolveAsset } = await import('../src/routes');
+
+    const cr = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { brief: { topic: '', requirements: '请参考附带截图与方案文档生成汇报', templateId: null, designMode: 'ai-freeform', pageCount: 4 } },
+    });
+    expect(cr.statusCode).toBe(200);
+    const pid = cr.json().id as string;
+
+    // 使用 Node FormData + fetch/inject? 使用 app.inject 模拟 multipart 上传参考图与文档
+    const boundary = '----pptwTestBoundary987';
+    const refImgBuf = Buffer.concat([Buffer.from(TINY_PNG_B64, 'base64'), Buffer.alloc(1024, 0)]);
+    const partStyle = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="style-shot.png"\r\nContent-Type: image/png\r\n\r\n`),
+      refImgBuf,
+      Buffer.from('\r\n'),
+    ]);
+    const partDoc = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="plan.txt"\r\nContent-Type: text/plain\r\n\r\n核心指标：设备上线率提升至 98.5%\r\n--${boundary}--\r\n`,
+    );
+    const upStyle = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${pid}/uploads?role=style`,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([partStyle, partDoc]),
+    });
+    expect(upStyle.statusCode, JSON.stringify(upStyle.json())).toBe(200);
+    const uploaded = upStyle.json() as { id: string; kind: string; role: string; url: string }[];
+    const styleAsset = uploaded.find((x) => x.kind === 'image');
+    const docAsset = uploaded.find((x) => x.kind === 'text');
+    expect(styleAsset?.role).toBe('style');
+    expect(docAsset?.role).toBe('ref');
+
+    // 验证可切换素材角色（ref <-> style）
+    const sw = await app.inject({ method: 'PATCH', url: `/api/projects/${pid}/assets/${styleAsset!.id}`, payload: { role: 'ref' } });
+    expect(sw.statusCode).toBe(200);
+    await app.inject({ method: 'PATCH', url: `/api/projects/${pid}/assets/${styleAsset!.id}`, payload: { role: 'style' } });
+
+    const st: import('../src/gen/runner').GenState = {
+      projectId: pid,
+      brief: { topic: '参考图定制PPT', templateId: null, designMode: 'ai-freeform', pageCount: 4 },
+      refs: [{ name: 'plan.txt', text: '核心指标：设备上线率提升至 98.5%' }],
+      images: [],
+      imageItems: [],
+      styleImages: [{ url: styleAsset!.url, filename: 'style-shot.png' }],
+    };
+    const env: import('../src/gen/runner').StageEnv = {
+      emit: () => undefined,
+      resolveAsset,
+      saveRender: () => [],
+    };
+
+    await runPhase('outline', st, 'standard', env);
+    expect(st.outline?.slides.length).toBeGreaterThanOrEqual(2);
+    await runPhase('deck', st, 'standard', env);
+    expect(st.deck?.slides.length).toBeGreaterThanOrEqual(2);
+    // 验证大纲分析、风格提取、每页设计都真实收到了上传的风格参考图 inlineData
+    const multimodalCalls = seenGeminiChatCalls.filter((c) => c.inlineCount >= 1);
+    expect(multimodalCalls.length).toBeGreaterThanOrEqual(4);
+    expect(st.deck?.slides.some((s) => s.elements.some((e) => e.type === 'image' && e.src.startsWith(`/assets/${pid}/ai-`)))).toBe(true);
   });
 });

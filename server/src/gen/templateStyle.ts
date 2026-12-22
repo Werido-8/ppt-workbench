@@ -1,13 +1,16 @@
 /**
- * 参考模板视觉 DNA 提取器：
- * - 从所选模板（含原生导入 PPTX 模板）中提取真实配色、封面/章节/内容底图、文字明暗对比、卡片与版式风格特征；
- * - 从模板素材目录中挑选最具代表性的视觉参考图（转为 base64 inlineData），供生图模型进行风格对齐（Style Conditioning），
- *   确保 AI 自由设计的页面和生成的插图/图标与用户所选参考模板保持高度一致的视觉语言。
+ * 视觉 DNA 与多模态素材提取器（支持「参考模板」与「用户自传参考图」两条链路）：
+ * - 从所选模板（含原生导入 PPTX 模板）中提取真实配色、封面/章节/内容底图、文字明暗对比、全量素材用途目录，
+ *   并按字节预算与去重策略收集极具代表性的模板图片/图标（供多模态大模型与生图模型直接“看图”学习风格并复用素材 URL）；
+ * - 若未选择模板，则把用户上传的风格参考图与内容图同样转化为多模态 ImagePart 与视觉目录，传给大模型统筹风格与配图。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GradientFill, Slide, Template } from '@pptw/core';
+import type { GradientFill, Slide, Template, Theme } from '@pptw/core';
 import { ASSET_DIR } from '../config';
+import { imageSize } from '../export/imageSize';
+import type { ImagePart } from '../llm';
 
 export interface TemplateBgSpec {
   image?: string;
@@ -16,10 +19,17 @@ export interface TemplateBgSpec {
   textTone: 'dark' | 'light';
 }
 
-export interface StyleReferenceImage {
-  mimeType: string;
-  dataBase64: string;
-  label: string;
+export interface StyleReferenceImage extends ImagePart {
+  url?: string;
+}
+
+export interface VisualAssetEntry {
+  url: string;
+  name: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  roleHint: string;
 }
 
 export interface TemplateVisualDNA {
@@ -31,7 +41,12 @@ export interface TemplateVisualDNA {
   contentBg?: TemplateBgSpec;
   slideStyleGuide: string;
   illustrationStyleGuide: string;
+  assetManifest: VisualAssetEntry[];
+  assetManifestText: string;
+  /** 风格分析阶段与生图阶段使用的全套精选模板/参考图像 */
   referenceImages: StyleReferenceImage[];
+  /** 并发逐页生成阶段使用的轻量级视觉参考子集（控制每页请求体积） */
+  slideReferenceImages: StyleReferenceImage[];
 }
 
 function hexLuminance(hex: string): number {
@@ -66,7 +81,6 @@ function resolveColorHex(ref: string | null | undefined, template: Template): st
 }
 
 function inferTextTone(slide: Slide, template: Template): 'dark' | 'light' {
-  // 优先看页面标题/正文实际使用的文字颜色
   const textEls = slide.elements.filter((e) => e.type === 'text' && e.text.trim().length >= 2);
   let lightCount = 0;
   let darkCount = 0;
@@ -90,7 +104,6 @@ function extractSlideBgSpec(slide: Slide | undefined, template: Template): Templ
   if (slide.background?.image) {
     return { image: slide.background.image, textTone };
   }
-  // 某些原生 PPTX 模板把整页底图放成最底层全幅 image 元素
   const fullBleedImg = slide.elements.find(
     (e) => e.type === 'image' && e.w >= 1120 && e.h >= 620 && e.x <= 80 && e.y <= 50,
   );
@@ -106,7 +119,7 @@ function extractSlideBgSpec(slide: Slide | undefined, template: Template): Templ
   return undefined;
 }
 
-function resolveAssetDiskPath(url: string): string | null {
+export function resolveAssetDiskPath(url: string): string | null {
   if (!url.startsWith('/assets/')) return null;
   const rel = url.slice('/assets/'.length).replace(/^\/+/, '');
   const full = path.resolve(ASSET_DIR, rel);
@@ -122,65 +135,135 @@ function mimeFromExt(filePath: string): string | null {
   return null;
 }
 
-function pickTemplateReferenceImages(template: Template, maxImages = 2): StyleReferenceImage[] {
-  const media = template.mediaAssets ?? [];
-  if (!media.length) return [];
+/** 扫描并读取本地图片 URL 列表为多模态 ImagePart（自动去重、跳过过大文件、控制总字节数） */
+export function loadVisualImagesFromItems(
+  items: { url: string; label?: string; priority?: number }[],
+  opts: { maxCount?: number; maxTotalBytes?: number; maxSingleBytes?: number } = {},
+): StyleReferenceImage[] {
+  const maxCount = opts.maxCount ?? 10;
+  const maxTotalBytes = opts.maxTotalBytes ?? 7_500_000;
+  const maxSingleBytes = opts.maxSingleBytes ?? 3_200_000;
 
-  // 过滤出适合作为风格参考的位图（排除极小图标和过大文件），优先选宽高适中的插图/封面底图
-  const scored = media
-    .map((m) => {
-      const diskPath = resolveAssetDiskPath(m.url);
-      if (!diskPath) return null;
-      const mimeType = mimeFromExt(diskPath);
-      if (!mimeType) return null;
-      let size = 0;
-      try {
-        size = fs.statSync(diskPath).size;
-      } catch {
-        return null;
-      }
-      if (size < 2048 || size > 2_600_000) return null;
-      const w = m.width ?? 800;
-      const h = m.height ?? 600;
-      const area = w * h;
-      // 优先选择封面底图或主插图（面积适中、清晰度高）
-      let score = 0;
-      if (area >= 200_000 && area <= 4_500_000) score += 40;
-      else if (area >= 60_000) score += 20;
-      if (w >= 400 && h >= 300) score += 20;
-      if (size <= 900_000) score += 15;
-      // 如果封面页直接引用了该图，大幅加分
-      const cover = template.nativeSlides?.[0]?.slide;
-      if (cover && (cover.background?.image === m.url || cover.elements.some((e) => e.type === 'image' && e.src === m.url))) {
-        score += 50;
-      }
-      return { m, diskPath, mimeType, score, isWide: w / Math.max(1, h) > 1.35 };
-    })
-    .filter((x): x is NonNullable<typeof x> => !!x)
-    .sort((a, b) => b.score - a.score);
+  const sorted = [...items].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  const out: StyleReferenceImage[] = [];
+  const seenUrls = new Set<string>();
+  const seenHashes = new Set<string>();
+  let totalBytes = 0;
 
-  const picked: StyleReferenceImage[] = [];
-  const usedUrls = new Set<string>();
-  for (const item of scored) {
-    if (picked.length >= maxImages) break;
-    if (usedUrls.has(item.m.url)) continue;
-    // 若已选了一张宽幅底图，第二张优先选非宽幅插图/图标，提供更全面的风格线索
-    if (picked.length === 1 && scored.length > 2 && item.isWide && scored.some((s) => !usedUrls.has(s.m.url) && !s.isWide)) {
+  for (const it of sorted) {
+    if (out.length >= maxCount) break;
+    if (!it.url || seenUrls.has(it.url)) continue;
+    const diskPath = resolveAssetDiskPath(it.url);
+    if (!diskPath) continue;
+    const mimeType = mimeFromExt(diskPath);
+    if (!mimeType) continue;
+    let buf: Buffer;
+    try {
+      const st = fs.statSync(diskPath);
+      if (st.size < 256 || st.size > maxSingleBytes) continue;
+      if (totalBytes + st.size > maxTotalBytes && out.length > 0) continue;
+      buf = fs.readFileSync(diskPath);
+    } catch {
       continue;
     }
-    try {
-      const dataBase64 = fs.readFileSync(item.diskPath).toString('base64');
-      picked.push({
-        mimeType: item.mimeType,
-        dataBase64,
-        label: item.m.name,
-      });
-      usedUrls.add(item.m.url);
-    } catch {
-      /* ignore unreadable */
+    const hash = crypto.createHash('sha1').update(buf).digest('hex');
+    if (seenHashes.has(hash)) continue;
+    seenUrls.add(it.url);
+    seenHashes.add(hash);
+    totalBytes += buf.byteLength;
+    out.push({
+      url: it.url,
+      mimeType,
+      dataBase64: buf.toString('base64'),
+      label: it.label || path.basename(diskPath),
+    });
+  }
+  return out;
+}
+
+function buildTemplateAssetManifest(template: Template): {
+  manifest: VisualAssetEntry[];
+  candidates: { url: string; label: string; priority: number }[];
+} {
+  const media = template.mediaAssets ?? [];
+  const usageMap = new Map<string, { roles: Set<string>; archetypes: Set<string>; maxW: number; maxH: number }>();
+
+  for (const ns of template.nativeSlides ?? []) {
+    const arch = ns.archetype || (ns.index === 0 ? 'cover' : 'content');
+    if (ns.slide.background?.image) {
+      const u = ns.slide.background.image;
+      const cur = usageMap.get(u) ?? { roles: new Set(), archetypes: new Set(), maxW: 1280, maxH: 720 };
+      cur.roles.add('页面背景底图');
+      cur.archetypes.add(arch);
+      usageMap.set(u, cur);
+    }
+    for (const el of ns.slide.elements) {
+      if (el.type !== 'image') continue;
+      const cur = usageMap.get(el.src) ?? { roles: new Set(), archetypes: new Set(), maxW: 0, maxH: 0 };
+      cur.maxW = Math.max(cur.maxW, Math.round(el.w));
+      cur.maxH = Math.max(cur.maxH, Math.round(el.h));
+      cur.archetypes.add(arch);
+      if (el.w >= 1120 && el.h >= 620) cur.roles.add('全幅背景底图');
+      else if (el.w <= 140 && el.h <= 140) cur.roles.add('精致小图标/角标');
+      else if (el.role === 'decoration') cur.roles.add('模板视觉装饰图');
+      else cur.roles.add('内容插图');
+      usageMap.set(el.src, cur);
     }
   }
-  return picked;
+
+  const manifest: VisualAssetEntry[] = [];
+  const candidates: { url: string; label: string; priority: number }[] = [];
+
+  for (const m of media) {
+    const disk = resolveAssetDiskPath(m.url);
+    let sizeBytes = 0;
+    let w = m.width ?? 0;
+    let h = m.height ?? 0;
+    if (disk) {
+      try {
+        const st = fs.statSync(disk);
+        sizeBytes = st.size;
+        if (!w || !h) {
+          const dim = imageSize(fs.readFileSync(disk));
+          if (dim) {
+            w = dim.w;
+            h = dim.h;
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const usage = usageMap.get(m.url);
+    const archList = usage ? [...usage.archetypes].slice(0, 3).join('/') : '';
+    const roleDesc = usage && usage.roles.size ? [...usage.roles].join('·') : w <= 320 && h <= 320 ? '模板图标/装饰素材' : '模板插图/背景';
+    const roleHint = archList ? `${roleDesc}（用于 ${archList}）` : roleDesc;
+
+    manifest.push({ url: m.url, name: m.name, width: w, height: h, sizeBytes, roleHint });
+
+    let priority = 10;
+    if (usage?.archetypes.has('cover')) priority += 60;
+    if (usage?.roles.has('页面背景底图') || usage?.roles.has('全幅背景底图')) priority += 40;
+    if (usage?.roles.has('内容插图') || usage?.roles.has('模板视觉装饰图')) priority += 35;
+    if (usage?.roles.has('精致小图标/角标') || (w > 0 && w <= 320 && h <= 320)) priority += 22;
+    if (sizeBytes > 0 && sizeBytes <= 900_000) priority += 12;
+
+    candidates.push({
+      url: m.url,
+      label: `${m.name} (${roleHint}, url=${m.url})`,
+      priority,
+    });
+  }
+
+  return { manifest, candidates };
+}
+
+function formatManifestText(manifest: VisualAssetEntry[], maxEntries = 36): string {
+  if (!manifest.length) return '';
+  return manifest
+    .slice(0, maxEntries)
+    .map((m) => `- url="${m.url}" | ${m.name} | ${m.width || '?'}x${m.height || '?'} | ${m.roleHint}`)
+    .join('\n');
 }
 
 function extractDominantColors(template: Template): string[] {
@@ -227,11 +310,27 @@ function inferStyleKeywords(template: Template): string {
   return cues.join(', ');
 }
 
-export function extractTemplateVisualDNA(template: Template): TemplateVisualDNA {
+export function extractTemplateVisualDNA(
+  template: Template,
+  opts: { maxVisualRefs?: number; maxTotalBytes?: number } = {},
+): TemplateVisualDNA {
   const nativeSlides = template.nativeSlides ?? [];
   const dominantColors = extractDominantColors(template);
   const styleKeywords = inferStyleKeywords(template);
-  const referenceImages = pickTemplateReferenceImages(template, 2);
+  const { manifest, candidates } = buildTemplateAssetManifest(template);
+
+  // 分析与生图阶段：在安全体积内尽量装入模板的全部代表性背景/插图/图标
+  const referenceImages = loadVisualImagesFromItems(candidates, {
+    maxCount: opts.maxVisualRefs ?? 12,
+    maxTotalBytes: opts.maxTotalBytes ?? 7_500_000,
+    maxSingleBytes: 3_200_000,
+  });
+  // 并发单页排版阶段：携带最核心的 5 张模板视觉参考图（封面底图+主插图+典型图标），控制总大小 <= 3MB
+  const slideReferenceImages = loadVisualImagesFromItems(candidates, {
+    maxCount: 5,
+    maxTotalBytes: 3_000_000,
+    maxSingleBytes: 2_200_000,
+  });
 
   const coverSlide = nativeSlides[0]?.slide;
   const sectionSlide =
@@ -278,6 +377,101 @@ export function extractTemplateVisualDNA(template: Template): TemplateVisualDNA 
     contentBg,
     slideStyleGuide,
     illustrationStyleGuide,
+    assetManifest: manifest,
+    assetManifestText: formatManifestText(manifest),
     referenceImages,
+    slideReferenceImages,
+  };
+}
+
+/** 当未选用模板、改为上传用户参考图时，从用户上传的图片构建同等视觉 DNA */
+export function buildCustomVisualDNA(opts: {
+  theme: Theme;
+  styleDescription?: string;
+  styleImages: { url: string; filename?: string }[];
+  contentImages?: { url: string; filename?: string }[];
+  visualBlueprint?: string;
+}): TemplateVisualDNA {
+  const candidates = [
+    ...opts.styleImages.map((s, i) => ({
+      url: s.url,
+      label: `用户风格参考图 #${i + 1}: ${s.filename || path.basename(s.url)}`,
+      priority: 100 - i,
+    })),
+    ...(opts.contentImages ?? []).map((c, i) => ({
+      url: c.url,
+      label: `用户配图素材 #${i + 1}: ${c.filename || path.basename(c.url)} (url=${c.url})`,
+      priority: 40 - i,
+    })),
+  ];
+
+  const referenceImages = loadVisualImagesFromItems(candidates, {
+    maxCount: 8,
+    maxTotalBytes: 6_500_000,
+    maxSingleBytes: 3_200_000,
+  });
+  const slideReferenceImages = loadVisualImagesFromItems(candidates, {
+    maxCount: 4,
+    maxTotalBytes: 3_000_000,
+    maxSingleBytes: 2_200_000,
+  });
+
+  const manifest: VisualAssetEntry[] = [];
+  for (const c of [...opts.styleImages, ...(opts.contentImages ?? [])]) {
+    const disk = resolveAssetDiskPath(c.url);
+    let w = 0;
+    let h = 0;
+    let sizeBytes = 0;
+    if (disk) {
+      try {
+        const st = fs.statSync(disk);
+        sizeBytes = st.size;
+        const dim = imageSize(fs.readFileSync(disk));
+        if (dim) {
+          w = dim.w;
+          h = dim.h;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const isStyle = opts.styleImages.some((s) => s.url === c.url);
+    manifest.push({
+      url: c.url,
+      name: c.filename || path.basename(c.url),
+      width: w,
+      height: h,
+      sizeBytes,
+      roleHint: isStyle ? '用户上传风格参考图' : '用户上传内容配图',
+    });
+  }
+
+  const slideStyleGuide = [
+    `自定义视觉参考模式${opts.styleDescription ? `（风格要求：${opts.styleDescription}）` : ''}`,
+    opts.visualBlueprint ? `多模态视觉风格解析结论：\n${opts.visualBlueprint}` : '',
+    opts.styleImages.length ? `已随请求附上 ${opts.styleImages.length} 张用户参考图，请严格还原参考图里的配色体系、构图呼吸感、卡片质感与视觉元素风格！` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const illustrationStyleGuide = [
+    opts.styleDescription ? `Style target: ${opts.styleDescription}.` : '',
+    opts.visualBlueprint ? `Visual reference notes: ${opts.visualBlueprint.slice(0, 400)}` : '',
+    `Color harmony: primary #${opts.theme.colors.primary}, accent #${opts.theme.colors.accent}, background #${opts.theme.colors.background}.`,
+    referenceImages.length ? 'Closely follow the attached user reference image(s) for visual style, lighting, and rendering aesthetic.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return {
+    templateId: 'custom-ref',
+    templateName: '参考图自定义视觉风格',
+    dominantColors: [opts.theme.colors.primary, opts.theme.colors.accent, opts.theme.colors.secondary],
+    slideStyleGuide,
+    illustrationStyleGuide,
+    assetManifest: manifest,
+    assetManifestText: formatManifestText(manifest),
+    referenceImages,
+    slideReferenceImages,
   };
 }

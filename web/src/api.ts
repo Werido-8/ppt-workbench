@@ -31,6 +31,7 @@ export interface AssetInfo {
   id: string;
   filename: string;
   kind: string;
+  role?: 'ref' | 'style';
   size: number;
   url: string;
   chars: number;
@@ -265,7 +266,13 @@ export const api = {
   outlineChat: (id: string, body: { message: string; outline?: Outline | null; history?: { role: 'user' | 'assistant'; content: string }[] }) =>
     req<{ ok: boolean; refused: boolean; reply: string; outline?: Outline; updatedPages: number[] }>('POST', `/api/projects/${id}/outline/chat`, body),
   deleteProject: (id: string) => req('DELETE', `/api/projects/${id}`),
-  uploadFiles: (id: string, files: File[]) => upload<({ id: string; filename: string; kind: string; chars: number; url: string } | { filename: string; error: string })[]>(`/api/projects/${id}/uploads`, files),
+  uploadFiles: (id: string, files: File[], role: 'ref' | 'style' = 'ref') =>
+    upload<({ id: string; filename: string; kind: string; role?: 'ref' | 'style'; chars: number; url: string } | { filename: string; error: string })[]>(
+      `/api/projects/${id}/uploads?role=${role}`,
+      files,
+    ),
+  setAssetRole: (id: string, aid: string, role: 'ref' | 'style') =>
+    req<{ ok: boolean }>('PATCH', `/api/projects/${id}/assets/${aid}`, { role }),
   deleteAsset: (id: string, aid: string) => req('DELETE', `/api/projects/${id}/assets/${aid}`),
   aiEdit: (id: string, scope: EditScope, instruction: string, deck: Deck, attachments?: EditAttachment[]) =>
     req<EditProposal>('POST', `/api/projects/${id}/ai/edit`, { scope, instruction, deck, attachments }),

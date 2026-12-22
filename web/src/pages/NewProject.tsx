@@ -430,7 +430,10 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [deckLog, setDeckLog] = useState<GenLogEntry[]>([]);
   const [done, setDone] = useState<{ slides: number; issues: number } | null>(null);
   const [dropOver, setDropOver] = useState(false);
+  const [styleDropOver, setStyleDropOver] = useState(false);
+  const [styleUploading, setStyleUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const styleFileRef = useRef<HTMLInputElement>(null);
   const genAbortRef = useRef<AbortController | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [aborted, setAborted] = useState(false);
@@ -515,7 +518,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
         setFiles([]);
       }
       setAssets((await api.project(id)).assets);
-      if (!brief.templateId && sc?.recommendedTemplates[0]) set('templateId', sc.recommendedTemplates[0]);
+      if (useTemplate && !brief.templateId && sc?.recommendedTemplates[0]) set('templateId', sc.recommendedTemplates[0]);
       setStep(2);
     } catch (e) {
       toastError(e);
@@ -559,9 +562,40 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     }
   };
 
+  const uploadImagesInStep2 = async (imgFiles: File[], role: 'style' | 'ref' = 'style') => {
+    const imgs = imgFiles.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+    if (!imgs.length || styleUploading) return;
+    setStyleUploading(true);
+    try {
+      const id = await saveBrief();
+      const r = await api.uploadFiles(id, imgs, role);
+      const errs = r.filter((x) => 'error' in x) as { filename: string; error: string }[];
+      if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
+      setAssets((await api.project(id)).assets);
+      toast(`已上传 ${imgs.length - errs.length} 张参考图片`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setStyleUploading(false);
+    }
+  };
+
+  const toggleAssetRole = async (assetId: string, nextRole: 'ref' | 'style') => {
+    if (!pid) return;
+    try {
+      await api.setAssetRole(pid, assetId, nextRole);
+      setAssets((cur) => cur.map((a) => (a.id === assetId ? { ...a, role: nextRole } : a)));
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
   const genOutline = async () => {
-    if (useTemplate && !brief.templateId) return setError('请选择模板，或改为描述风格');
-    if (!useTemplate && !brief.styleDescription?.trim()) return setError('请描述期望的设计风格');
+    const hasUploadedImages = assets.some((a) => a.kind === 'image');
+    if (useTemplate && !brief.templateId) return setError('请选择模板，或改为上传参考图 / 描述风格');
+    if (!useTemplate && !brief.styleDescription?.trim() && !hasUploadedImages) {
+      return setError('请上传至少 1 张参考图片，或填写期望的设计风格描述');
+    }
     genAbortRef.current?.abort();
     const ac = new AbortController();
     genAbortRef.current = ac;
@@ -815,7 +849,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                   选择或拖入文件
                 </button>
                 <input ref={fileRef} type="file" hidden multiple accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*" onChange={(e) => setFiles((f) => [...f, ...Array.from(e.target.files ?? [])])} />
-                <span className="small faint">资料仅保存在本平台服务器；解析文字用于大纲参考，图片将依次放入图文页。</span>
+                <span className="small faint">文档与图片会一并传给大模型分析；图片也可在下一步设为「视觉风格参考图」。</span>
               </div>
               {(files.length > 0 || assets.length > 0) ? (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -827,9 +861,13 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                     </span>
                   ))}
                   {assets.map((a) => (
-                    <span key={a.id} className="tag ok" title={`已解析 ${a.chars} 字`}>
-                      <Icon name="check" size={11} />
-                      {a.filename}（{a.kind === 'image' ? '图片素材' : `${a.chars} 字`}）
+                    <span key={a.id} className="tag ok" title={a.kind === 'image' ? a.filename : `已解析 ${a.chars} 字`}>
+                      {a.kind === 'image' ? (
+                        <img src={a.url} alt={a.filename} style={{ width: 14, height: 14, borderRadius: 3, objectFit: 'cover' }} />
+                      ) : (
+                        <Icon name="check" size={11} />
+                      )}
+                      {a.filename}（{a.kind === 'image' ? (a.role === 'style' ? '风格参考图' : '图片素材') : `${a.chars} 字`}）
                       <a style={{ cursor: 'pointer', marginLeft: 4 }} onClick={async () => { await api.deleteAsset(pid!, a.id); setAssets((x) => x.filter((y) => y.id !== a.id)); }}>✕</a>
                     </span>
                   ))}
@@ -873,7 +911,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                   {appCfg.data?.imageModel ? <span className="tag ok">已就绪配图</span> : null}
                 </div>
                 <div className="small muted" style={{ lineHeight: 1.5 }}>
-                  继承模板配色与字体基调，每页由 AI 按内容自由构图（卡片/架构/对比/原生图表 + 自动绘制插图），全画布可编辑、无空槽。
+                  把所选模板素材与用户参考图+文档一并传给多模态大模型，由 AI 自由构图与自动配图，全画布可编辑。
                 </div>
               </button>
               <button
@@ -900,7 +938,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
 
           <div className="seg" style={{ marginBottom: 16 }}>
             <button className={useTemplate ? 'on' : ''} onClick={() => setUseTemplate(true)}>使用企业模板</button>
-            <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板，描述风格</button>
+            <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板，上传参考图 / 自定义风格</button>
           </div>
           {useTemplate ? (
             <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, 264px)' }}>
@@ -909,10 +947,110 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
               ))}
             </div>
           ) : (
-            <div className="field">
-              <label>期望的设计风格</label>
-              <textarea className="textarea" rows={4} value={brief.styleDescription ?? ''} placeholder="如：深蓝色调、稳重大气，适合向国网领导汇报；或：简洁留白，黑白灰加一点橙色强调" onChange={(e) => set('styleDescription', e.target.value)} />
-              <div className="small faint">系统会选择最接近的基础版式，并按描述生成主题色{''}（未配置模型时按关键词匹配）。</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>
+                  <Icon name="image" size={13} />
+                  风格参考图（上传 PPT 截图、风格样张或灵感图，将与参考文档一起传给模型生成同风格 PPT）
+                </label>
+                <div
+                  className={`upload-drop ${styleDropOver ? 'over' : ''}`}
+                  tabIndex={0}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setStyleDropOver(true);
+                  }}
+                  onDragLeave={() => setStyleDropOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setStyleDropOver(false);
+                    if (e.dataTransfer.files?.length) void uploadImagesInStep2(Array.from(e.dataTransfer.files), 'style');
+                  }}
+                  onPaste={(e) => {
+                    const imgs = Array.from(e.clipboardData?.items ?? [])
+                      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+                      .map((it) => it.getAsFile())
+                      .filter((f): f is File => !!f);
+                    if (imgs.length) {
+                      e.preventDefault();
+                      void uploadImagesInStep2(imgs, 'style');
+                    }
+                  }}
+                >
+                  <div className="upload-drop-row">
+                    <button type="button" className="btn sm primary" disabled={styleUploading} onClick={() => styleFileRef.current?.click()}>
+                      <Icon name="upload" size={13} />
+                      {styleUploading ? '上传中…' : '上传参考图片'}
+                    </button>
+                    <input
+                      ref={styleFileRef}
+                      type="file"
+                      hidden
+                      multiple
+                      accept="image/*"
+                      onChange={(e) => {
+                        if (e.target.files?.length) void uploadImagesInStep2(Array.from(e.target.files), 'style');
+                        e.target.value = '';
+                      }}
+                    />
+                    <span className="small faint">
+                      支持多图上传 / 拖拽 / 点击此处 Ctrl+V 粘贴截图；已关联 {assets.filter((a) => a.kind === 'image').length} 张图片、{assets.filter((a) => a.kind !== 'image').length} 份文档
+                    </span>
+                  </div>
+                  {assets.some((a) => a.kind === 'image') ? (
+                    <div className="style-ref-grid">
+                      {assets
+                        .filter((a) => a.kind === 'image')
+                        .map((a) => {
+                          const isStyle = a.role === 'style';
+                          return (
+                            <div key={a.id} className={`style-ref-card ${isStyle ? 'is-style' : ''}`}>
+                              <div className="style-ref-thumb">
+                                <img src={a.url} alt={a.filename} />
+                                <span className={`style-ref-badge ${isStyle ? 'style' : 'ref'}`}>
+                                  {isStyle ? '风格参考' : '内容/参考'}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="style-ref-del"
+                                  title="移除图片"
+                                  onClick={async () => {
+                                    await api.deleteAsset(pid!, a.id);
+                                    setAssets((cur) => cur.filter((x) => x.id !== a.id));
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <div className="style-ref-foot">
+                                <span className="style-ref-name" title={a.filename}>{a.filename}</span>
+                                <button
+                                  type="button"
+                                  className="btn ghost sm"
+                                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                                  onClick={() => void toggleAssetRole(a.id, isStyle ? 'ref' : 'style')}
+                                  title={isStyle ? '切换为页面内容配图' : '标记为纯视觉风格参考图'}
+                                >
+                                  {isStyle ? '设为内容图' : '设为风格参考'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>补充风格文字说明（已上传参考图时可留空）</label>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  value={brief.styleDescription ?? ''}
+                  placeholder="可补充如：延续参考图里的深蓝玻璃磨砂卡片质感，标题精炼、适合向领导汇报"
+                  onChange={(e) => set('styleDescription', e.target.value)}
+                />
+              </div>
             </div>
           )}
           <div className="field" style={{ marginTop: 18 }}>

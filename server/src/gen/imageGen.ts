@@ -131,7 +131,7 @@ export async function generateProjectImage(opts: {
   const { provider, model, key } = picked;
   const base = provider.baseUrl.replace(/\/+$/, '');
   const aspectRatio = opts.kind === 'icon' ? '1:1' : pickAspectRatio(opts.width, opts.height);
-  const refs = (opts.referenceImages ?? []).slice(0, 2);
+  const refs = (opts.referenceImages ?? []).slice(0, 3);
   const fullPrompt = buildVisualPrompt(opts.prompt, {
     theme: opts.theme,
     styleGuide: opts.styleGuide,

@@ -23,7 +23,7 @@ import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
-import { extractTemplateVisualDNA } from './gen/templateStyle';
+import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -367,7 +367,15 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);
     if (!p) return notFound(reply);
-    return { ...p, assets: Assets.list(id).map(({ text, ...a }) => ({ ...a, url: `/assets/${id}/${a.stored}`, chars: text?.length ?? 0 })) };
+    return {
+      ...p,
+      assets: Assets.list(id).map(({ text, ...a }) => ({
+        ...a,
+        role: a.role ?? 'ref',
+        url: `/assets/${id}/${a.stored}`,
+        chars: text?.length ?? 0,
+      })),
+    };
   });
   app.get('/api/projects/:id/cover', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -429,10 +437,12 @@ export async function registerRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ---------------- 上传参考资料 / 素材 ----------------
+  // ---------------- 上传参考资料 / 素材 / 风格参考图 ----------------
   app.post('/api/projects/:id/uploads', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!Projects.get(id)) return notFound(reply);
+    const qRole = (req.query as { role?: string })?.role;
+    const role: 'ref' | 'style' = qRole === 'style' ? 'style' : 'ref';
     const out: unknown[] = [];
     const dir = path.join(ASSET_DIR, id);
     fs.mkdirSync(dir, { recursive: true });
@@ -449,14 +459,33 @@ export async function registerRoutes(app: FastifyInstance) {
       fs.writeFileSync(path.join(dir, stored), buf);
       try {
         const parsed = await parseReference(buf, part.filename, part.mimetype);
-        Assets.create({ id: aid, projectId: id, filename: part.filename, stored, mime: part.mimetype, kind: parsed.kind, size: buf.length, text: parsed.text, isReference: true });
-        out.push({ id: aid, filename: part.filename, kind: parsed.kind, chars: parsed.text.length, truncated: parsed.truncated, url: `/assets/${id}/${stored}` });
+        const effRole: 'ref' | 'style' = role === 'style' && parsed.kind === 'image' ? 'style' : 'ref';
+        Assets.create({
+          id: aid,
+          projectId: id,
+          filename: part.filename,
+          stored,
+          mime: part.mimetype,
+          kind: parsed.kind,
+          size: buf.length,
+          text: parsed.text,
+          isReference: true,
+          role: effRole,
+        });
+        out.push({ id: aid, filename: part.filename, kind: parsed.kind, role: effRole, chars: parsed.text.length, truncated: parsed.truncated, url: `/assets/${id}/${stored}` });
       } catch (e) {
         fs.rmSync(path.join(dir, stored), { force: true });
         out.push({ filename: part.filename, error: (e as Error).message });
       }
     }
     return out;
+  });
+  app.patch('/api/projects/:id/assets/:aid', async (req, reply) => {
+    const { id, aid } = req.params as { id: string; aid: string };
+    const b = z.object({ role: z.enum(['ref', 'style']) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: '参数错误' });
+    if (!Assets.setRole(id, aid, b.data.role)) return notFound(reply, '素材');
+    return { ok: true };
   });
   app.delete('/api/projects/:id/assets/:aid', async (req) => {
     const { id, aid } = req.params as { id: string; aid: string };
@@ -485,11 +514,16 @@ export async function registerRoutes(app: FastifyInstance) {
       if (!reply.raw.writableEnded && !ac.signal.aborted) safeSend(d);
     };
     const assets = Assets.list(id);
+    const imgAssets = assets.filter((a) => a.kind === 'image');
+    const contentImgAssets = imgAssets.filter((a) => a.role !== 'style');
+    const styleImgAssets = imgAssets.filter((a) => a.role === 'style');
     const st: GenState = {
       projectId: id,
       brief: p.brief,
       refs: assets.filter((a) => a.isReference && a.text).map((a) => ({ name: a.filename, text: a.text! })),
-      images: assets.filter((a) => a.kind === 'image').map((a) => `/assets/${id}/${a.stored}`),
+      images: contentImgAssets.map((a) => `/assets/${id}/${a.stored}`),
+      imageItems: contentImgAssets.map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename })),
+      styleImages: styleImgAssets.map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename })),
       outline: phase === 'deck' ? structuredClone(p.outline!) : undefined,
     };
     const env: StageEnv = { emit: send, resolveAsset, saveRender, signal: ac.signal };
@@ -586,7 +620,16 @@ export async function registerRoutes(app: FastifyInstance) {
     }
     try {
       const tpl = getTemplate(p.deck?.templateId ?? p.templateId ?? p.brief?.templateId);
-      const dna = tpl ? extractTemplateVisualDNA(tpl) : null;
+      const projAssets = Assets.list(id).filter((a) => a.kind === 'image');
+      const styleImgs = projAssets.filter((a) => a.role === 'style').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      const fallbackImgs = styleImgs.length
+        ? styleImgs
+        : projAssets.filter((a) => a.isReference).map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      const dna = tpl
+        ? extractTemplateVisualDNA(tpl)
+        : fallbackImgs.length && p.deck?.theme
+          ? buildCustomVisualDNA({ theme: p.deck.theme, styleDescription: p.brief?.styleDescription, styleImages: fallbackImgs })
+          : null;
       const asset = await generateProjectImage({
         projectId: id,
         prompt: b.data.prompt,
@@ -625,7 +668,16 @@ export async function registerRoutes(app: FastifyInstance) {
     }
     try {
       const tpl = getTemplate(b.data.templateId ?? p.deck?.templateId ?? p.templateId ?? p.brief?.templateId);
-      const dna = tpl ? extractTemplateVisualDNA(tpl) : null;
+      const projAssets = Assets.list(id).filter((a) => a.kind === 'image');
+      const styleImgs = projAssets.filter((a) => a.role === 'style').map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      const fallbackImgs = styleImgs.length
+        ? styleImgs
+        : projAssets.filter((a) => a.isReference).map((a) => ({ url: `/assets/${id}/${a.stored}`, filename: a.filename }));
+      const dna = tpl
+        ? extractTemplateVisualDNA(tpl)
+        : fallbackImgs.length && p.deck?.theme
+          ? buildCustomVisualDNA({ theme: p.deck.theme, styleDescription: p.brief?.styleDescription, styleImages: fallbackImgs })
+          : null;
       const res = await generateProjectImageVariants({
         projectId: id,
         prompt: b.data.prompt,

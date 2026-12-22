@@ -39,10 +39,16 @@ CREATE TABLE IF NOT EXISTS assets (
   size INTEGER NOT NULL,
   text TEXT,
   is_reference INTEGER NOT NULL DEFAULT 1,
+  role TEXT NOT NULL DEFAULT 'ref',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id);
 `);
+try {
+  db.exec(`ALTER TABLE assets ADD COLUMN role TEXT NOT NULL DEFAULT 'ref'`);
+} catch {
+  /* column already exists */
+}
 
 const now = () => new Date().toISOString();
 const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
@@ -191,6 +197,7 @@ export interface AssetRow {
   size: number;
   text: string | null;
   isReference: boolean;
+  role?: 'ref' | 'style';
   createdAt: string;
 }
 
@@ -200,14 +207,37 @@ export const Assets = {
       .prepare('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at')
       .all(projectId)
       .map((r) => ({
-        id: r.id as string, projectId: r.project_id as string, filename: r.filename as string, stored: r.stored as string, mime: r.mime as string,
-        kind: r.kind as string, size: r.size as number, text: r.text as string, isReference: !!r.is_reference, createdAt: r.created_at as string,
+        id: r.id as string,
+        projectId: r.project_id as string,
+        filename: r.filename as string,
+        stored: r.stored as string,
+        mime: r.mime as string,
+        kind: r.kind as string,
+        size: r.size as number,
+        text: r.text as string,
+        isReference: !!r.is_reference,
+        role: r.role === 'style' ? 'style' : 'ref',
+        createdAt: r.created_at as string,
       }));
   },
   create(a: Omit<AssetRow, 'createdAt'>) {
-    db.prepare('INSERT INTO assets (id, project_id, filename, stored, mime, kind, size, text, is_reference, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(
-      a.id, a.projectId, a.filename, a.stored, a.mime, a.kind, a.size, a.text, a.isReference ? 1 : 0, now(),
+    db.prepare('INSERT INTO assets (id, project_id, filename, stored, mime, kind, size, text, is_reference, role, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+      a.id,
+      a.projectId,
+      a.filename,
+      a.stored,
+      a.mime,
+      a.kind,
+      a.size,
+      a.text,
+      a.isReference ? 1 : 0,
+      a.role === 'style' ? 'style' : 'ref',
+      now(),
     );
+  },
+  setRole(projectId: string, id: string, role: 'ref' | 'style'): boolean {
+    const r = db.prepare('UPDATE assets SET role = ? WHERE project_id = ? AND id = ?').run(role, projectId, id);
+    return Number(r.changes ?? 0) > 0;
   },
   delete(projectId: string, id: string) {
     const r = db.prepare('SELECT stored FROM assets WHERE project_id = ? AND id = ?').get(projectId, id);

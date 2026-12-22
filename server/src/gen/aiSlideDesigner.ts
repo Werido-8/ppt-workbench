@@ -21,9 +21,9 @@ import type {
   Theme,
 } from '@pptw/core';
 import { SLIDE_H, SLIDE_W, fitFontSize, layoutSlide, measureOverflow, newId } from '@pptw/core';
-import { chatJson, type LlmClient } from '../llm';
+import { chatJson, type ImagePart, type LlmClient } from '../llm';
 import { generateProjectImage, resolveImageModel } from './imageGen';
-import { extractTemplateVisualDNA, type TemplateBgSpec, type TemplateVisualDNA } from './templateStyle';
+import { buildCustomVisualDNA, extractTemplateVisualDNA, loadVisualImagesFromItems, type TemplateBgSpec, type TemplateVisualDNA } from './templateStyle';
 
 interface RawImageSlot {
   type: 'imageSlot';
@@ -118,7 +118,14 @@ function normTextStyle(raw: unknown, fallbackSize = 14, fallbackColor = 'theme:t
 /** 归一化 AI 自由设计的单页元素，自动修复溢出字号、越界坐标并收集待生图槽位 */
 export function normalizeDesignedSlide(
   raw: DesignedSlideResponse,
-  meta: { layout: SlideContent['layout']; slideIndex: number; totalSlides: number; deckTitle: string; notes?: string },
+  meta: {
+    layout: SlideContent['layout'];
+    slideIndex: number;
+    totalSlides: number;
+    deckTitle: string;
+    notes?: string;
+    allowedAssetUrls?: Set<string>;
+  },
 ): { slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] } {
   const elements: SlideElement[] = [];
   const imageSlots: { elementId: string; slot: RawImageSlot }[] = [];
@@ -256,6 +263,31 @@ export function normalizeDesignedSlide(
         borderColor: cleanHexOrTheme(r.borderColor, 'theme:line'),
       };
       elements.push(el);
+    } else if (type === 'image' && typeof r.src === 'string' && r.src.trim()) {
+      const src = r.src.trim();
+      const allowed = meta.allowedAssetUrls ? meta.allowedAssetUrls.has(src) : src.startsWith('/assets/');
+      if (!allowed) continue;
+      const clipShape =
+        r.clipShape === 'ellipse' || r.clipShape === 'roundRect' || r.cropShape === 'roundRect' || r.cropShape === 'ellipse'
+          ? ((r.clipShape ?? r.cropShape) as 'roundRect' | 'ellipse')
+          : 'roundRect';
+      const fit = r.fit === 'contain' ? 'contain' : 'cover';
+      const imgEl: ImageElement = {
+        id,
+        type: 'image',
+        role: r.role === 'decoration' ? 'decoration' : 'image',
+        name: typeof r.name === 'string' ? r.name : '模板/参考图片',
+        x,
+        y,
+        w: Math.max(24, w),
+        h: Math.max(24, h),
+        src,
+        fit,
+        clipShape,
+        ...(typeof r.alt === 'string' ? { alt: r.alt.slice(0, 120) } : {}),
+        ...(normShadow(r.shadow) ? { shadow: normShadow(r.shadow) } : {}),
+      };
+      elements.push(imgEl);
     } else if (type === 'imageSlot' && typeof r.prompt === 'string' && r.prompt.trim()) {
       const cropShape = r.cropShape === 'ellipse' || r.cropShape === 'rect' ? r.cropShape : 'roundRect';
       const placeholder: ShapeElement = {
@@ -364,8 +396,13 @@ async function designSingleSlide(
     slideIndex: number;
     totalSlides: number;
     refsText: string;
+    deckOutlineIndex: string;
+    reusableAssetsPrompt: string;
+    visualBlueprint?: string;
     allowImageSlot: boolean;
     visualDna: TemplateVisualDNA;
+    visualParts: ImagePart[];
+    allowedAssetUrls: Set<string>;
     templateBg?: TemplateBgSpec;
     signal?: AbortSignal;
   },
@@ -374,10 +411,10 @@ async function designSingleSlide(
     ? `\n- 【参考模板真实底图已启用】：本页已应用所选参考模板的真实背景图（推荐文字明暗：${ctx.templateBg.textTone === 'light' ? '浅色/白色文字高对比，如 FFFFFF / E2E8F0' : '深色文字高对比，如 theme:text'}）。请勿用全屏不透明色块覆盖底图；用半透明/精致圆角卡片承托内容，让模板视觉风格完整透出！`
     : '';
   const systemPrompt = `你是顶级企业级 PPT 视觉设计师，擅长直接输出高审美、零重叠、信息层级分明的 1280×720 矢量幻灯片 JSON。
-请完全根据本页内容叙事自由构图（例如：5 条痛点排成 5 列精致卡片或 3+2 Bento 网格；架构用分层积木+箭头；对比用左右双栏；有数字用大号 KPI 或原生 chart；有清单/排期用原生 table；封面/图文视觉页用 imageSlot），绝不留空白占位框。
+请完全根据本页内容叙事自由构图（例如：5 条痛点排成 5 列精致卡片或 3+2 Bento 网格；架构用分层积木+箭头；对比用左右双栏；有数字用大号 KPI 或原生 chart；有清单/排期用原生 table；封面/图文视觉页用 imageSlot 或直接复用模板/用户素材 image），绝不留空白占位框。
 
-【参考模板视觉 DNA（必须严格延续该模板的色彩、材质与插图气质）】
-${ctx.visualDna.slideStyleGuide}${bgNote}
+【视觉风格 DNA（请直接观察随附的参考图片，严格延续其中的色彩、材质、排版呼吸感与插图气质）】
+${ctx.visualDna.slideStyleGuide}${ctx.visualBlueprint ? `\n【视觉解析摘要】\n${ctx.visualBlueprint}` : ''}${bgNote}
 
 【画布与视觉规范（1280 × 720 px）】
 - 安全区：左右边距 56px（内容宽 1168px），顶部标题区 y=36~116，正文主视觉区 y=132~656（底部 y>=676 留给系统动态页码，勿放置正文）。
@@ -395,14 +432,17 @@ ${ctx.visualDna.slideStyleGuide}${bgNote}
 2. 文本：{"type":"text","role":"title|subtitle|body|caption","x":56,"y":40,"w":900,"h":44,"text":"纯文本","bullets":false,"style":{"fontSize":26,"color":"theme:text","bold":true,"align":"left","valign":"top","lineHeight":1.3}}
 3. 原生图表（适合有真实量化数据时使用）：{"type":"chart","chartKind":"column|line|pie","title":"图表标题","x":640,"y":160,"w":580,"h":440,"categories":["Q1","Q2","Q3"],"series":[{"name":"指标","values":[42,68,91],"color":"theme:primary"}]}
 4. 原生表格（适合对比/排期/清单）：{"type":"table","x":56,"y":150,"w":1168,"h":420,"rows":[["维度","现状","目标"],["效率","手工","AI自动化"]]}
-${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质量视觉配图位，画面由独立生图模型参考所选模板风格实时绘制）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing an enterprise illustration matching the reference template style (${ctx.visualDna.templateName}) and this slide topic, NO text"}` : ''}
+5. 复用已有模板/用户图片素材（仅使用下方素材清单里真实存在的 url）：{"type":"image","x":60,"y":150,"w":480,"h":360,"src":"/assets/...","fit":"contain|cover","clipShape":"roundRect"}
+${ctx.allowImageSlot ? `6. AI 配图位（需要全新主题插图时使用，画面由独立生图模型参考随附参考图风格实时绘制）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing an enterprise illustration matching the reference visual style (${ctx.visualDna.templateName}) and this slide topic, NO text"}` : ''}
 
 只输出严格 JSON：{"background":{"color":"theme:background"},"elements":[...],"notes":"本页演讲者口播讲稿（60-120字）"}`;
 
   const userPrompt = [
     `整份演示标题：${ctx.deckTitle}`,
-    `当前页码：第 ${ctx.slideIndex + 1} 页 / 共 ${ctx.totalSlides} 页（建议类型：${content.layout}）`,
+    ctx.deckOutlineIndex ? `整份大纲脉络（仅供保持前后页连贯与版式差异化）：\n${ctx.deckOutlineIndex}` : '',
+    `当前需要设计的页面：第 ${ctx.slideIndex + 1} 页 / 共 ${ctx.totalSlides} 页（建议类型：${content.layout}）`,
     `本页大纲内容：\n${JSON.stringify(content, null, 1)}`,
+    ctx.reusableAssetsPrompt ? `可直接复用的模板素材与用户图片清单（可直接用 type="image" 与对应 url 插入小图标、装饰元素或内容图）：\n${ctx.reusableAssetsPrompt}` : '',
     ctx.refsText ? `参考资料相关摘录（数据必须真实引用，不可编造）：\n${ctx.refsText.slice(0, 2600)}` : '',
   ]
     .filter(Boolean)
@@ -412,7 +452,7 @@ ${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质�
     llm,
     [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      { role: 'user', content: userPrompt, ...(ctx.visualParts.length ? { images: ctx.visualParts } : {}) },
     ],
     (v) => (!v || !Array.isArray(v.elements) || v.elements.length === 0 ? 'elements 必须是非空元素数组' : null),
     { temperature: 0.45, maxTokens: 6000, signal: ctx.signal },
@@ -424,6 +464,7 @@ ${ctx.allowImageSlot ? `5. AI 配图位（本页强烈建议加入 1 个高质�
     totalSlides: ctx.totalSlides,
     deckTitle: ctx.deckTitle,
     notes: content.notes,
+    allowedAssetUrls: ctx.allowedAssetUrls,
   });
 
   if (ctx.templateBg?.image) {
@@ -441,13 +482,59 @@ export async function designDeckWithAi(
     llm: LlmClient | null;
     refs: { name: string; text: string }[];
     images: string[];
+    imageItems?: { url: string; filename: string }[];
+    styleImages?: { url: string; filename: string }[];
+    styleDescription?: string;
+    visualBlueprint?: string;
+    isCustomTemplate?: boolean;
     maxAutoImages?: number;
     signal?: AbortSignal;
     onProgress?: (msg: string) => void;
   },
 ): Promise<{ deck: Deck; generatedImages: number; fallbackSlides: number[] }> {
   const theme = template.theme;
-  const visualDna = extractTemplateVisualDNA(template);
+  const contentItems = opts.imageItems?.length
+    ? opts.imageItems
+    : opts.images.map((url, idx) => ({ url, filename: `用户图片_${idx + 1}` }));
+  const customStyleImgs = opts.styleImages?.length ? opts.styleImages : opts.isCustomTemplate ? contentItems : [];
+
+  const visualDna = opts.isCustomTemplate
+    ? buildCustomVisualDNA({
+        theme,
+        styleDescription: opts.styleDescription,
+        styleImages: customStyleImgs,
+        contentImages: contentItems,
+        visualBlueprint: opts.visualBlueprint,
+      })
+    : extractTemplateVisualDNA(template, { maxVisualRefs: 12, maxTotalBytes: 7_500_000 });
+
+  const extraUserParts =
+    !opts.isCustomTemplate && (opts.styleImages?.length || contentItems.length)
+      ? loadVisualImagesFromItems(
+          [
+            ...(opts.styleImages ?? []).map((s) => ({ url: s.url, label: `用户风格参考: ${s.filename}`, priority: 90 })),
+            ...contentItems.map((c) => ({ url: c.url, label: `用户上传图片: ${c.filename} (url=${c.url})`, priority: 70 })),
+          ],
+          { maxCount: 2, maxTotalBytes: 1_200_000 },
+        )
+      : [];
+  const visualParts: ImagePart[] = [...visualDna.slideReferenceImages, ...extraUserParts].slice(0, 6);
+
+  const allowedAssetUrls = new Set<string>([
+    ...visualDna.assetManifest.map((m) => m.url),
+    ...contentItems.map((c) => c.url),
+    ...(opts.styleImages ?? []).map((s) => s.url),
+    ...(visualDna.coverBg?.image ? [visualDna.coverBg.image] : []),
+    ...(visualDna.sectionBg?.image ? [visualDna.sectionBg.image] : []),
+    ...(visualDna.contentBg?.image ? [visualDna.contentBg.image] : []),
+  ]);
+
+  const userImgLines = contentItems.map((c) => `- url="${c.url}" | ${c.filename} | 用户上传图片素材`).join('\n');
+  const reusableAssetsPrompt = [visualDna.assetManifestText, userImgLines].filter(Boolean).join('\n');
+  const deckOutlineIndex = outline.slides
+    .map((s, idx) => `${String(idx + 1).padStart(2, '0')} [${s.layout}] ${s.title || '-'}`)
+    .join(' | ');
+
   const total = outline.slides.length;
   const refsText = opts.refs.map((r) => `【${r.name}】${r.text.slice(0, 1200)}`).join('\n');
   const hasImageModel = !!resolveImageModel();
@@ -480,15 +567,22 @@ export async function designDeckWithAi(
       const sc = outline.slides[idx];
       const allowImageSlot = imageBudgetLeft > 0 && shouldEncourageImage(sc, idx, total);
       if (allowImageSlot) imageBudgetLeft--;
-      opts.onProgress?.(`正在参考「${template.name}」风格设计第 ${idx + 1} / ${total} 页「${sc.title || sc.layout}」…`);
+      opts.onProgress?.(
+        `正在参考「${visualDna.templateName}」${visualParts.length ? `（含 ${visualParts.length} 张参考视觉图）` : ''}设计第 ${idx + 1} / ${total} 页「${sc.title || sc.layout}」…`,
+      );
       try {
         designed[idx] = await designSingleSlide(opts.llm!, theme, sc, {
           deckTitle: outline.title,
           slideIndex: idx,
           totalSlides: total,
           refsText,
+          deckOutlineIndex,
+          reusableAssetsPrompt,
+          visualBlueprint: opts.visualBlueprint,
           allowImageSlot,
           visualDna,
+          visualParts,
+          allowedAssetUrls,
           templateBg: pickSlideTemplateBg(sc.layout, visualDna),
           signal: opts.signal,
         });
@@ -507,8 +601,13 @@ export async function designDeckWithAi(
 
   const slides = designed.map((d, i) => d?.slide ?? layoutSlide(template, outline.slides[i], { deckTitle: outline.title, sectionIndex: i + 1 }));
 
-  // 收集全部配图槽位：优先使用用户上传图片，其次并发调用零配置 AI 生图模型填充
-  const uploadedPool = [...opts.images];
+  // 收集全部配图槽位：优先使用尚未在画布直接放置的用户图片，其次并发调用零配置 AI 生图模型填充
+  const alreadyPlaced = new Set<string>();
+  for (const s of slides) {
+    for (const el of s.elements) if (el.type === 'image') alreadyPlaced.add(el.src);
+  }
+  const uploadedPool = opts.images.filter((u) => !alreadyPlaced.has(u));
+  const genRefImages = [...visualDna.referenceImages, ...extraUserParts];
   const pendingAiImages: { slide: Slide; elementId: string; slot: RawImageSlot }[] = [];
   for (let i = 0; i < total; i++) {
     const d = designed[i];
@@ -542,7 +641,7 @@ export async function designDeckWithAi(
   let generatedImages = 0;
   if (pendingAiImages.length > 0 && !opts.signal?.aborted) {
     opts.onProgress?.(
-      `正在参考「${template.name}」视觉风格绘制 ${pendingAiImages.length} 张定制配图${visualDna.referenceImages.length ? `（已挂载 ${visualDna.referenceImages.length} 张模板风格参考图）` : ''}…`,
+      `正在参考「${visualDna.templateName}」视觉风格绘制 ${pendingAiImages.length} 张定制配图${genRefImages.length ? `（已挂载 ${genRefImages.length} 张视觉参考图）` : ''}…`,
     );
     await Promise.all(
       pendingAiImages.map(async (job) => {
@@ -554,7 +653,7 @@ export async function designDeckWithAi(
             height: job.slot.h,
             theme,
             styleGuide: visualDna.illustrationStyleGuide,
-            referenceImages: visualDna.referenceImages,
+            referenceImages: genRefImages,
             signal: opts.signal,
           });
           if (!asset) return;
