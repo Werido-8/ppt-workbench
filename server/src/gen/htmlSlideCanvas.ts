@@ -31,7 +31,12 @@ const SLIDE_SYSTEM_PROMPT = `你是顶级演示文稿视觉设计师与前端排
 4. 可直接使用 Font Awesome 6 图标（如 <i class="fa-solid fa-gear"></i>、<i class="fa-solid fa-diagram-project"></i>、<i class="fa-solid fa-shield-halved"></i> 等），也可复用请求中列出的本地 /assets/... 图片 URL。
 5. 使用内联 style（Flexbox/Grid/渐变/阴影/圆角）或附带一个 <style>...</style> 块即可；不要输出导航栏按钮或 <script> 脚本，宿主画布会自动提供翻页、缩放与交互编辑能力。
 6. 若用户提供了参考图片并要求还原/参考该图生成，请充分分析图片中的布局结构、配色层次、文字内容与插图造型，力求高度还原且清晰美观。
-7. 严禁输出 Markdown 解释说明废话，直接输出包含 <div class="slide-container"...> 的 HTML 代码（可包裹在 \`\`\`html ... \`\`\` 中）。`;
+7. 【可选 Web 演示微交互协议（仅当用户明确要求点击弹窗/Tab切换/节点高亮等交互时才添加，未要求时勿擅自添加）】：
+   - 点击卡片弹出详情模态框：在目标元素加 data-pptw-modal-title="弹窗标题" data-pptw-modal="详细说明文字"；
+   - 页内 Tab 切换：外层容器加 data-pptw-tab-group，按钮加 data-pptw-tab="k1"，对应内容区加 data-pptw-panel="k1"；
+   - 点击节点高亮聚焦：外层加 data-pptw-focus-group，每个节点加 data-pptw-focus。
+   这些属性仅在 Web 演示与分享链接中生效，不影响编辑与 PPTX 静态导出。
+8. 严禁输出 Markdown 解释说明废话，直接输出包含 <div class="slide-container"...> 的 HTML 代码（可包裹在 \`\`\`html ... \`\`\` 中）。`;
 
 const PATCH_SYSTEM_PROMPT = `你是精准的 HTML 演示幻灯片局部修改专家。
 用户已在 1280×720 的 HTML 幻灯片中点选了一个具体元素（可能是文字、标题、卡片容器、内联 SVG 矢量图、表格或图标），并给出了修改指令。
@@ -39,7 +44,8 @@ const PATCH_SYSTEM_PROMPT = `你是精准的 HTML 演示幻灯片局部修改专
 请严格遵守以下规则：
 1. 根据用户指令、当前页上下文与选中元素的 HTML，只输出**替换后的该目标元素完整 HTML 代码**（保持其外层布局定位与整页视觉风格协调，文字元素保留 contenteditable="true"，SVG 保持无文本纯矢量）。
 2. 如果用户的指令明显需要联动修改整页（例如“把整页改成深色主题”或“重新调整全页三栏比例”），可以输出完整的更新后 <div class="slide-container"...>...</div> 替换整页。
-3. 不要输出任何解释文字或 <script> 脚本，只输出纯 HTML 片段（可包裹在 \`\`\`html ... \`\`\` 中）。`;
+3. 若用户要求为选中元素增加 Web 演示交互（如点击弹窗看详情、Tab 切换、节点聚焦），可直接使用声明式属性 data-pptw-modal-title="..." data-pptw-modal="..."、data-pptw-tab-group / data-pptw-tab / data-pptw-panel 或 data-pptw-focus-group / data-pptw-focus（无需写 <script>）。
+4. 不要输出任何解释文字或 <script> 脚本，只输出纯 HTML 片段（可包裹在 \`\`\`html ... \`\`\` 中）。`;
 
 function stripCodeFence(raw: string): string {
   const trimmed = raw.trim();

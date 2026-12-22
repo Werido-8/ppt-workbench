@@ -136,6 +136,48 @@ export function buildInteractiveIframeDoc(
         animation: none !important; opacity: 1 !important; transform: none !important;
       }
     }
+    /* 演示模式声明式 Web 微交互（点击弹窗 / Tab 切换 / 节点聚焦；编辑态不拦截） */
+    html.present [data-pptw-modal],
+    html.present [data-pptw-detail],
+    html.present [data-pptw-tab],
+    html.present [data-pptw-focus] {
+      cursor: pointer !important;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.22s ease, filter 0.22s ease;
+    }
+    html.present [data-pptw-modal]:hover,
+    html.present [data-pptw-detail]:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 30px rgba(37, 99, 235, 0.18) !important;
+    }
+    html.present .pptw-focus-dim { opacity: 0.32 !important; filter: saturate(0.5); }
+    html.present .pptw-focus-active { transform: translateY(-3px) scale(1.015); box-shadow: 0 16px 36px rgba(37, 99, 235, 0.22) !important; }
+    html.present .pptw-tab-hidden { display: none !important; }
+    html.present [data-pptw-tab].pptw-tab-active {
+      background: #2563eb !important; color: #ffffff !important; border-color: #2563eb !important;
+    }
+    #pptw-present-modal {
+      position: fixed; inset: 0; z-index: 12000; display: none; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.62); backdrop-filter: blur(8px); padding: 24px;
+    }
+    #pptw-present-modal.open { display: flex; }
+    #pptw-present-card {
+      width: min(560px, 100%); max-height: 78vh; display: flex; flex-direction: column;
+      border-radius: 16px; background: #ffffff; color: #0f172a;
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.45); overflow: hidden;
+    }
+    #pptw-present-card .pm-hd {
+      display: flex; align-items: center; justify-content: space-between; padding: 15px 20px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    #pptw-present-card .pm-hd h3 { margin: 0; font-size: 16px; font-weight: 750; color: #0f172a; }
+    #pptw-present-card .pm-close {
+      width: 28px; height: 28px; border: 0; border-radius: 999px; background: #f1f5f9;
+      color: #475569; cursor: pointer; font-size: 14px;
+    }
+    #pptw-present-card .pm-bd {
+      padding: 18px 20px 22px; font-size: 14px; line-height: 1.7; color: #334155;
+      overflow-y: auto; white-space: pre-wrap; user-select: text;
+    }
     .slide-container {
       width: 1280px;
       height: 720px;
@@ -246,6 +288,15 @@ export function buildInteractiveIframeDoc(
     <span class="pptw-handle se" data-pptw-resize="se" title="缩放"></span>
   </div>
   <div id="pptw-hover-tag"></div>
+  <div id="pptw-present-modal">
+    <div id="pptw-present-card" role="dialog" aria-modal="true">
+      <div class="pm-hd">
+        <h3 id="pptw-pm-title">详细说明</h3>
+        <button type="button" class="pm-close" id="pptw-pm-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="pm-bd" id="pptw-pm-body"></div>
+    </div>
+  </div>
 
   <script>
   (function () {
@@ -254,6 +305,21 @@ export function buildInteractiveIframeDoc(
     const hoverBox = document.getElementById('pptw-hover-box');
     const selectBox = document.getElementById('pptw-select-box');
     const hoverTag = document.getElementById('pptw-hover-tag');
+    const presentModal = document.getElementById('pptw-present-modal');
+    const pmTitle = document.getElementById('pptw-pm-title');
+    const pmBody = document.getElementById('pptw-pm-body');
+    const pmClose = document.getElementById('pptw-pm-close');
+    function openPresentModal(t, b) {
+      if (!presentModal) return;
+      pmTitle.textContent = t || '详细说明';
+      pmBody.textContent = b || '';
+      presentModal.classList.add('open');
+    }
+    function closePresentModal() {
+      presentModal && presentModal.classList.remove('open');
+    }
+    pmClose && pmClose.addEventListener('click', closePresentModal);
+    presentModal && presentModal.addEventListener('click', (e) => { if (e.target === presentModal) closePresentModal(); });
 
     let currentSlide = ${initIdx};
     let selectedEl = null;
@@ -806,6 +872,31 @@ export function buildInteractiveIframeDoc(
       if (presentMode) {
         e.preventDefault();
         e.stopPropagation();
+        const tabEl = raw.closest('[data-pptw-tab]');
+        if (tabEl) {
+          const grp = tabEl.closest('[data-pptw-tab-group]') || getSlides()[currentSlide];
+          const key = tabEl.getAttribute('data-pptw-tab');
+          grp && grp.querySelectorAll('[data-pptw-tab]').forEach((t) => t.classList.toggle('pptw-tab-active', t.getAttribute('data-pptw-tab') === key));
+          grp && grp.querySelectorAll('[data-pptw-panel]').forEach((p) => p.classList.toggle('pptw-tab-hidden', p.getAttribute('data-pptw-panel') !== key));
+          return;
+        }
+        const focusEl = raw.closest('[data-pptw-focus]');
+        if (focusEl) {
+          const grp = focusEl.closest('[data-pptw-focus-group]') || getSlides()[currentSlide];
+          const items = grp ? Array.from(grp.querySelectorAll('[data-pptw-focus]')) : [];
+          const already = focusEl.classList.contains('pptw-focus-active');
+          items.forEach((it) => {
+            it.classList.remove('pptw-focus-active', 'pptw-focus-dim');
+            if (!already) it.classList.add(it === focusEl ? 'pptw-focus-active' : 'pptw-focus-dim');
+          });
+          return;
+        }
+        const modalEl = raw.closest('[data-pptw-modal], [data-pptw-detail]');
+        if (modalEl) {
+          const txt = modalEl.getAttribute('data-pptw-modal') || modalEl.getAttribute('data-pptw-detail') || '';
+          const ttl = modalEl.getAttribute('data-pptw-modal-title') || (modalEl.querySelector('h1,h2,h3,h4')?.textContent || '详细说明').trim();
+          if (txt) { openPresentModal(ttl, txt); return; }
+        }
         const slides = getSlides();
         if (currentSlide < slides.length - 1) {
           currentSlide++;
@@ -868,6 +959,10 @@ export function buildInteractiveIframeDoc(
 
       if (e.key === 'Escape') {
         if (presentMode) {
+          if (presentModal && presentModal.classList.contains('open')) {
+            closePresentModal();
+            return;
+          }
           window.parent.postMessage({ type: 'pptw:exit-present' }, '*');
           return;
         }

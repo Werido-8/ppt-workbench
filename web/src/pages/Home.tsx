@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { api, type Brief, type HtmlCoverData, type ProjectCoverData, type ProjectSummary } from '../api';
 import { FA_CDN_LINK } from '../canvas/iframeShell';
+import { VISUAL_STYLE_PRESETS, type VisualStylePreset } from '../canvas/stylePresets';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { SlideView } from '../render/SlideView';
@@ -303,6 +304,8 @@ export function Home() {
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusSub, setPlusSub] = useState<'main' | 'scenario' | 'pages'>('main');
   const [promptOpen, setPromptOpen] = useState(false);
+  const [styleOpen, setStyleOpen] = useState(false);
+  const [selectedStyleId, setSelectedStyleId] = useState<string | null>(null);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>(() => loadSavedPrompts());
   const [dragOver, setDragOver] = useState(false);
@@ -384,6 +387,7 @@ export function Home() {
         setPlusOpen(false);
         setPlusSub('main');
         setPromptOpen(false);
+        setStyleOpen(false);
         setModeMenuOpen(false);
       }
     };
@@ -422,6 +426,10 @@ export function Home() {
   }, [trigger?.kind, trigger?.query]);
 
   const selectedTpl = useMemo(() => sortedTemplates.find((t) => t.id === selectedTplId) ?? null, [sortedTemplates, selectedTplId]);
+  const selectedStyle = useMemo<VisualStylePreset | null>(
+    () => VISUAL_STYLE_PRESETS.find((s) => s.id === selectedStyleId) ?? null,
+    [selectedStyleId],
+  );
   const selectedScenarioObj = useMemo(() => scenarios.data?.find((s) => s.id === selectedScenario) ?? null, [scenarios.data, selectedScenario]);
 
   const filtered = useMemo(() => {
@@ -676,7 +684,8 @@ export function Home() {
       textareaRef.current?.focus();
       return;
     }
-    const effectivePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
+    const basePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
+    const effectivePrompt = selectedStyle ? `${basePrompt}\n\n${selectedStyle.promptHint}` : basePrompt;
     const goOutline = shouldUseOutlineForCanvas(text, attachedFiles);
     setSubmitting(true);
     try {
@@ -806,7 +815,7 @@ export function Home() {
     });
   };
 
-  const hasContextPills = !!selectedTpl || attachedFiles.length > 0 || selectedScenario !== 'project-report' || pageCount !== 10;
+  const hasContextPills = !!selectedTpl || !!selectedStyle || attachedFiles.length > 0 || selectedScenario !== 'project-report' || pageCount !== 10;
 
   return (
     <div className={`home-stage theme-${theme}`}>
@@ -847,6 +856,15 @@ export function Home() {
                       <span className="ctx-fname">@{selectedTpl.name}</span>
                       {selectedTpl.kind === 'native-pptx' ? <em className="ctx-badge">原生</em> : null}
                       <button type="button" className="ctx-x" onClick={() => setSelectedTplId(null)} title="移除模板">
+                        ✕
+                      </button>
+                    </span>
+                  ) : null}
+                  {selectedStyle ? (
+                    <span className="ctx-pill" title={`风格预设：${selectedStyle.name}`}>
+                      <span className="ctx-swatch" style={{ background: selectedStyle.preview.primary }} />
+                      <span className="ctx-fname">风格：{selectedStyle.name}</span>
+                      <button type="button" className="ctx-x" onClick={() => setSelectedStyleId(null)} title="移除风格预设">
                         ✕
                       </button>
                     </span>
@@ -1051,10 +1069,26 @@ export function Home() {
                 </button>
                 <button
                   type="button"
+                  className={`composer-pill ${styleOpen || selectedStyle ? 'active' : ''}`}
+                  onClick={() => {
+                    setTrigger(null);
+                    setPlusOpen(false);
+                    setPromptOpen(false);
+                    setModeMenuOpen(false);
+                    setStyleOpen((v) => !v);
+                  }}
+                  title="看图选择去 AI 味的高级视觉风格预设"
+                >
+                  <Icon name="palette" size={13} className="pill-ico" />
+                  <span>{selectedStyle ? selectedStyle.name : '风格'}</span>
+                </button>
+                <button
+                  type="button"
                   className={`composer-pill ${promptOpen ? 'active' : ''}`}
                   onClick={() => {
                     setTrigger(null);
                     setPlusOpen(false);
+                    setStyleOpen(false);
                     setModeMenuOpen(false);
                     setSavedPrompts(loadSavedPrompts());
                     setPromptOpen((v) => !v);
@@ -1201,6 +1235,55 @@ export function Home() {
                       </button>
                     ))
                   )}
+                </div>
+              ) : null}
+
+              {/* 去 AI 味视觉风格预设浮层（看图选风格） */}
+              {styleOpen ? (
+                <div className="composer-popover style-preset-popover">
+                  <div className="pop-head">
+                    <span>看图选风格 · 去 AI 味视觉预设</span>
+                    {selectedStyle ? (
+                      <button type="button" className="pop-link-btn" onClick={() => setSelectedStyleId(null)}>
+                        恢复默认
+                      </button>
+                    ) : (
+                      <span className="faint">点选后自动注入配色与排版 DNA</span>
+                    )}
+                  </div>
+                  <div className="style-preset-grid">
+                    {VISUAL_STYLE_PRESETS.map((sp) => {
+                      const active = selectedStyleId === sp.id;
+                      return (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          className={`style-preset-card ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            setSelectedStyleId(active ? null : sp.id);
+                            setStyleOpen(false);
+                          }}
+                        >
+                          <div className="sp-thumb" style={{ background: sp.preview.bg }}>
+                            <span className="sp-bar" style={{ background: sp.preview.primary }} />
+                            <span className="sp-title" style={{ color: sp.preview.ink }}>Aa</span>
+                            <div className="sp-cards">
+                              <i style={{ background: sp.preview.surface, borderColor: sp.preview.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.08)' }} />
+                              <i style={{ background: sp.preview.surface, borderColor: sp.preview.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.08)' }} />
+                            </div>
+                            <span className="sp-dot" style={{ background: sp.preview.accent }} />
+                          </div>
+                          <div className="sp-info">
+                            <div className="sp-name">
+                              <b>{sp.name}</b>
+                              <em>{sp.tag}</em>
+                            </div>
+                            <p>{sp.desc}</p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : null}
 

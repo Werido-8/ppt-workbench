@@ -6514,6 +6514,106 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   flex-wrap: wrap;
 }
 
+/* 去 AI 味视觉风格预设浮层（2×3 微缩卡片画廊） */
+.style-preset-popover {
+  width: min(620px, calc(100vw - 48px));
+  padding: 10px 12px 12px !important;
+}
+.style-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.style-preset-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.style-preset-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+}
+.style-preset-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sp-thumb {
+  position: relative;
+  height: 62px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.sp-bar {
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+}
+.sp-title {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+.sp-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.sp-cards i {
+  display: block;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.sp-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+.sp-info {
+  padding: 7px 9px 8px;
+}
+.sp-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+.sp-name b {
+  font-size: 12px;
+  color: var(--text);
+}
+.sp-name em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+}
+.sp-info p {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 /* 首页一屏画廊（零纵向滚动）+ 左右切换箭头 + 抽象无数字胶囊滑块分页器 */
 .home-stage {
   height: calc(100vh - 52px);
