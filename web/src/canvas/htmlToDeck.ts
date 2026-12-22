@@ -260,7 +260,7 @@ function inferPrimaryColor(elements: SlideElement[], fallbackBgHex: string): The
 export async function convertHtmlSlidesToDeck(
   slidesHtml: string,
   headCss: string | undefined,
-  opts: { projectId: string; title: string },
+  opts: { projectId: string; title: string; notes?: string[] },
 ): Promise<Deck> {
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -582,6 +582,7 @@ export async function convertHtmlSlidesToDeck(
         showMaster: false,
         background: { color: bgSolid?.hex ?? 'FFFFFF' },
         elements,
+        ...(opts.notes?.[si]?.trim() ? { notes: opts.notes[si].trim() } : {}),
       });
     }
 

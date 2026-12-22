@@ -1,9 +1,24 @@
+/**
+ * 直出幻灯片三栏专业工作台：
+ * - 完整保留零硬约束多模态直出引擎与中间 1280×720 HTML+CSS+SVG 沙箱画布；
+ * - 顶栏 + 轻量化快捷格式化工具条（实时驱动选中 DOM 样式，支持插文本框/图片）；
+ * - 左侧真实 1:1 缩略图导航（支持切页、上移/下移、复制、删除、AI 重绘本页与追加新页）；
+ * - 中间直出画布 + 悬浮「请描述更改 ↑」气泡 + 底部可拖拽演讲稿栏（随 PPTX 导出）与缩放状态栏；
+ * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type Project } from '../api';
 import { Icon } from '../components/Icons';
+import { ThemeSwitcher } from '../theme';
 import { convertHtmlSlidesToDeck } from '../canvas/htmlToDeck';
-import { buildInteractiveIframeDoc, buildStandaloneExportHtml } from '../canvas/iframeShell';
-import { fmtTime, navigate, toast, toastError } from '../ui';
+import {
+  buildInteractiveIframeDoc,
+  buildSlideThumbDoc,
+  buildStandaloneExportHtml,
+  splitClientSlides,
+  type HtmlSelectedStyle,
+} from '../canvas/iframeShell';
+import { confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
 
 interface SelectedElState {
   slideIndex: number;
@@ -15,6 +30,7 @@ interface SelectedElState {
   slideHtml: string;
   rect: { left: number; top: number; width: number; height: number };
   hasParent: boolean;
+  computedStyle: HtmlSelectedStyle;
 }
 
 interface HistorySnapshot {
@@ -22,6 +38,11 @@ interface HistorySnapshot {
   headCss: string;
   slideCount: number;
 }
+
+type RightTab = 'ai' | 'props' | 'pipeline';
+type ChatScope = 'auto' | 'replace' | 'append' | 'full';
+
+const PRESET_COLORS = ['#0f172a', '#334155', '#64748b', '#ffffff', '#047857', '#0ea5e9', '#2563eb', '#7c3aed', '#e11d48', '#d97706'];
 
 function AttachedChip({ file, onRemove }: { file: File; onRemove: () => void }) {
   const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -41,6 +62,63 @@ function AttachedChip({ file, onRemove }: { file: File; onRemove: () => void }) 
   );
 }
 
+const SlideThumbCard = React.memo(function SlideThumbCard({
+  slideHtml,
+  headCss,
+  index,
+  total,
+  active,
+  disabled,
+  onSelect,
+  onMove,
+  onDuplicate,
+  onRedraw,
+  onDelete,
+}: {
+  slideHtml: string;
+  headCss: string;
+  index: number;
+  total: number;
+  active: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+  onMove: (delta: -1 | 1) => void;
+  onDuplicate: () => void;
+  onRedraw: () => void;
+  onDelete: () => void;
+}) {
+  const srcDoc = useMemo(() => buildSlideThumbDoc(slideHtml, headCss), [slideHtml, headCss]);
+  // 左侧缩略图净宽 168px -> scale = 168 / 1280 = 0.13125
+  const thumbScale = 168 / 1280;
+  return (
+    <div className={`hc-thumb-item ${active ? 'active' : ''}`} onClick={onSelect}>
+      <div className="hc-thumb-num">{String(index + 1).padStart(2, '0')}</div>
+      <div className="hc-thumb-frame">
+        <iframe
+          className="hc-thumb-iframe"
+          title={`第 ${index + 1} 页缩略图`}
+          sandbox=""
+          srcDoc={srcDoc}
+          style={{ transform: `scale(${thumbScale})` }}
+        />
+        <div className="hc-thumb-ops" onClick={(e) => e.stopPropagation()}>
+          <button type="button" disabled={disabled || index === 0} onClick={() => onMove(-1)} title="上移一页">↑</button>
+          <button type="button" disabled={disabled || index === total - 1} onClick={() => onMove(1)} title="下移一页">↓</button>
+          <button type="button" disabled={disabled} onClick={onDuplicate} title="复制本页">
+            <Icon name="copy" size={11} />
+          </button>
+          <button type="button" disabled={disabled} onClick={onRedraw} title="AI 重绘本页">
+            <Icon name="sparkles" size={11} />
+          </button>
+          <button type="button" className="danger" disabled={disabled || total <= 1} onClick={onDelete} title="删除本页">
+            <Icon name="trash" size={11} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<Project | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
@@ -51,14 +129,39 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [headCss, setHeadCss] = useState('');
   const [slideCount, setSlideCount] = useState(0);
   const [currentSlide, setCurrentSlide] = useState(0);
+  const [notes, setNotes] = useState<string[]>([]);
   const [messages, setMessages] = useState<HtmlCanvasMessage[]>([]);
   const [versions, setVersions] = useState<HtmlCanvasVersion[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | undefined>(undefined);
-  const [timelineOpen, setTimelineOpen] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [modelLabel, setModelLabel] = useState<string | null>(null);
 
-  // iframe 重载触发器：仅全量生成或 Undo/Redo 时递增，避免原地改字/热更新闪屏
+  // 右侧三合一面板状态
+  const [rightTab, setRightTab] = useState<RightTab>('ai');
+  const [chatScope, setChatScope] = useState<ChatScope>('auto');
+
+  // 底部演讲者备注栏（可拖拽伸缩）
+  const [notesOpen, setNotesOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('pptw:hcNotesOpen');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [notesHeight, setNotesHeight] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('pptw:hcNotesHeight'));
+      return Number.isFinite(n) && n >= 48 && n <= 260 ? n : 76;
+    } catch {
+      return 76;
+    }
+  });
+
+  // 缩放状态（null = 适应画布）
+  const [zoom, setZoom] = useState<number | null>(null);
+
+  // iframe 重载触发器
   const [docEpoch, setDocEpoch] = useState(0);
   const docHtmlRef = useRef({ html: '', headCss: '' });
   const initSlideRef = useRef(0);
@@ -68,13 +171,14 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
 
-  // 生成流状态（思考过程默认收起，保持画面极简高级）
+  // 生成流状态（思考过程默认收起）
   const [generating, setGenerating] = useState(false);
   const [streamThought, setStreamThought] = useState('');
   const [streamChars, setStreamChars] = useState(0);
   const [showThought, setShowThought] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const thoughtBoxRef = useRef<HTMLPreElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
 
   // 舞台与工具栏状态
   const [darkStage, setDarkStage] = useState(false);
@@ -91,17 +195,35 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [patchFiles, setPatchFiles] = useState<File[]>([]);
   const patchInputRef = useRef<HTMLInputElement>(null);
 
-  // 底部多模态追问输入框
+  // 图片/SVG AI 3组备选替换状态
+  const [aiImgPrompt, setAiImgPrompt] = useState('');
+  const [aiImgLoading, setAiImgLoading] = useState(false);
+  const [aiImgVariants, setAiImgVariants] = useState<{ id: string; url: string; filename: string }[]>([]);
+  const replaceImgFileRef = useRef<HTMLInputElement>(null);
+  const insertImgFileRef = useRef<HTMLInputElement>(null);
+
+  // 右侧 AI 对话输入框
   const [chatInput, setChatInput] = useState('');
   const [chatFiles, setChatFiles] = useState<File[]>([]);
   const chatFileRef = useRef<HTMLInputElement>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
-  const latestStateRef = useRef({ html: '', headCss: '', title: '', slideCount: 1, messages: [] as HtmlCanvasMessage[] });
-  latestStateRef.current = { html, headCss, title, slideCount: Math.max(1, slideCount), messages };
+  const latestStateRef = useRef({
+    html: '',
+    headCss: '',
+    title: '',
+    slideCount: 1,
+    notes: [] as string[],
+    messages: [] as HtmlCanvasMessage[],
+  });
+  latestStateRef.current = { html, headCss, title, slideCount: Math.max(1, slideCount), notes, messages };
+
+  // 拆分当前每页 HTML 供左侧缩略图栏使用
+  const slideHtmlList = useMemo(() => (html ? splitClientSlides(html) : []), [html]);
 
   // 点击外部关闭导出下拉
   useEffect(() => {
@@ -114,28 +236,38 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     return () => document.removeEventListener('mousedown', onDown);
   }, []);
 
-  // 思考区自动跟随最新内容
   useEffect(() => {
     const el = thoughtBoxRef.current;
     if (el && generating) el.scrollTop = el.scrollHeight;
   }, [streamThought, generating]);
 
-  const pushHistory = useCallback((snap: HistorySnapshot) => {
-    setHistory((prev) => {
-      const base = prev.slice(0, historyIdx + 1);
-      const next = [...base, snap].slice(-40);
-      setHistoryIdx(next.length - 1);
-      return next;
-    });
-  }, [historyIdx]);
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el && rightTab === 'ai') el.scrollTop = el.scrollHeight;
+  }, [messages.length, generating, rightTab]);
+
+  const pushHistory = useCallback(
+    (snap: HistorySnapshot) => {
+      setHistory((prev) => {
+        const base = prev.slice(0, historyIdx + 1);
+        const next = [...base, snap].slice(-40);
+        setHistoryIdx(next.length - 1);
+        return next;
+      });
+    },
+    [historyIdx],
+  );
 
   const schedulePersist = useCallback(
     (
       nextHtml: string,
       nextCss: string,
       nextCount: number,
-      nextTitle?: string,
-      recordVersion?: { action: 'patch' | 'restore' | 'generate' | 'append'; prompt: string; summary: string; images?: string[] },
+      opts: {
+        title?: string;
+        notes?: string[];
+        recordVersion?: { action: 'patch' | 'restore' | 'generate' | 'append'; prompt: string; summary: string; images?: string[] };
+      } = {},
     ) => {
       setSavedFlag(false);
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -143,12 +275,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         setSaving(true);
         try {
           const saved = await api.canvasSave(projectId, {
-            title: nextTitle ?? latestStateRef.current.title,
+            title: opts.title ?? latestStateRef.current.title,
             html: nextHtml,
             headCss: nextCss,
             slideCount: nextCount,
+            notes: opts.notes ?? latestStateRef.current.notes,
             messages: latestStateRef.current.messages,
-            ...(recordVersion ? { recordVersion } : {}),
+            ...(opts.recordVersion ? { recordVersion: opts.recordVersion } : {}),
           });
           if (saved.htmlDeck?.versions) setVersions(saved.htmlDeck.versions);
           if (saved.htmlDeck?.activeVersionId) setActiveVersionId(saved.htmlDeck.activeVersionId);
@@ -158,18 +291,18 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         } finally {
           setSaving(false);
         }
-      }, recordVersion ? 80 : 500);
+      }, opts.recordVersion ? 80 : 500);
     },
     [projectId],
   );
 
-  // 加载项目并检查是否从首页自动发起首次直出
+  // 流式直出生成 / 追加 / 定向重绘
   const runGenerate = useCallback(
     async (
       promptText: string,
       opts: { currentHtml?: string; currentHeadCss?: string; extraImageUrls?: string[]; extraFileNames?: string[] } = {},
     ) => {
-      if (!promptText.trim()) return;
+      if (!promptText.trim()) return false;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -212,7 +345,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               completed = true;
               const res = ev.data as HtmlDeckState;
               const nextCss = res.headCss || '';
-              const nextFocus = typeof res.focusSlideIndex === 'number' ? Math.max(0, Math.min((res.slideCount || 1) - 1, res.focusSlideIndex)) : 0;
+              const nextFocus =
+                typeof res.focusSlideIndex === 'number'
+                  ? Math.max(0, Math.min((res.slideCount || 1) - 1, res.focusSlideIndex))
+                  : 0;
               setTitle(res.title || 'AI 直出幻灯片');
               setHtml(res.html);
               setHeadCss(nextCss);
@@ -226,13 +362,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               docHtmlRef.current = { html: res.html, headCss: nextCss };
               setDocEpoch((n) => n + 1);
               setHistory((prev) => {
-                const next = [...prev.slice(0, Math.max(0, prev.length)), { html: res.html, headCss: nextCss, slideCount: res.slideCount || 1 }].slice(-40);
+                const next = [...prev, { html: res.html, headCss: nextCss, slideCount: res.slideCount || 1 }].slice(-40);
                 setHistoryIdx(next.length - 1);
                 return next;
               });
               setSavedFlag(true);
             } else if (ev.type === 'error') {
-              toastError(new Error(ev.message || '直出生成失败'));
+              toastError(new Error(ev.message || '生成失败'));
             }
           },
           ac.signal,
@@ -261,6 +397,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           setHtml(p.htmlDeck.html);
           setHeadCss(css);
           setSlideCount(p.htmlDeck.slideCount || 1);
+          setNotes(p.htmlDeck.notes ?? []);
           setMessages(p.htmlDeck.messages ?? []);
           setVersions(p.htmlDeck.versions ?? []);
           setActiveVersionId(p.htmlDeck.activeVersionId);
@@ -273,7 +410,6 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         }
         setLoadingProject(false);
 
-        // 检查是否有从首页带入的自动直出指令（兼容 React StrictMode 双挂载：不立即删除，待生成真正完成后再清理）
         let autoPayload: { projectId: string; prompt: string; extraImageUrls?: string[]; extraFileNames?: string[] } | null = null;
         try {
           const rawAuto = window.sessionStorage.getItem('pptw:canvasAutoPrompt');
@@ -284,9 +420,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               extraImageUrls?: string[];
               extraFileNames?: string[];
             };
-            if (parsed.projectId === projectId && parsed.prompt) {
-              autoPayload = parsed;
-            }
+            if (parsed.projectId === projectId && parsed.prompt) autoPayload = parsed;
           }
         } catch {
           /* ignore */
@@ -308,7 +442,6 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             }
           });
         } else if (!p.htmlDeck?.html) {
-          // 未从首页携带内容且项目尚未生成过幻灯片，不允许空进画布页，拦截回首页
           toast('请先在首页输入需求或附带参考素材后再开始生成');
           navigate('/');
         }
@@ -326,7 +459,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  // 监听 iframe 内部元素点选、原地编辑与页码同步
+  // 监听 iframe 内部元素点选、样式同步与原地编辑
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== iframeRef.current?.contentWindow) return;
@@ -346,9 +479,25 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           slideHtml: msg.slideHtml ?? '',
           rect: msg.rect ?? { left: 100, top: 100, width: 200, height: 40 },
           hasParent: !!msg.hasParent,
+          computedStyle: msg.computedStyle ?? {
+            fontSize: 16,
+            bold: false,
+            italic: false,
+            underline: false,
+            color: '#0f172a',
+            textAlign: 'left',
+            lineHeight: 1.35,
+            backgroundColor: '',
+            borderRadius: 0,
+            borderWidth: 0,
+            borderColor: '#cbd5e1',
+            opacity: 1,
+            hasShadow: false,
+          },
         });
         setPatchInput('');
         setPatchFiles([]);
+        setAiImgVariants([]);
       } else if (msg.type === 'pptw:rect' && msg.rect) {
         setSelected((prev) => (prev ? { ...prev, rect: msg.rect } : prev));
       } else if (msg.type === 'pptw:clear') {
@@ -361,12 +510,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         pushHistory({ html: msg.slidesHtml, headCss: latestStateRef.current.headCss, slideCount: nextCount });
         const patchMeta = msg.reason === 'patch' ? pendingPatchMetaRef.current : null;
         if (patchMeta) pendingPatchMetaRef.current = null;
-        schedulePersist(
-          msg.slidesHtml,
-          latestStateRef.current.headCss,
-          nextCount,
-          undefined,
-          patchMeta
+        schedulePersist(msg.slidesHtml, latestStateRef.current.headCss, nextCount, {
+          recordVersion: patchMeta
             ? {
                 action: 'patch',
                 prompt: patchMeta.instruction,
@@ -374,14 +519,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 images: patchMeta.images,
               }
             : undefined,
-        );
+        });
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [pushHistory, schedulePersist, slideCount]);
 
-  // 构造稳定 srcDoc（仅 docEpoch 改变时刷新）
   const iframeSrcDoc = useMemo(() => {
     if (!docHtmlRef.current.html) return '';
     return buildInteractiveIframeDoc(docHtmlRef.current.html, docHtmlRef.current.headCss, {
@@ -410,6 +554,91 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     });
   };
 
+  const applyZoom = (nextZoom: number | null) => {
+    setZoom(nextZoom);
+    sendToIframe({ type: 'pptw:set-zoom', zoom: nextZoom });
+  };
+
+  // 实时更新选中元素 CSS 样式
+  const updateElStyle = (patch: Record<string, string | null>) => {
+    if (!selected) return;
+    sendToIframe({ type: 'pptw:update-style', style: patch });
+  };
+
+  // 页面编排（上移/下移/复制/删除）
+  const commitSlidesMutation = (nextSlides: string[], focusIdx: number, versionMeta?: { prompt: string; summary: string }) => {
+    const nextHtml = nextSlides.join('\n\n');
+    const nextCount = nextSlides.length;
+    setHtml(nextHtml);
+    setSlideCount(nextCount);
+    const safeFocus = Math.max(0, Math.min(nextCount - 1, focusIdx));
+    setCurrentSlide(safeFocus);
+    initSlideRef.current = safeFocus;
+    setSelected(null);
+    docHtmlRef.current = { html: nextHtml, headCss };
+    setDocEpoch((n) => n + 1);
+    pushHistory({ html: nextHtml, headCss, slideCount: nextCount });
+    schedulePersist(nextHtml, headCss, nextCount, {
+      recordVersion: versionMeta ? { action: 'patch', ...versionMeta } : undefined,
+    });
+  };
+
+  const handleMoveSlide = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= slideHtmlList.length) return;
+    const next = [...slideHtmlList];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    const nextNotes = [...notes];
+    const [movedNote] = nextNotes.splice(idx, 1);
+    nextNotes.splice(target, 0, movedNote ?? '');
+    setNotes(nextNotes);
+    commitSlidesMutation(next, target);
+  };
+
+  const handleDuplicateSlide = (idx: number) => {
+    if (!slideHtmlList[idx]) return;
+    const next = [...slideHtmlList];
+    next.splice(idx + 1, 0, slideHtmlList[idx]);
+    const nextNotes = [...notes];
+    nextNotes.splice(idx + 1, 0, notes[idx] ?? '');
+    setNotes(nextNotes);
+    commitSlidesMutation(next, idx + 1, { prompt: `复制第 ${idx + 1} 页`, summary: `复制页面 · 共 ${next.length} 页` });
+    toast(`已复制第 ${idx + 1} 页`);
+  };
+
+  const handleDeleteSlide = async (idx: number) => {
+    if (slideHtmlList.length <= 1) return;
+    const ok = await confirmDialog({
+      title: '删除幻灯片',
+      message: `确定删除第 ${idx + 1} 页幻灯片？删除后仍可在「流水线」或撤销栈中恢复。`,
+    });
+    if (!ok) return;
+    const next = slideHtmlList.filter((_, i) => i !== idx);
+    const nextNotes = notes.filter((_, i) => i !== idx);
+    setNotes(nextNotes);
+    commitSlidesMutation(next, Math.min(idx, next.length - 1), {
+      prompt: `删除第 ${idx + 1} 页`,
+      summary: `删除页面 · 共 ${next.length} 页`,
+    });
+    toast(`已删除第 ${idx + 1} 页`);
+  };
+
+  const handleTriggerRedrawSlide = (idx: number) => {
+    goSlide(idx);
+    setRightTab('ai');
+    setChatScope('replace');
+    setChatInput(`第 ${idx + 1} 页重新生成，优化视觉排版与层次`);
+    requestAnimationFrame(() => chatTextareaRef.current?.focus());
+  };
+
+  const handleTriggerAppendSlide = () => {
+    setRightTab('ai');
+    setChatScope('append');
+    setChatInput(`继续生成第 ${slideCount + 1} 页，`);
+    requestAnimationFrame(() => chatTextareaRef.current?.focus());
+  };
+
   // Undo / Redo
   const canUndo = historyIdx > 0;
   const canRedo = historyIdx >= 0 && historyIdx < history.length - 1;
@@ -422,20 +651,18 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setSlideCount(snap.slideCount);
       setSelected(null);
       docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
+      initSlideRef.current = Math.min(currentSlide, Math.max(0, snap.slideCount - 1));
       setDocEpoch((n) => n + 1);
       schedulePersist(snap.html, snap.headCss, snap.slideCount);
     },
-    [schedulePersist],
+    [currentSlide, schedulePersist],
   );
 
   const handleUndo = () => {
-    if (!canUndo) return;
-    applySnapshot(history[historyIdx - 1], historyIdx - 1);
+    if (canUndo) applySnapshot(history[historyIdx - 1], historyIdx - 1);
   };
-
   const handleRedo = () => {
-    if (!canRedo) return;
-    applySnapshot(history[historyIdx + 1], historyIdx + 1);
+    if (canRedo) applySnapshot(history[historyIdx + 1], historyIdx + 1);
   };
 
   // 剪贴板贴图通用处理
@@ -512,12 +739,65 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     }
   };
 
-  // 底部多模态对话提交（加页 / 换风格 / 整份迭代）
-  const submitChatFollowup = async () => {
+  // 插入本地图片到当前画布 / 替换选中图片或 SVG
+  const handleUploadInsertImage = async (files: FileList | null, mode: 'insert' | 'replace') => {
+    if (!files?.length) return;
+    try {
+      const up = await api.uploadFiles(projectId, [files[0]], 'ref');
+      const ok = up.find((x): x is { id: string; filename: string; kind: string; chars: number; url: string } => 'url' in x);
+      if (!ok) {
+        toastError(new Error('图片上传失败'));
+        return;
+      }
+      if (mode === 'replace' && selected) {
+        pendingPatchMetaRef.current = { instruction: `替换「${selected.label}」为本地图片`, label: selected.label, images: [ok.url] };
+        sendToIframe({ type: 'pptw:replace-image', src: ok.url });
+        toast('已替换图片');
+      } else {
+        sendToIframe({ type: 'pptw:insert-el', kind: 'image', src: ok.url, alt: ok.filename });
+        toast('已插入图片到当前页');
+      }
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
+  const handleGenerateImageVariants = async () => {
+    if (!selected || aiImgLoading) return;
+    const prompt = aiImgPrompt.trim() || `为幻灯片「${title}」生成一张精致的高清配图素材，延续当前演示文稿的配色与科技质感`;
+    setAiImgLoading(true);
+    setAiImgVariants([]);
+    try {
+      const r = await api.generateAiImageVariants(projectId, {
+        prompt,
+        count: 3,
+        width: Math.max(256, Math.min(1024, Math.round(selected.rect.width * 2))),
+        height: Math.max(256, Math.min(1024, Math.round(selected.rect.height * 2))),
+        kind: selected.tag === 'i' ? 'icon' : 'illustration',
+      });
+      setAiImgVariants(r.variants);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setAiImgLoading(false);
+    }
+  };
+
+  // 右侧 AI 对话提交
+  const submitChatFollowup = async (overridePrompt?: string) => {
     if (generating) return;
-    const text = chatInput.trim();
-    if (!text && chatFiles.length === 0) return;
-    const effectivePrompt = text || '请结合我新上传的图片与参考资料，更新或补充当前幻灯片内容';
+    const rawText = (overridePrompt ?? chatInput).trim();
+    if (!rawText && chatFiles.length === 0) return;
+
+    // 根据选定作用域自动补齐清晰意图前缀（不加任何样式约束）
+    let effectivePrompt = rawText || '请结合我新上传的图片与参考资料，更新或补充当前幻灯片内容';
+    if (chatScope === 'replace' && !/第\s*\d+\s*页|第[一二三四五六七八九十]+页/.test(effectivePrompt)) {
+      effectivePrompt = `第 ${currentSlide + 1} 页重新生成：${effectivePrompt}`;
+    } else if (chatScope === 'append' && !/追加|继续生成|新增|下一页|第\s*\d+\s*页/.test(effectivePrompt)) {
+      effectivePrompt = `继续生成第 ${slideCount + 1} 页：${effectivePrompt}`;
+    } else if (chatScope === 'full' && !/重做整份|重新生成整份/.test(effectivePrompt)) {
+      effectivePrompt = `重新生成整份幻灯片：${effectivePrompt}`;
+    }
 
     let extraImageUrls: string[] = [];
     let extraFileNames: string[] = [];
@@ -537,7 +817,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         return;
       }
     }
-    setChatInput('');
+    if (!overridePrompt) setChatInput('');
     setChatFiles([]);
     await runGenerate(effectivePrompt, {
       currentHtml: html || undefined,
@@ -547,15 +827,76 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     });
   };
 
-  // 导出动作：1) 转入三栏工作台编辑；2) 导出可编辑 PPTX；3) 导出 PDF；4) 下载独立 HTML
+  // 演讲稿更新与拖拽调高
+  const handleNoteChange = (val: string) => {
+    const next = [...notes];
+    while (next.length <= currentSlide) next.push('');
+    next[currentSlide] = val;
+    setNotes(next);
+    if (html) schedulePersist(html, headCss, slideCount || 1, { notes: next });
+  };
+
+  const toggleNotes = () => {
+    setNotesOpen((v) => {
+      const next = !v;
+      try { localStorage.setItem('pptw:hcNotesOpen', next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  const startResizeNotes = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = notesHeight;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(48, Math.min(260, startH + (startY - ev.clientY)));
+      setNotesHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try { localStorage.setItem('pptw:hcNotesHeight', String(notesHeight)); } catch { /* ignore */ }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // 版本回退
+  const handleRestoreVersion = async (ver: HtmlCanvasVersion) => {
+    if (generating || restoringId) return;
+    setRestoringId(ver.id);
+    try {
+      const res = await api.canvasRestoreVersion(projectId, ver.id);
+      const nextCss = res.htmlDeck.headCss || '';
+      setHtml(res.htmlDeck.html);
+      setHeadCss(nextCss);
+      setSlideCount(res.htmlDeck.slideCount || 1);
+      setActiveVersionId(res.htmlDeck.activeVersionId);
+      if (res.htmlDeck.versions) setVersions(res.htmlDeck.versions);
+      const nextIdx = Math.min(currentSlide, Math.max(0, (res.htmlDeck.slideCount || 1) - 1));
+      setCurrentSlide(nextIdx);
+      initSlideRef.current = nextIdx;
+      setSelected(null);
+      docHtmlRef.current = { html: res.htmlDeck.html, headCss: nextCss };
+      setDocEpoch((n) => n + 1);
+      pushHistory({ html: res.htmlDeck.html, headCss: nextCss, slideCount: res.htmlDeck.slideCount || 1 });
+      toast(`已回退至 V${ver.version}`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  // 导出动作
   const handleTransferToWorkbench = async () => {
     if (!html || exporting) return;
     setExportOpen(false);
     setExporting('workbench');
     try {
-      const deck = await convertHtmlSlidesToDeck(html, headCss, { projectId, title });
+      const deck = await convertHtmlSlidesToDeck(html, headCss, { projectId, title, notes });
       await api.canvasToDeck(projectId, deck);
-      toast('已转换为可编辑画布，正在进入三栏工作台…');
+      toast('已转换为矢量画布，正在打开经典工作台…');
       navigate(`/p/${projectId}`);
     } catch (e) {
       toastError(e);
@@ -569,7 +910,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     setExportOpen(false);
     setExporting('pptx');
     try {
-      const deck = await convertHtmlSlidesToDeck(html, headCss, { projectId, title });
+      const deck = await convertHtmlSlidesToDeck(html, headCss, { projectId, title, notes });
       const { blob, filename, warning } = await api.exportCustomDeckPptx(projectId, deck, title);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -579,7 +920,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      toast(warning ? `已导出 PPTX（提示：${warning}）` : '已导出可编辑 PPTX 文件');
+      toast(warning ? `已导出 PPTX（提示：${warning}）` : '已导出可编辑 PPTX 文件（含演讲者备注）');
     } catch (e) {
       toastError(e);
     } finally {
@@ -614,101 +955,53 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    toast('已下载独立 HTML 演示文稿');
+    toast('已下载独立 HTML 幻灯片');
   };
 
-  // 计算悬浮气泡「请描述更改 ↑」相对舞台的安全位置（加上 iframe 在舞台内的 offsetTop/offsetLeft）
+  // 计算悬浮气泡「请描述更改 ↑」相对舞台的位置
   const popoverPos = useMemo(() => {
     if (!selected || !stageRef.current) return null;
     const sw = stageRef.current.clientWidth || 960;
     const sh = stageRef.current.clientHeight || 560;
     const ox = iframeRef.current?.offsetLeft ?? 0;
     const oy = iframeRef.current?.offsetTop ?? 0;
-    const popW = Math.min(440, sw - 24);
-    const popH = 96;
+    const popW = Math.min(430, sw - 24);
+    const popH = 92;
     const elLeft = ox + selected.rect.left;
     const elTop = oy + selected.rect.top;
-    const rawLeft = elLeft + Math.min(selected.rect.width * 0.15, 100);
+    const rawLeft = elLeft + Math.min(selected.rect.width * 0.15, 90);
     const left = Math.max(12, Math.min(sw - popW - 12, rawLeft));
     const belowTop = elTop + selected.rect.height + 10;
     const top = belowTop + popH <= sh - 8 ? belowTop : Math.max(12, elTop - popH - 10);
     return { left, top, width: popW };
   }, [selected]);
 
-  const handleRestoreVersion = async (ver: HtmlCanvasVersion) => {
-    if (generating || restoringId) return;
-    setRestoringId(ver.id);
-    try {
-      const res = await api.canvasRestoreVersion(projectId, ver.id);
-      const nextCss = res.htmlDeck.headCss || '';
-      setHtml(res.htmlDeck.html);
-      setHeadCss(nextCss);
-      setSlideCount(res.htmlDeck.slideCount || 1);
-      setActiveVersionId(res.htmlDeck.activeVersionId);
-      if (res.htmlDeck.versions) setVersions(res.htmlDeck.versions);
-      const nextIdx = Math.min(currentSlide, Math.max(0, (res.htmlDeck.slideCount || 1) - 1));
-      setCurrentSlide(nextIdx);
-      initSlideRef.current = nextIdx;
-      setSelected(null);
-      docHtmlRef.current = { html: res.htmlDeck.html, headCss: nextCss };
-      setDocEpoch((n) => n + 1);
-      pushHistory({ html: res.htmlDeck.html, headCss: nextCss, slideCount: res.htmlDeck.slideCount || 1 });
-      toast(`已回退至 V${ver.version}`);
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setRestoringId(null);
-    }
-  };
-
-  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
-  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
-
   if (loadingProject) {
     return (
-      <div className="hc-page">
-        <div className="hc-card">
-          <div className="hc-shimmer-stage">
-            <div className="hc-shimmer-pill">正在加载直出画布…</div>
-          </div>
+      <div className="hc-wb-shell">
+        <div className="hc-aurora-stage" style={{ minHeight: '100vh' }}>
+          <div className="hc-aurora-sweep" />
+          <div className="hc-loader-pill">正在加载工作台…</div>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className={`hc-page ${fullscreen ? 'is-fullscreen' : ''}`}>
-      {/* 顶部对话摘要条（复刻 Gemini 居中对话流提示） */}
-      {!fullscreen && (lastUserMsg || generating) ? (
-        <div className="hc-convo-strip">
-          {lastUserMsg ? (
-            <div className="hc-user-row">
-              {lastUserMsg.images?.length ? (
-                <div className="hc-user-thumbs">
-                  {lastUserMsg.images.map((u, idx) => (
-                    <img key={idx} src={u} alt="参考图" />
-                  ))}
-                </div>
-              ) : null}
-              <div className="hc-user-bubble">{lastUserMsg.content}</div>
-            </div>
-          ) : null}
-          <div className="hc-ai-line">
-            {generating
-              ? '正在根据您提供的内容与视觉结构，雕琢可编辑的演示幻灯片…'
-              : lastAssistantMsg?.content || null}
-          </div>
-        </div>
-      ) : null}
+  const cs = selected?.computedStyle;
+  const curNote = notes[currentSlide] ?? '';
 
-      {/* 主画布 + 可展开的创作流水线版本面板 */}
-      <div className={`hc-workspace ${timelineOpen && !fullscreen ? 'with-timeline' : ''}`}>
-      {/* 中央主预览与编辑卡片（1:1 对标 Gemini Canvas 卡片） */}
-      <div className={`hc-card ${darkStage ? 'dark-stage' : ''}`}>
-        <div className="hc-card-head">
-          <div className="hc-head-left">
-            <span className="hc-brand-dots" aria-hidden="true">
-              <i /><i /><i />
+  return (
+    <div className={`hc-wb-shell ${fullscreen ? 'is-fullscreen' : ''}`}>
+      {/* ---------------- 顶部工作台主栏 ---------------- */}
+      {!fullscreen ? (
+        <header className="hc-wb-topbar">
+          <div className="hc-wb-top-left">
+            <button type="button" className="btn ghost sm" onClick={() => navigate('/')} title="返回项目画廊">
+              <Icon name="arrowLeft" size={14} />
+              项目
+            </button>
+            <span className="hc-wb-mark">
+              <Icon name="workbenchMark" size={16} />
             </span>
             {editingTitle ? (
               <input
@@ -718,70 +1011,59 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 onChange={(e) => setTitle(e.target.value)}
                 onBlur={() => {
                   setEditingTitle(false);
-                  if (html) schedulePersist(html, headCss, slideCount || 1, title);
+                  if (html) schedulePersist(html, headCss, slideCount || 1, { title });
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     setEditingTitle(false);
-                    if (html) schedulePersist(html, headCss, slideCount || 1, title);
+                    if (html) schedulePersist(html, headCss, slideCount || 1, { title });
                   }
                 }}
               />
             ) : (
-              <button type="button" className="hc-title-btn" onClick={() => setEditingTitle(true)} title="点击修改标题">
+              <button type="button" className="hc-title-btn" onClick={() => setEditingTitle(true)} title="点击重命名">
                 {title}
               </button>
             )}
+            <span className={`hc-wb-save-pill ${saving ? 'saving' : savedFlag ? 'saved' : ''}`}>
+              <i />
+              {saving ? '保存中…' : savedFlag ? '已保存' : '未保存'}
+            </span>
             {modelLabel ? <span className="hc-model-chip">{modelLabel}</span> : null}
           </div>
 
-          <div className="hc-head-right">
-            <span className={`hc-save-dot ${saving ? 'saving' : savedFlag ? 'saved' : ''}`} title={saving ? '保存中…' : savedFlag ? '已保存至本地项目' : '有未保存修改'}>
-              <Icon name={saving ? 'loader' : 'check'} size={14} />
-            </span>
-
-            <button
-              type="button"
-              className={`hc-pipeline-btn ${timelineOpen ? 'active' : ''}`}
-              onClick={() => setTimelineOpen((v) => !v)}
-              title="查看创作流水线与历史版本回退"
-            >
-              <Icon name="history" size={14} />
-              <span>流水线{versions.length ? ` (${versions.length})` : ''}</span>
-            </button>
-
+          <div className="hc-wb-top-right">
             <button type="button" className="hc-icon-btn" onClick={handleUndo} disabled={!canUndo || generating} title="撤销">
               <Icon name="undo" size={16} />
             </button>
             <button type="button" className="hc-icon-btn" onClick={handleRedo} disabled={!canRedo || generating} title="重做">
               <Icon name="redo" size={16} />
             </button>
+            <span className="hc-top-sep" />
+            <ThemeSwitcher variant="pill" />
+            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => setFullscreen(true)} title="全屏演示">
+              <Icon name="play" size={13} />
+              演示
+            </button>
 
             <div className="hc-export-wrap" ref={exportWrapRef}>
               <button
                 type="button"
-                className="hc-export-btn"
+                className="btn primary sm"
                 disabled={!html || generating || !!exporting}
                 onClick={() => setExportOpen((o) => !o)}
               >
-                <Icon name="download" size={15} />
-                <span>{exporting === 'pptx' ? '转换 PPTX…' : exporting === 'workbench' ? '转换画布…' : '导出'}</span>
-                <Icon name="chevronDown" size={13} />
+                <Icon name="download" size={14} />
+                {exporting === 'pptx' ? '转换 PPTX…' : exporting === 'workbench' ? '转换中…' : '导出'}
+                <Icon name="chevronDown" size={12} />
               </button>
               {exportOpen ? (
                 <div className="hc-export-menu">
-                  <button type="button" onClick={handleTransferToWorkbench}>
-                    <Icon name="sliders" size={15} />
-                    <div>
-                      <b>转入三栏工作台编辑</b>
-                      <span>转为矢量画布，使用 Ribbon 工具栏与演讲稿精编</span>
-                    </div>
-                  </button>
                   <button type="button" onClick={handleExportPptx}>
                     <Icon name="slides" size={15} />
                     <div>
                       <b>PPTX（可编辑演示文稿）</b>
-                      <span>提取文字、卡片与高清 SVG 贴图，WPS/Office 可编辑</span>
+                      <span>提取文字、卡片、演讲稿与高清 SVG 贴图</span>
                     </div>
                   </button>
                   <button type="button" onClick={handleExportPdf}>
@@ -798,347 +1080,889 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                       <span>单文件离线可演示，保留动效与翻页</span>
                     </div>
                   </button>
+                  <button type="button" onClick={handleTransferToWorkbench}>
+                    <Icon name="sliders" size={15} />
+                    <div>
+                      <b>转入经典矢量工作台</b>
+                      <span>将页面转为独立矢量对象做深度拖拽精排</span>
+                    </div>
+                  </button>
                 </div>
               ) : null}
             </div>
+          </div>
+        </header>
+      ) : null}
 
+      {/* ---------------- 轻量化快捷格式化工具条（实时操控选中元素） ---------------- */}
+      {!fullscreen ? (
+        <div className="hc-wb-ribbon">
+          <div className="hc-rib-group">
+            <button type="button" className="hc-rib-btn" disabled={!html || generating} onClick={() => sendToIframe({ type: 'pptw:insert-el', kind: 'text' })} title="向当前页插入可编辑文本框">
+              <Icon name="type" size={14} />
+              <span>文本框</span>
+            </button>
+            <button type="button" className="hc-rib-btn" disabled={!html || generating} onClick={() => insertImgFileRef.current?.click()} title="向当前页插入本地图片">
+              <Icon name="image" size={14} />
+              <span>插入图片</span>
+            </button>
+            <input
+              ref={insertImgFileRef}
+              type="file"
+              hidden
+              accept="image/*"
+              onChange={(e) => {
+                void handleUploadInsertImage(e.target.files, 'insert');
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          <span className="hc-rib-sep" />
+
+          <div className="hc-rib-group">
             <button
               type="button"
-              className="hc-icon-btn"
-              onClick={() => setFullscreen((f) => !f)}
-              title={fullscreen ? '退出全屏' : '全屏预览'}
+              className="hc-rib-ico"
+              disabled={!selected || !cs}
+              onClick={() => cs && updateElStyle({ fontSize: `${Math.max(10, cs.fontSize - 2)}px` })}
+              title="缩小字号"
             >
-              <Icon name={fullscreen ? 'minimize' : 'maximize'} size={16} />
+              A-
             </button>
-            <button type="button" className="hc-icon-btn" onClick={() => navigate('/')} title="关闭并返回首页">
-              <Icon name="x" size={16} />
+            <span className="hc-rib-val">{cs ? `${cs.fontSize}px` : '—'}</span>
+            <button
+              type="button"
+              className="hc-rib-ico"
+              disabled={!selected || !cs}
+              onClick={() => cs && updateElStyle({ fontSize: `${Math.min(72, cs.fontSize + 2)}px` })}
+              title="增大字号"
+            >
+              A+
+            </button>
+            <button
+              type="button"
+              className={`hc-rib-ico ${cs?.bold ? 'active' : ''}`}
+              disabled={!selected || !cs}
+              onClick={() => cs && updateElStyle({ fontWeight: cs.bold ? '400' : '700' })}
+              title="加粗"
+            >
+              <b>B</b>
+            </button>
+            <button
+              type="button"
+              className={`hc-rib-ico ${cs?.italic ? 'active' : ''}`}
+              disabled={!selected || !cs}
+              onClick={() => cs && updateElStyle({ fontStyle: cs.italic ? 'normal' : 'italic' })}
+              title="斜体"
+            >
+              <i>I</i>
+            </button>
+            <button
+              type="button"
+              className={`hc-rib-ico ${cs?.underline ? 'active' : ''}`}
+              disabled={!selected || !cs}
+              onClick={() => cs && updateElStyle({ textDecoration: cs.underline ? 'none' : 'underline' })}
+              title="下划线"
+            >
+              <u>U</u>
+            </button>
+            <label className={`hc-rib-color ${!selected ? 'disabled' : ''}`} title="文字颜色">
+              <span>A</span>
+              <i style={{ background: cs?.color || '#0f172a' }} />
+              <input
+                type="color"
+                disabled={!selected}
+                value={cs?.color || '#0f172a'}
+                onChange={(e) => updateElStyle({ color: e.target.value })}
+              />
+            </label>
+            <label className={`hc-rib-color ${!selected ? 'disabled' : ''}`} title="背景填充色">
+              <Icon name="palette" size={13} />
+              <i style={{ background: cs?.backgroundColor || '#ffffff' }} />
+              <input
+                type="color"
+                disabled={!selected}
+                value={cs?.backgroundColor || '#ffffff'}
+                onChange={(e) => updateElStyle({ backgroundColor: e.target.value })}
+              />
+            </label>
+          </div>
+
+          <span className="hc-rib-sep" />
+
+          <div className="hc-rib-group">
+            {(['left', 'center', 'right'] as const).map((al) => (
+              <button
+                key={al}
+                type="button"
+                className={`hc-rib-ico ${cs?.textAlign === al ? 'active' : ''}`}
+                disabled={!selected || !cs}
+                onClick={() => updateElStyle({ textAlign: al })}
+                title={al === 'left' ? '左对齐' : al === 'center' ? '居中对齐' : '右对齐'}
+              >
+                {al === 'left' ? '≡' : al === 'center' ? '≣' : '≢'}
+              </button>
+            ))}
+          </div>
+
+          <span className="hc-rib-sep" />
+
+          <div className="hc-rib-group">
+            <button
+              type="button"
+              className="hc-rib-btn"
+              disabled={!selected?.hasParent}
+              onClick={() => sendToIframe({ type: 'pptw:select-parent' })}
+              title="选中外层卡片容器"
+            >
+              ↑ 选外层
+            </button>
+            <button
+              type="button"
+              className="hc-rib-btn"
+              disabled={!selected}
+              onClick={() => sendToIframe({ type: 'pptw:duplicate-el' })}
+              title="复制选中元素"
+            >
+              <Icon name="copy" size={13} />
+              <span>复制</span>
+            </button>
+            <button
+              type="button"
+              className="hc-rib-btn danger"
+              disabled={!selected}
+              onClick={() => sendToIframe({ type: 'pptw:delete-el' })}
+              title="删除选中元素"
+            >
+              <Icon name="trash" size={13} />
+              <span>删除</span>
             </button>
           </div>
-        </div>
 
-        {/* 幻灯片舞台区 */}
-        <div className="hc-stage" ref={stageRef}>
-          {/* 顶部悬浮翻页 + 明暗切换（与截图 4 一致） */}
-          {html && !generating ? (
-            <div className="hc-stage-bar">
+          <span style={{ flex: 1 }} />
+          {selected ? (
+            <button
+              type="button"
+              className="hc-rib-selected-pill"
+              onClick={() => setRightTab('props')}
+              title="在右侧属性面板精调样式"
+            >
+              已选：{selected.label} · 调属性 →
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* ---------------- 主体三栏工作区 ---------------- */}
+      <div className="hc-wb-body">
+        {/* 左侧：真实 1:1 幻灯片缩略图导航 */}
+        {!fullscreen ? (
+          <aside className="hc-wb-left" aria-label="幻灯片列表">
+            <div className="hc-left-head">
+              <Icon name="slides" size={13} />
+              <span>幻灯片</span>
+              <span className="hc-left-cnt">{Math.max(0, slideHtmlList.length)}</span>
+            </div>
+            <div className="hc-left-list">
+              {slideHtmlList.map((sHtml, idx) => (
+                <SlideThumbCard
+                  key={`${idx}-${sHtml.length}`}
+                  slideHtml={sHtml}
+                  headCss={headCss}
+                  index={idx}
+                  total={slideHtmlList.length}
+                  active={idx === currentSlide}
+                  disabled={generating}
+                  onSelect={() => goSlide(idx)}
+                  onMove={(d) => handleMoveSlide(idx, d)}
+                  onDuplicate={() => handleDuplicateSlide(idx)}
+                  onRedraw={() => handleTriggerRedrawSlide(idx)}
+                  onDelete={() => void handleDeleteSlide(idx)}
+                />
+              ))}
+              <button
+                type="button"
+                className="hc-left-add"
+                disabled={generating}
+                onClick={handleTriggerAppendSlide}
+              >
+                <Icon name="plus" size={15} />
+                <span>AI 追加新页</span>
+              </button>
+            </div>
+          </aside>
+        ) : null}
+
+        {/* 中间：原汁原味 HTML 直出画布（不动） + 可拖拽演讲稿 + 底部状态栏 */}
+        <main className={`hc-wb-center ${darkStage ? 'dark-stage' : ''}`}>
+          {fullscreen ? (
+            <div className="hc-fs-bar">
               <div className="hc-pager-pill">
-                <button type="button" disabled={currentSlide <= 0} onClick={() => goSlide(currentSlide - 1)} title="上一页">
+                <button type="button" disabled={currentSlide <= 0} onClick={() => goSlide(currentSlide - 1)}>
                   <Icon name="chevronLeft" size={15} />
                 </button>
-                <span>{currentSlide + 1} of {Math.max(1, slideCount)}</span>
-                <button type="button" disabled={currentSlide >= slideCount - 1} onClick={() => goSlide(currentSlide + 1)} title="下一页">
+                <span>{currentSlide + 1} / {Math.max(1, slideCount)}</span>
+                <button type="button" disabled={currentSlide >= slideCount - 1} onClick={() => goSlide(currentSlide + 1)}>
                   <Icon name="chevronRight" size={15} />
                 </button>
               </div>
-              <button type="button" className="hc-theme-fab" onClick={toggleDarkStage} title={darkStage ? '浅色舞台' : '深色舞台'}>
-                <Icon name={darkStage ? 'sun' : 'moon'} size={15} />
+              <button type="button" className="btn sm" onClick={() => setFullscreen(false)}>
+                <Icon name="minimize" size={14} />
+                退出全屏
               </button>
             </div>
           ) : null}
 
-          {/* 生成中：Gemini 级极光流光骨架 + 弹性跃动光球 Loading + 默认收起的思考过程 */}
-          {generating ? (
-            <div className="hc-aurora-stage">
-              <div className="hc-aurora-sweep" aria-hidden="true" />
-              <div className="hc-aurora-skeleton" aria-hidden="true">
-                <div className="sk-row sk-top">
-                  <div className="sk-col-lg">
-                    <span className="sk-bar w30" />
-                    <span className="sk-bar h26 w75" />
-                    <span className="sk-bar w90" />
+          <div
+            className="hc-wb-stage"
+            ref={stageRef}
+            onWheel={(e) => {
+              // 在舞台空白边缘滚轮上下翻页
+              if (e.target === stageRef.current && Math.abs(e.deltaY) > 24 && slideCount > 1) {
+                if (e.deltaY > 0 && currentSlide < slideCount - 1) goSlide(currentSlide + 1);
+                else if (e.deltaY < 0 && currentSlide > 0) goSlide(currentSlide - 1);
+              }
+            }}
+          >
+            {generating ? (
+              <div className="hc-aurora-stage">
+                <div className="hc-aurora-sweep" aria-hidden="true" />
+                <div className="hc-aurora-skeleton" aria-hidden="true">
+                  <div className="sk-row sk-top">
+                    <div className="sk-col-lg">
+                      <span className="sk-bar w30" />
+                      <span className="sk-bar h26 w75" />
+                      <span className="sk-bar w90" />
+                    </div>
+                    <div className="sk-col-sm">
+                      <span className="sk-bar w55" />
+                      <span className="sk-bar w85" />
+                      <span className="sk-bar w70" />
+                    </div>
                   </div>
-                  <div className="sk-col-sm">
-                    <span className="sk-bar w55" />
-                    <span className="sk-bar w85" />
-                    <span className="sk-bar w70" />
+                  <div className="sk-row sk-mid">
+                    <div className="sk-card" />
+                    <div className="sk-card" />
+                    <div className="sk-card" />
+                  </div>
+                  <div className="sk-row sk-foot">
+                    <span className="sk-bar h16 w65" />
                   </div>
                 </div>
-                <div className="sk-row sk-mid">
-                  <div className="sk-card" />
-                  <div className="sk-card" />
-                  <div className="sk-card" />
-                </div>
-                <div className="sk-row sk-foot">
-                  <span className="sk-bar h16 w65" />
-                </div>
-              </div>
 
-              <div className="hc-loader-center">
-                <div className="hc-draft-loader" aria-hidden="true">
-                  <svg className="hc-draft-svg" viewBox="0 0 128 84" width="128" height="84" fill="none">
-                    <defs>
-                      <linearGradient id="hcDraftFrame" x1="0" y1="0" x2="128" y2="84" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-                        <stop offset="100%" stopColor="#F1F5F9" stopOpacity="0.88" />
-                      </linearGradient>
-                      <linearGradient id="hcDraftAccent" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" stopColor="#0F766E" />
-                        <stop offset="100%" stopColor="#2563EB" />
-                      </linearGradient>
-                    </defs>
-                    {/* 16:9 精致毛玻璃幻灯片底板 */}
-                    <rect x="6" y="6" width="116" height="72" rx="10" fill="url(#hcDraftFrame)" stroke="rgba(15,23,42,0.12)" strokeWidth="1.2" />
-                    {/* 顶部逐笔绘出的标题条 */}
-                    <rect className="dl-title" x="16" y="16" width="48" height="5.5" rx="2.75" fill="#0F172A" opacity="0.82" />
-                    <rect className="dl-sub" x="16" y="25" width="32" height="3" rx="1.5" fill="#64748B" opacity="0.5" />
-                    {/* 左侧动态生长柱状图卡片 */}
-                    <rect x="16" y="34" width="44" height="34" rx="5" fill="#F8FAFC" stroke="rgba(15,23,42,0.08)" strokeWidth="1" />
-                    <rect className="dl-bar b1" x="23" y="52" width="6" height="11" rx="2" fill="#94A3B8" opacity="0.55" />
-                    <rect className="dl-bar b2" x="33" y="45" width="6" height="18" rx="2" fill="url(#hcDraftAccent)" opacity="0.82" />
-                    <rect className="dl-bar b3" x="43" y="40" width="6" height="23" rx="2" fill="#0F766E" />
-                    {/* 右侧结构化卡片流 */}
-                    <rect className="dl-card c1" x="66" y="34" width="46" height="15" rx="4.5" fill="#EFF6FF" stroke="rgba(37,99,235,0.22)" strokeWidth="1" />
-                    <rect className="dl-card c2" x="66" y="53" width="46" height="15" rx="4.5" fill="#ECFDF5" stroke="rgba(15,118,110,0.22)" strokeWidth="1" />
-                    {/* 精致扫光绘制线 + 笔尖星芒 */}
-                    <line className="dl-scan" x1="16" y1="12" x2="16" y2="72" stroke="url(#hcDraftAccent)" strokeWidth="1.4" strokeLinecap="round" opacity="0.65" />
-                    <g className="dl-spark">
-                      <path d="M0 -5 L1.4 -1.4 L5 0 L1.4 1.4 L0 5 L-1.4 1.4 L-5 0 L-1.4 -1.4 Z" fill="url(#hcDraftAccent)" />
-                    </g>
-                  </svg>
-                </div>
-                <div className="hc-loader-pill">
-                  <span>
-                    {streamChars > 0
-                      ? '正在雕琢幻灯片视觉与布局…'
-                      : streamThought
-                        ? '正在构思画面结构与细节…'
-                        : '正在解析参考资料并启动创作…'}
-                  </span>
-                  {streamThought ? (
+                <div className="hc-loader-center">
+                  <div className="hc-draft-loader" aria-hidden="true">
+                    <svg className="hc-draft-svg" viewBox="0 0 128 84" width="128" height="84" fill="none">
+                      <defs>
+                        <linearGradient id="hcDraftFrame" x1="0" y1="0" x2="128" y2="84" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
+                          <stop offset="100%" stopColor="#F1F5F9" stopOpacity="0.88" />
+                        </linearGradient>
+                        <linearGradient id="hcDraftAccent" x1="0" y1="0" x2="1" y2="1">
+                          <stop offset="0%" stopColor="#0F766E" />
+                          <stop offset="100%" stopColor="#2563EB" />
+                        </linearGradient>
+                      </defs>
+                      <rect x="6" y="6" width="116" height="72" rx="10" fill="url(#hcDraftFrame)" stroke="rgba(15,23,42,0.12)" strokeWidth="1.2" />
+                      <rect className="dl-title" x="16" y="16" width="48" height="5.5" rx="2.75" fill="#0F172A" opacity="0.82" />
+                      <rect className="dl-sub" x="16" y="25" width="32" height="3" rx="1.5" fill="#64748B" opacity="0.5" />
+                      <rect x="16" y="34" width="44" height="34" rx="5" fill="#F8FAFC" stroke="rgba(15,23,42,0.08)" strokeWidth="1" />
+                      <rect className="dl-bar b1" x="23" y="52" width="6" height="11" rx="2" fill="#94A3B8" opacity="0.55" />
+                      <rect className="dl-bar b2" x="33" y="45" width="6" height="18" rx="2" fill="url(#hcDraftAccent)" opacity="0.82" />
+                      <rect className="dl-bar b3" x="43" y="40" width="6" height="23" rx="2" fill="#0F766E" />
+                      <rect className="dl-card c1" x="66" y="34" width="46" height="15" rx="4.5" fill="#EFF6FF" stroke="rgba(37,99,235,0.22)" strokeWidth="1" />
+                      <rect className="dl-card c2" x="66" y="53" width="46" height="15" rx="4.5" fill="#ECFDF5" stroke="rgba(15,118,110,0.22)" strokeWidth="1" />
+                      <line className="dl-scan" x1="16" y1="12" x2="16" y2="72" stroke="url(#hcDraftAccent)" strokeWidth="1.4" strokeLinecap="round" opacity="0.65" />
+                      <g className="dl-spark">
+                        <path d="M0 -5 L1.4 -1.4 L5 0 L1.4 1.4 L0 5 L-1.4 1.4 L-5 0 L-1.4 -1.4 Z" fill="url(#hcDraftAccent)" />
+                      </g>
+                    </svg>
+                  </div>
+                  <div className="hc-loader-pill">
+                    <span>
+                      {streamChars > 0
+                        ? '正在雕琢幻灯片视觉与布局…'
+                        : streamThought
+                          ? '正在构思画面结构与细节…'
+                          : '正在解析参考资料并启动创作…'}
+                    </span>
+                    {streamThought ? (
+                      <button type="button" className="hc-thought-toggle" onClick={() => setShowThought((v) => !v)}>
+                        {showThought ? '收起思考' : '查看思考'}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="hc-thought-toggle"
-                      onClick={() => setShowThought((v) => !v)}
+                      className="hc-stop-btn"
+                      onClick={() => {
+                        abortRef.current?.abort();
+                        setGenerating(false);
+                        toast('已中止本次生成');
+                      }}
                     >
-                      {showThought ? '收起思考' : '查看思考'}
+                      停止
                     </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="hc-stop-btn"
-                    onClick={() => {
-                      abortRef.current?.abort();
-                      setGenerating(false);
-                      toast('已中止本次生成');
-                    }}
-                  >
-                    停止
-                  </button>
-                </div>
-                {streamThought && showThought ? (
-                  <div className="hc-thought-card">
-                    <pre ref={thoughtBoxRef} className="hc-thought-body">{streamThought}</pre>
                   </div>
-                ) : null}
+                  {streamThought && showThought ? (
+                    <div className="hc-thought-card">
+                      <pre ref={thoughtBoxRef} className="hc-thought-body">{streamThought}</pre>
+                    </div>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          ) : html ? (
-            <iframe
-              ref={iframeRef}
-              className="hc-iframe"
-              title={title}
-              sandbox="allow-scripts allow-same-origin"
-              srcDoc={iframeSrcDoc}
-            />
-          ) : (
-            <div className="hc-shimmer-stage">
-              <div className="hc-shimmer-pill">准备演示画布…</div>
-            </div>
-          )}
+            ) : html ? (
+              <iframe
+                ref={iframeRef}
+                className="hc-iframe"
+                title={title}
+                sandbox="allow-scripts allow-same-origin"
+                srcDoc={iframeSrcDoc}
+              />
+            ) : (
+              <div className="hc-aurora-stage">
+                <div className="hc-aurora-sweep" />
+                <div className="hc-loader-pill">准备演示画布…</div>
+              </div>
+            )}
 
-          {/* 选中任意元素后弹出的「请描述更改 ↑」悬浮气泡（1:1 对标截图 4 并支持所有元素） */}
-          {selected && popoverPos && !generating ? (
-            <div
-              className="hc-patch-popover"
-              style={{ left: popoverPos.left, top: popoverPos.top, width: popoverPos.width }}
-              onMouseDown={(e) => e.stopPropagation()}
-            >
-              <div className="hc-patch-meta">
-                <span className="hc-patch-tag">{selected.label}</span>
-                <span style={{ flex: 1 }} />
-                <div className="hc-patch-actions">
-                  {selected.hasParent ? (
+            {/* 选中任意元素后弹出的「请描述更改 ↑」悬浮气泡（保持原体验不变） */}
+            {selected && popoverPos && !generating && !fullscreen ? (
+              <div
+                className="hc-patch-popover"
+                style={{ left: popoverPos.left, top: popoverPos.top, width: popoverPos.width }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <div className="hc-patch-meta">
+                  <span className="hc-patch-tag">{selected.label}</span>
+                  <span style={{ flex: 1 }} />
+                  <div className="hc-patch-actions">
+                    {selected.hasParent ? (
+                      <button
+                        type="button"
+                        className="hc-patch-mini-btn"
+                        onClick={() => sendToIframe({ type: 'pptw:select-parent' })}
+                        title="向上选中外层卡片/容器"
+                      >
+                        ↑ 选外层
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="hc-patch-mini-btn"
-                      onClick={() => sendToIframe({ type: 'pptw:select-parent' })}
-                      title="向上选中外层卡片/容器"
+                      onClick={() => setRightTab('props')}
+                      title="在右侧调样式"
                     >
-                      ↑ 选外层
+                      调属性
                     </button>
-                  ) : null}
+                    <button
+                      type="button"
+                      className="hc-patch-mini-btn"
+                      onClick={() => {
+                        setSelected(null);
+                        sendToIframe({ type: 'pptw:clear-select' });
+                      }}
+                      title="关闭"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+                {patchFiles.length > 0 ? (
+                  <div className="hc-patch-files">
+                    {patchFiles.map((f, i) => (
+                      <AttachedChip key={`${f.name}-${i}`} file={f} onRemove={() => setPatchFiles((p) => p.filter((_, idx) => idx !== i))} />
+                    ))}
+                  </div>
+                ) : null}
+                <div className="hc-patch-bar">
+                  <input
+                    ref={patchInputRef}
+                    value={patchInput}
+                    disabled={patching}
+                    onChange={(e) => setPatchInput(e.target.value)}
+                    onPaste={(e) => extractPastedFiles(e, (fs) => setPatchFiles((p) => [...p, ...fs]))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void submitElementPatch();
+                      } else if (e.key === 'Escape') {
+                        setSelected(null);
+                        sendToIframe({ type: 'pptw:clear-select' });
+                      }
+                    }}
+                    placeholder="请描述更改"
+                  />
                   <button
                     type="button"
-                    className="hc-patch-mini-btn"
-                    onClick={() => {
-                      setSelected(null);
-                      sendToIframe({ type: 'pptw:clear-select' });
-                    }}
-                    title="关闭"
+                    className="hc-send-circle"
+                    disabled={patching || !patchInput.trim()}
+                    onClick={() => void submitElementPatch()}
+                    title="发送局部修改"
                   >
-                    ✕
+                    {patching ? <Icon name="loader" size={15} /> : <Icon name="arrowUp" size={16} />}
                   </button>
                 </div>
               </div>
-              {patchFiles.length > 0 ? (
-                <div className="hc-patch-files">
-                  {patchFiles.map((f, i) => (
-                    <AttachedChip key={`${f.name}-${i}`} file={f} onRemove={() => setPatchFiles((p) => p.filter((_, idx) => idx !== i))} />
-                  ))}
-                </div>
-              ) : null}
-              <div className="hc-patch-bar">
-                <input
-                  ref={patchInputRef}
-                  value={patchInput}
-                  disabled={patching}
-                  onChange={(e) => setPatchInput(e.target.value)}
-                  onPaste={(e) => extractPastedFiles(e, (fs) => setPatchFiles((p) => [...p, ...fs]))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void submitElementPatch();
-                    } else if (e.key === 'Escape') {
-                      setSelected(null);
-                      sendToIframe({ type: 'pptw:clear-select' });
-                    }
-                  }}
-                  placeholder="请描述更改"
-                />
-                <button
-                  type="button"
-                  className="hc-send-circle"
-                  disabled={patching || !patchInput.trim()}
-                  onClick={() => void submitElementPatch()}
-                  title="发送局部修改"
-                >
-                  {patching ? <Icon name="loader" size={15} /> : <Icon name="arrowUp" size={16} />}
+            ) : null}
+          </div>
+
+          {/* 底部可拖拽演讲者备注栏（导出 PPTX 自动写入） */}
+          {!fullscreen && notesOpen ? (
+            <div className="hc-wb-notes" style={{ height: notesHeight }}>
+              <div className="hc-notes-drag" onMouseDown={startResizeNotes} title="拖拽调整演讲稿高度" />
+              <textarea
+                value={curNote}
+                onChange={(e) => handleNoteChange(e.target.value)}
+                placeholder={`第 ${currentSlide + 1} 页演讲者备注（导出 PPTX 时自动写入 WPS / PowerPoint 备注区）…`}
+              />
+            </div>
+          ) : null}
+
+          {/* 底部状态栏 */}
+          {!fullscreen ? (
+            <footer className="hc-wb-status">
+              <div className="hc-st-left">
+                <span>幻灯片 {Math.min(currentSlide + 1, Math.max(1, slideCount))} / {Math.max(1, slideCount)}</span>
+                <button type="button" className="hc-st-btn" disabled={currentSlide <= 0} onClick={() => goSlide(currentSlide - 1)}>
+                  <Icon name="chevronLeft" size={13} />
+                </button>
+                <button type="button" className="hc-st-btn" disabled={currentSlide >= slideCount - 1} onClick={() => goSlide(currentSlide + 1)}>
+                  <Icon name="chevronRight" size={13} />
                 </button>
               </div>
-            </div>
+              <div className="hc-st-right">
+                <button type="button" className={`hc-st-pill ${notesOpen ? 'active' : ''}`} onClick={toggleNotes}>
+                  <Icon name="fileText" size={12} />
+                  备注{curNote.trim() ? ` (${curNote.trim().length}字)` : ''}
+                </button>
+                <button type="button" className="hc-st-btn" onClick={toggleDarkStage} title={darkStage ? '浅色舞台' : '深色舞台'}>
+                  <Icon name={darkStage ? 'sun' : 'moon'} size={13} />
+                </button>
+                <button type="button" className="hc-st-btn" onClick={() => applyZoom(Math.max(0.4, (zoom ?? 0.75) - 0.1))} title="缩小">
+                  −
+                </button>
+                <span className="hc-st-zoom">{zoom ? `${Math.round(zoom * 100)}%` : '适应'}</span>
+                <button type="button" className="hc-st-btn" onClick={() => applyZoom(Math.min(1.5, (zoom ?? 0.75) + 0.1))} title="放大">
+                  +
+                </button>
+                {zoom !== null ? (
+                  <button type="button" className="hc-st-pill" onClick={() => applyZoom(null)}>
+                    适应
+                  </button>
+                ) : null}
+              </div>
+            </footer>
           ) : null}
-        </div>
-      </div>
+        </main>
 
-      {/* 右侧创作流水线与版本回退面板 */}
-      {timelineOpen && !fullscreen ? (
-        <aside className="hc-pipeline-drawer" aria-label="创作流水线与版本控制">
-          <div className="hc-pipe-head">
-            <div className="hc-pipe-title">
-              <Icon name="history" size={15} />
-              <span>创作流水线</span>
-              <span className="hc-pipe-count">{versions.length} 个版本</span>
+        {/* 右侧：三合一专业侧边栏（AI 对话 | 属性 | 流水线） */}
+        {!fullscreen ? (
+          <aside className="hc-wb-right" aria-label="右侧功能面板">
+            <div className="hc-right-tabs">
+              <button type="button" className={rightTab === 'ai' ? 'active' : ''} onClick={() => setRightTab('ai')}>
+                <Icon name="sparkles" size={13} />
+                AI 对话
+              </button>
+              <button type="button" className={rightTab === 'props' ? 'active' : ''} onClick={() => setRightTab('props')}>
+                <Icon name="sliders" size={13} />
+                属性{selected ? <em className="hc-tab-dot" /> : null}
+              </button>
+              <button type="button" className={rightTab === 'pipeline' ? 'active' : ''} onClick={() => setRightTab('pipeline')}>
+                <Icon name="history" size={13} />
+                流水线{versions.length ? ` (${versions.length})` : ''}
+              </button>
             </div>
-            <button type="button" className="hc-icon-btn" onClick={() => setTimelineOpen(false)} title="收起流水线">
-              <Icon name="x" size={14} />
-            </button>
-          </div>
-          <div className="hc-pipe-list">
-            {versions.length === 0 ? (
-              <div className="hc-pipe-empty">每次生成、追加页面或局部精改都会自动形成可回退的版本节点。</div>
-            ) : (
-              [...versions].reverse().map((v) => {
-                const isActive = v.id === activeVersionId;
-                const actionLabel =
-                  v.action === 'append' ? '追加新页' : v.action === 'patch' ? '局部精改' : v.action === 'restore' ? '版本回退' : '生成画布';
-                return (
-                  <div key={v.id} className={`hc-pipe-node ${isActive ? 'active' : ''}`}>
-                    <div className="hc-pipe-rail">
-                      <span className="hc-pipe-dot" />
-                      <span className="hc-pipe-line" />
+
+            {/* Tab 1: AI 对话（完整多轮记录 + 贴图输入） */}
+            {rightTab === 'ai' ? (
+              <div className="hc-right-ai">
+                <div className="hc-scope-bar">
+                  {(
+                    [
+                      ['auto', '智能识别'],
+                      ['replace', `重绘第${currentSlide + 1}页`],
+                      ['append', '追加新页'],
+                      ['full', '整份重做'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={chatScope === k ? 'active' : ''}
+                      onClick={() => setChatScope(k)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="hc-chat-feed" ref={chatScrollRef}>
+                  {messages.length === 0 ? (
+                    <div className="hc-chat-empty">
+                      <Icon name="sparkles" size={20} />
+                      <p>在下方描述你的想法或贴入参考图片，可自由增页、重绘当前页或整体调整风格。</p>
                     </div>
-                    <div className="hc-pipe-body">
-                      <div className="hc-pipe-meta">
-                        <span className="hc-pipe-ver">V{v.version}</span>
-                        <span className={`hc-pipe-tag t-${v.action}`}>{actionLabel}</span>
-                        <span className="hc-pipe-pages">{v.slideCount} 页</span>
-                        <span className="hc-pipe-time">{fmtTime(v.at)}</span>
+                  ) : (
+                    messages.map((m) => (
+                      <div key={m.id} className={`hc-msg ${m.role}`}>
+                        {m.images?.length ? (
+                          <div className="hc-msg-thumbs">
+                            {m.images.map((u, i) => (
+                              <img key={i} src={u} alt="参考图" />
+                            ))}
+                          </div>
+                        ) : null}
+                        <div className="hc-msg-bubble">{m.content}</div>
                       </div>
-                      <div className="hc-pipe-prompt" title={v.prompt}>{v.prompt}</div>
-                      {v.images?.length ? (
-                        <div className="hc-pipe-thumbs">
-                          {v.images.map((u, idx) => (
-                            <img key={idx} src={u} alt="参考图" />
+                    ))
+                  )}
+                  {generating ? (
+                    <div className="hc-msg assistant">
+                      <div className="hc-msg-bubble muted">正在创作幻灯片…</div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="hc-quick-chips">
+                  <button type="button" disabled={generating} onClick={() => void submitChatFollowup(`第 ${currentSlide + 1} 页重新生成，优化信息层级与视觉美感`)}>
+                    优化本页排版
+                  </button>
+                  <button type="button" disabled={generating} onClick={() => void submitChatFollowup(`第 ${currentSlide + 1} 页重新生成，精简文案保留核心观点`)}>
+                    精简本页文案
+                  </button>
+                  <button type="button" disabled={generating} onClick={handleTriggerAppendSlide}>
+                    + 追加下一页
+                  </button>
+                </div>
+
+                <div className="hc-right-composer">
+                  {chatFiles.length > 0 ? (
+                    <div className="hc-bottom-files">
+                      {chatFiles.map((f, i) => (
+                        <AttachedChip key={`${f.name}-${i}`} file={f} onRemove={() => setChatFiles((p) => p.filter((_, idx) => idx !== i))} />
+                      ))}
+                    </div>
+                  ) : null}
+                  <textarea
+                    ref={chatTextareaRef}
+                    rows={3}
+                    value={chatInput}
+                    disabled={generating}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onPaste={(e) => extractPastedFiles(e, (fs) => setChatFiles((p) => [...p, ...fs]))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void submitChatFollowup();
+                      }
+                    }}
+                    placeholder="继续描述你的想法，或添加参考素材…"
+                  />
+                  <div className="hc-rc-foot">
+                    <button type="button" className="hc-plus-btn" onClick={() => chatFileRef.current?.click()} title="上传参考图或文档">
+                      <Icon name="paperclip" size={15} />
+                    </button>
+                    <input
+                      ref={chatFileRef}
+                      type="file"
+                      hidden
+                      multiple
+                      accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*"
+                      onChange={(e) => {
+                        if (e.target.files?.length) setChatFiles((p) => [...p, ...Array.from(e.target.files!)]);
+                        e.target.value = '';
+                      }}
+                    />
+                    <span className="hc-rc-hint">Enter 发送 · Shift+Enter 换行</span>
+                    <button
+                      type="button"
+                      className="hc-send-circle primary"
+                      disabled={generating || (!chatInput.trim() && chatFiles.length === 0)}
+                      onClick={() => void submitChatFollowup()}
+                      title="发送"
+                    >
+                      {generating ? <Icon name="loader" size={14} /> : <Icon name="arrowUp" size={15} />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Tab 2: 实时 DOM 属性精调面板 */}
+            {rightTab === 'props' ? (
+              <div className="hc-right-props">
+                {!selected || !cs ? (
+                  <div className="hc-props-empty">
+                    <Icon name="sliders" size={22} />
+                    <b>未选中页面元素</b>
+                    <p>点击中间画布的任意标题、段落、卡片、图标或 SVG 插图，即可在此实时精调字号、配色、圆角、阴影或替换配图。</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="hc-prop-head">
+                      <span className="hc-patch-tag">{selected.label}</span>
+                      <div className="hc-prop-head-ops">
+                        {selected.hasParent ? (
+                          <button type="button" className="hc-patch-mini-btn" onClick={() => sendToIframe({ type: 'pptw:select-parent' })}>
+                            ↑ 选外层
+                          </button>
+                        ) : null}
+                        <button type="button" className="hc-patch-mini-btn" onClick={() => sendToIframe({ type: 'pptw:duplicate-el' })}>
+                          复制
+                        </button>
+                        <button type="button" className="hc-patch-mini-btn danger" onClick={() => sendToIframe({ type: 'pptw:delete-el' })}>
+                          删除
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 文字排版 */}
+                    <section className="hc-prop-sec">
+                      <div className="hc-prop-sec-title">文字与排版</div>
+                      <div className="hc-prop-row">
+                        <label>字号</label>
+                        <input
+                          type="range"
+                          min={10}
+                          max={64}
+                          value={cs.fontSize}
+                          onChange={(e) => updateElStyle({ fontSize: `${e.target.value}px` })}
+                        />
+                        <span className="hc-prop-num">{cs.fontSize}px</span>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>行距</label>
+                        <input
+                          type="range"
+                          min={1}
+                          max={2.2}
+                          step={0.05}
+                          value={cs.lineHeight}
+                          onChange={(e) => updateElStyle({ lineHeight: e.target.value })}
+                        />
+                        <span className="hc-prop-num">{cs.lineHeight.toFixed(2)}</span>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>字形</label>
+                        <div className="hc-seg-btns">
+                          <button type="button" className={cs.bold ? 'active' : ''} onClick={() => updateElStyle({ fontWeight: cs.bold ? '400' : '700' })}><b>B</b></button>
+                          <button type="button" className={cs.italic ? 'active' : ''} onClick={() => updateElStyle({ fontStyle: cs.italic ? 'normal' : 'italic' })}><i>I</i></button>
+                          <button type="button" className={cs.underline ? 'active' : ''} onClick={() => updateElStyle({ textDecoration: cs.underline ? 'none' : 'underline' })}><u>U</u></button>
+                        </div>
+                        <div className="hc-seg-btns">
+                          <button type="button" className={cs.textAlign === 'left' ? 'active' : ''} onClick={() => updateElStyle({ textAlign: 'left' })}>左</button>
+                          <button type="button" className={cs.textAlign === 'center' ? 'active' : ''} onClick={() => updateElStyle({ textAlign: 'center' })}>中</button>
+                          <button type="button" className={cs.textAlign === 'right' ? 'active' : ''} onClick={() => updateElStyle({ textAlign: 'right' })}>右</button>
+                        </div>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>字色</label>
+                        <div className="hc-swatch-row">
+                          <input type="color" className="hc-color-input" value={cs.color} onChange={(e) => updateElStyle({ color: e.target.value })} />
+                          {PRESET_COLORS.slice(0, 8).map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              className={`hc-swatch ${cs.color.toLowerCase() === c ? 'active' : ''}`}
+                              style={{ background: c }}
+                              onClick={() => updateElStyle({ color: c })}
+                            />
                           ))}
                         </div>
-                      ) : null}
-                      <div className="hc-pipe-foot">
-                        <span className="hc-pipe-summary">{v.summary}</span>
-                        {isActive ? (
-                          <span className="hc-pipe-cur">当前版本</span>
-                        ) : (
+                      </div>
+                    </section>
+
+                    {/* 外观与容器 */}
+                    <section className="hc-prop-sec">
+                      <div className="hc-prop-sec-title">填充与外观</div>
+                      <div className="hc-prop-row">
+                        <label>填充</label>
+                        <div className="hc-swatch-row">
+                          <input
+                            type="color"
+                            className="hc-color-input"
+                            value={cs.backgroundColor || '#ffffff'}
+                            onChange={(e) => updateElStyle({ backgroundColor: e.target.value })}
+                          />
+                          <button type="button" className="hc-patch-mini-btn" onClick={() => updateElStyle({ backgroundColor: 'transparent', backgroundImage: 'none' })}>
+                            透明
+                          </button>
+                          {['#ffffff', '#f8fafc', '#ecfdf5', '#eff6ff', '#047857', '#0f172a'].map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              className="hc-swatch"
+                              style={{ background: c }}
+                              onClick={() => updateElStyle({ backgroundColor: c, backgroundImage: 'none' })}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>圆角</label>
+                        <input
+                          type="range"
+                          min={0}
+                          max={48}
+                          value={Math.min(48, cs.borderRadius)}
+                          onChange={(e) => updateElStyle({ borderRadius: `${e.target.value}px` })}
+                        />
+                        <span className="hc-prop-num">{cs.borderRadius}px</span>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>透明度</label>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={cs.opacity}
+                          onChange={(e) => updateElStyle({ opacity: e.target.value })}
+                        />
+                        <span className="hc-prop-num">{Math.round(cs.opacity * 100)}%</span>
+                      </div>
+                      <div className="hc-prop-row">
+                        <label>阴影</label>
+                        <div className="hc-seg-btns">
                           <button
                             type="button"
-                            className="hc-pipe-restore"
-                            disabled={generating || restoringId !== null}
-                            onClick={() => void handleRestoreVersion(v)}
+                            className={!cs.hasShadow ? 'active' : ''}
+                            onClick={() => updateElStyle({ boxShadow: 'none' })}
                           >
-                            {restoringId === v.id ? '回退中…' : '回退至此版本'}
+                            无阴影
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            className={cs.hasShadow ? 'active' : ''}
+                            onClick={() => updateElStyle({ boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)' })}
+                          >
+                            柔和阴影
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </aside>
-      ) : null}
-      </div>
+                    </section>
 
-      {/* 底部常驻多模态追问栏（复刻 Gemini 底部输入胶囊） */}
-      {!fullscreen ? (
-        <div className="hc-bottom-composer">
-          {chatFiles.length > 0 ? (
-            <div className="hc-bottom-files">
-              {chatFiles.map((f, i) => (
-                <AttachedChip key={`${f.name}-${i}`} file={f} onRemove={() => setChatFiles((p) => p.filter((_, idx) => idx !== i))} />
-              ))}
-            </div>
-          ) : null}
-          <div className="hc-bottom-row">
-            <button type="button" className="hc-plus-btn" onClick={() => chatFileRef.current?.click()} title="上传参考图片或文档">
-              <Icon name="plus" size={16} />
-            </button>
-            <input
-              ref={chatFileRef}
-              type="file"
-              hidden
-              multiple
-              accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*"
-              onChange={(e) => {
-                if (e.target.files?.length) setChatFiles((p) => [...p, ...Array.from(e.target.files!)]);
-                e.target.value = '';
-              }}
-            />
-            <input
-              className="hc-chat-input"
-              value={chatInput}
-              disabled={generating}
-              onChange={(e) => setChatInput(e.target.value)}
-              onPaste={(e) => extractPastedFiles(e, (fs) => setChatFiles((p) => [...p, ...fs]))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void submitChatFollowup();
-                }
-              }}
-              placeholder="继续描述你的想法，或添加参考素材…"
-            />
-            {project?.templateId ? <span className="hc-tpl-tag">已关联母版</span> : null}
-            <button
-              type="button"
-              className="hc-send-circle primary"
-              disabled={generating || (!chatInput.trim() && chatFiles.length === 0)}
-              onClick={() => void submitChatFollowup()}
-              title="发送"
-            >
-              {generating ? <Icon name="loader" size={15} /> : <Icon name="arrowUp" size={16} />}
-            </button>
-          </div>
-        </div>
-      ) : null}
+                    {/* 图片 / SVG 专属替换能力 */}
+                    {selected.tag === 'svg' || selected.tag === 'img' || selected.tag === 'i' ? (
+                      <section className="hc-prop-sec">
+                        <div className="hc-prop-sec-title">素材替换</div>
+                        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                          <button type="button" className="btn sm" style={{ flex: 1 }} onClick={() => replaceImgFileRef.current?.click()}>
+                            <Icon name="upload" size={13} />
+                            上传替换图
+                          </button>
+                          <input
+                            ref={replaceImgFileRef}
+                            type="file"
+                            hidden
+                            accept="image/*"
+                            onChange={(e) => {
+                              void handleUploadInsertImage(e.target.files, 'replace');
+                              e.target.value = '';
+                            }}
+                          />
+                        </div>
+                        <div className="hc-ai-var-box">
+                          <input
+                            className="input"
+                            value={aiImgPrompt}
+                            onChange={(e) => setAiImgPrompt(e.target.value)}
+                            placeholder="描述想要的插图/图标风格…"
+                            style={{ height: 30, fontSize: 12 }}
+                          />
+                          <button type="button" className="btn primary sm" disabled={aiImgLoading} onClick={() => void handleGenerateImageVariants()}>
+                            <Icon name="sparkles" size={12} />
+                            {aiImgLoading ? '生成中…' : '生成 3 组备选'}
+                          </button>
+                        </div>
+                        {aiImgVariants.length > 0 ? (
+                          <div className="hc-var-grid">
+                            {aiImgVariants.map((v) => (
+                              <button
+                                key={v.id}
+                                type="button"
+                                className="hc-var-card"
+                                onClick={() => {
+                                  pendingPatchMetaRef.current = {
+                                    instruction: `替换为 AI 生成素材`,
+                                    label: selected.label,
+                                    images: [v.url],
+                                  };
+                                  sendToIframe({ type: 'pptw:replace-image', src: v.url });
+                                  setAiImgVariants([]);
+                                  toast('已替换素材');
+                                }}
+                                title="点击替换"
+                              >
+                                <img src={v.url} alt={v.filename} />
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
+
+            {/* Tab 3: 创作流水线（无缝继承版本管控与回退） */}
+            {rightTab === 'pipeline' ? (
+              <div className="hc-pipe-list">
+                {versions.length === 0 ? (
+                  <div className="hc-pipe-empty">每次生成、追加页面或局部精改都会自动形成可回退的版本节点。</div>
+                ) : (
+                  [...versions].reverse().map((v) => {
+                    const isActive = v.id === activeVersionId;
+                    const actionLabel =
+                      v.action === 'append' ? '追加新页' : v.action === 'patch' ? '局部精改' : v.action === 'restore' ? '版本回退' : '生成画布';
+                    return (
+                      <div key={v.id} className={`hc-pipe-node ${isActive ? 'active' : ''}`}>
+                        <div className="hc-pipe-rail">
+                          <span className="hc-pipe-dot" />
+                          <span className="hc-pipe-line" />
+                        </div>
+                        <div className="hc-pipe-body">
+                          <div className="hc-pipe-meta">
+                            <span className="hc-pipe-ver">V{v.version}</span>
+                            <span className={`hc-pipe-tag t-${v.action}`}>{actionLabel}</span>
+                            <span className="hc-pipe-pages">{v.slideCount} 页</span>
+                            <span className="hc-pipe-time">{fmtTime(v.at)}</span>
+                          </div>
+                          <div className="hc-pipe-prompt" title={v.prompt}>{v.prompt}</div>
+                          {v.images?.length ? (
+                            <div className="hc-pipe-thumbs">
+                              {v.images.map((u, idx) => (
+                                <img key={idx} src={u} alt="参考图" />
+                              ))}
+                            </div>
+                          ) : null}
+                          <div className="hc-pipe-foot">
+                            <span className="hc-pipe-summary">{v.summary}</span>
+                            {isActive ? (
+                              <span className="hc-pipe-cur">当前版本</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="hc-pipe-restore"
+                                disabled={generating || restoringId !== null}
+                                onClick={() => void handleRestoreVersion(v)}
+                              >
+                                {restoringId === v.id ? '回退中…' : '回退至此版本'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : null}
+          </aside>
+        ) : null}
+      </div>
     </div>
   );
 }

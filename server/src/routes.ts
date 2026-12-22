@@ -1132,6 +1132,7 @@ export async function registerRoutes(app: FastifyInstance) {
         html: z.string().min(1).max(1600000),
         headCss: z.string().max(200000).optional(),
         slideCount: z.number().int().min(1).max(100).optional(),
+        notes: z.array(z.string().max(8000)).max(100).optional(),
         messages: z.array(z.any()).max(60).optional(),
         recordVersion: z
           .object({
@@ -1175,6 +1176,7 @@ export async function registerRoutes(app: FastifyInstance) {
       html: b.data.html,
       headCss: b.data.headCss ?? prev?.headCss,
       slideCount: b.data.slideCount ?? prev?.slideCount ?? 1,
+      notes: b.data.notes ?? prev?.notes,
       messages: b.data.messages ?? prev?.messages ?? [],
       versions,
       activeVersionId,

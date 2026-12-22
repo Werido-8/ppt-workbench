@@ -112,6 +112,7 @@ export interface HtmlDeckState {
   html: string;
   headCss?: string;
   slideCount: number;
+  notes?: string[];
   messages: HtmlCanvasMessage[];
   versions?: HtmlCanvasVersion[];
   activeVersionId?: string;

@@ -140,7 +140,7 @@ export function App() {
   }, []);
   // 单页渲染（用于一致性校验与自动化截图）：#/render/<projectId>/<页序号>
   if (route[0] === 'render' && route[1]) return <RenderOnly projectId={route[1]} index={Number(route[2] ?? 0)} />;
-  // 工作台全屏
+  // 工作台全屏（矢量工作台 #/p/:id 与 直出画布三栏工作台 #/canvas/:id）
   if (route[0] === 'p' && route[1]) {
     return (
       <ErrorBoundary resetKey={route.join('/')}>
@@ -151,13 +151,20 @@ export function App() {
       </ErrorBoundary>
     );
   }
+  if (route[0] === 'canvas' && route[1]) {
+    return (
+      <ErrorBoundary resetKey={route.join('/')}>
+        <HtmlCanvas key={route[1]} projectId={route[1]} />
+        <DeskPet compact />
+        <Toasts />
+        <TokenGate />
+      </ErrorBoundary>
+    );
+  }
   const activeKey = route[0] ?? '';
-  const crumbTitle = activeKey === 'canvas' ? 'AI 直出画布' : (NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊');
+  const crumbTitle = NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊';
   let page: React.ReactNode;
   switch (activeKey) {
-    case 'canvas':
-      page = route[1] ? <HtmlCanvas projectId={route[1]} /> : <Home />;
-      break;
     case 'new':
       page = <NewProject projectId={route[1]} />;
       break;

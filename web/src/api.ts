@@ -65,6 +65,7 @@ export interface HtmlDeckState {
   html: string;
   headCss?: string;
   slideCount: number;
+  notes?: string[];
   messages: HtmlCanvasMessage[];
   versions?: HtmlCanvasVersion[];
   activeVersionId?: string;
@@ -405,6 +406,7 @@ export const api = {
       html: string;
       headCss?: string;
       slideCount?: number;
+      notes?: string[];
       messages?: HtmlCanvasMessage[];
       recordVersion?: { action: 'patch' | 'restore' | 'generate' | 'append'; prompt: string; summary: string; images?: string[] };
     },

@@ -9,6 +9,38 @@
 export const FA_CDN_LINK =
   '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />';
 
+export interface HtmlSelectedStyle {
+  fontSize: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  color: string;
+  textAlign: 'left' | 'center' | 'right';
+  lineHeight: number;
+  backgroundColor: string;
+  borderRadius: number;
+  borderWidth: number;
+  borderColor: string;
+  opacity: number;
+  hasShadow: boolean;
+}
+
+/** 前端按 .slide-container 拆分每页 HTML，用于左侧缩略图导航与页面复制/调序/删除 */
+export function splitClientSlides(slidesHtml: string): string[] {
+  const cleaned = slidesHtml.replace(/```(?:html|xml)?/gi, '').trim();
+  if (!cleaned) return [];
+  const tpl = document.createElement('template');
+  tpl.innerHTML = cleaned;
+  const nodes = Array.from(tpl.content.querySelectorAll('.slide-container'));
+  if (!nodes.length) return [cleaned];
+  return nodes.map((n) => n.outerHTML);
+}
+
+/** 为左侧单页缩略图构造轻量化零脚本 iframe srcDoc */
+export function buildSlideThumbDoc(singleSlideHtml: string, headCss = ''): string {
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}${headCss || ''}</style></head><body>${singleSlideHtml}</body></html>`;
+}
+
 function escapeHtmlAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -131,8 +163,49 @@ export function buildInteractiveIframeDoc(
     let currentSlide = ${initIdx};
     let selectedEl = null;
     let currentZoom = 1;
+    let manualZoom = null;
     let idSeq = 1;
     let inputTimer = null;
+
+    function rgbToHex(c) {
+      if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return '';
+      const m = c.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
+      if (!m) return c.startsWith('#') ? c : '';
+      return '#' + [m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    }
+
+    function readComputedStyle(el) {
+      const cs = getComputedStyle(el);
+      const fs = Math.round(parseFloat(cs.fontSize) || 14);
+      const fw = parseInt(cs.fontWeight, 10);
+      const lhPx = parseFloat(cs.lineHeight);
+      const lh = Number.isFinite(lhPx) && fs > 0 ? Math.round((lhPx / fs) * 100) / 100 : 1.35;
+      const align = cs.textAlign === 'center' ? 'center' : (cs.textAlign === 'right' || cs.textAlign === 'end') ? 'right' : 'left';
+      return {
+        fontSize: fs,
+        bold: cs.fontWeight === 'bold' || (Number.isFinite(fw) && fw >= 600),
+        italic: cs.fontStyle === 'italic',
+        underline: (cs.textDecorationLine || cs.textDecoration || '').includes('underline'),
+        color: rgbToHex(cs.color) || '#0f172a',
+        textAlign: align,
+        lineHeight: Math.max(1, Math.min(2.4, lh)),
+        backgroundColor: rgbToHex(cs.backgroundColor),
+        borderRadius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
+        borderWidth: Math.round((parseFloat(cs.borderTopWidth) || 0) * 10) / 10,
+        borderColor: rgbToHex(cs.borderTopColor) || '#cbd5e1',
+        opacity: Math.round((parseFloat(cs.opacity) || 1) * 100) / 100,
+        hasShadow: !!(cs.boxShadow && cs.boxShadow !== 'none'),
+      };
+    }
+
+    function emitHtmlChanged(reason) {
+      window.parent.postMessage({
+        type: 'pptw:html-changed',
+        slidesHtml: getCleanSlidesHtml(),
+        slideCount: getSlides().length,
+        reason: reason || 'style',
+      }, '*');
+    }
 
     const TEXT_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'BLOCKQUOTE', 'SPAN', 'A', 'TD', 'TH']);
 
@@ -300,6 +373,7 @@ export function buildInteractiveIframeDoc(
         slideHtml: slide ? getCleanNodeHtml(slide) : '',
         rect,
         hasParent: !!parentCandidate,
+        computedStyle: readComputedStyle(el),
       }, '*');
     }
 
@@ -320,7 +394,8 @@ export function buildInteractiveIframeDoc(
       const padY = parseFloat(hs.paddingTop) + parseFloat(hs.paddingBottom);
       const availW = Math.max(200, holder.clientWidth - padX);
       const availH = Math.max(120, holder.clientHeight - padY);
-      currentZoom = Math.min(availW / 1280, availH / 720, 1.25);
+      const fitScale = Math.min(availW / 1280, availH / 720, 1.25);
+      currentZoom = manualZoom !== null ? manualZoom : fitScale;
       wrapper.style.zoom = String(currentZoom);
       if (selectedEl) {
         const rect = updateSelectBox();
@@ -434,6 +509,68 @@ export function buildInteractiveIframeDoc(
           slideCount: getSlides().length,
           reason: 'patch',
         }, '*');
+      } else if (msg.type === 'pptw:set-zoom') {
+        manualZoom = typeof msg.zoom === 'number' ? Math.max(0.35, Math.min(1.6, msg.zoom)) : null;
+        updateScale();
+      } else if (msg.type === 'pptw:update-style' && selectedEl && msg.style && typeof msg.style === 'object') {
+        Object.entries(msg.style).forEach(([k, v]) => {
+          selectedEl.style[k] = v === null || v === undefined ? '' : String(v);
+        });
+        notifySelection(selectedEl);
+        emitHtmlChanged('style');
+      } else if (msg.type === 'pptw:delete-el' && selectedEl) {
+        if (!selectedEl.classList.contains('slide-container')) {
+          selectedEl.remove();
+          notifySelection(null);
+          emitHtmlChanged('style');
+        }
+      } else if (msg.type === 'pptw:duplicate-el' && selectedEl) {
+        if (!selectedEl.classList.contains('slide-container') && selectedEl.parentElement) {
+          const clone = selectedEl.cloneNode(true);
+          clone.removeAttribute('data-pptw-el');
+          clone.querySelectorAll && clone.querySelectorAll('[data-pptw-el]').forEach((n) => n.removeAttribute('data-pptw-el'));
+          selectedEl.insertAdjacentElement('afterend', clone);
+          assignElementIds();
+          notifySelection(clone);
+          emitHtmlChanged('style');
+        }
+      } else if (msg.type === 'pptw:insert-el') {
+        const slides = getSlides();
+        const activeSlide = slides[currentSlide];
+        if (!activeSlide) return;
+        let created = null;
+        if (msg.kind === 'image' && msg.src) {
+          const img = document.createElement('img');
+          img.src = String(msg.src);
+          img.alt = String(msg.alt || '插入图片');
+          img.style.cssText = 'position:absolute;left:460px;top:220px;width:360px;height:240px;object-fit:contain;border-radius:10px;z-index:20;';
+          activeSlide.appendChild(img);
+          created = img;
+        } else {
+          const p = document.createElement('p');
+          p.setAttribute('contenteditable', 'true');
+          p.textContent = String(msg.text || '双击输入文本内容');
+          p.style.cssText = 'position:absolute;left:440px;top:300px;min-width:240px;padding:8px 14px;background:rgba(255,255,255,0.92);border:1px solid #cbd5e1;border-radius:8px;font-size:18px;font-weight:600;color:#0f172a;margin:0;z-index:20;';
+          activeSlide.appendChild(p);
+          created = p;
+        }
+        assignElementIds();
+        if (created) notifySelection(created);
+        emitHtmlChanged('style');
+      } else if (msg.type === 'pptw:replace-image' && selectedEl && msg.src) {
+        const r = selectedEl.getBoundingClientRect();
+        const wr = wrapper.getBoundingClientRect();
+        const scale = wr.width > 0 ? wr.width / 1280 : currentZoom;
+        const wPx = Math.max(48, Math.round(r.width / (scale || 1)));
+        const hPx = Math.max(48, Math.round(r.height / (scale || 1)));
+        const img = document.createElement('img');
+        img.src = String(msg.src);
+        img.alt = '替换配图';
+        img.style.cssText = 'width:' + wPx + 'px;height:' + hPx + 'px;object-fit:contain;border-radius:10px;display:block;';
+        selectedEl.replaceWith(img);
+        assignElementIds();
+        notifySelection(img);
+        emitHtmlChanged('patch');
       } else if (msg.type === 'pptw:request-html') {
         window.parent.postMessage({
           type: 'pptw:html-snapshot',
