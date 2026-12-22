@@ -303,6 +303,7 @@ export function Home() {
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusSub, setPlusSub] = useState<'main' | 'scenario' | 'pages'>('main');
   const [promptOpen, setPromptOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>(() => loadSavedPrompts());
   const [dragOver, setDragOver] = useState(false);
 
@@ -327,16 +328,14 @@ export function Home() {
     }
     return 'auto';
   });
-  const cycleCanvasOutlineMode = () => {
-    setCanvasOutlineMode((cur) => {
-      const next = cur === 'auto' ? 'always' : cur === 'always' ? 'never' : 'auto';
-      try {
-        localStorage.setItem('pptw:canvasOutlineMode', next);
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+  const setOutlineMode = (mode: 'auto' | 'always' | 'never') => {
+    setCanvasOutlineMode(mode);
+    setModeMenuOpen(false);
+    try {
+      localStorage.setItem('pptw:canvasOutlineMode', mode);
+    } catch {
+      /* ignore */
+    }
   };
 
   // 落雪氛围开关（仅首页 Hero，默认开启，可随时关闭）
@@ -385,6 +384,7 @@ export function Home() {
         setPlusOpen(false);
         setPlusSub('main');
         setPromptOpen(false);
+        setModeMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocDown);
@@ -776,7 +776,7 @@ export function Home() {
     }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
-      void startFromComposer();
+      void startHtmlCanvasFromComposer();
     }
   };
 
@@ -887,7 +887,7 @@ export function Home() {
                   const caret = (e.target as HTMLTextAreaElement).selectionStart ?? prompt.length;
                   setTrigger(detectTrigger(prompt, caret));
                 }}
-                placeholder="描述你的演示主题……输入 @ 选用母版，输入 / 唤起命令，或直接贴入参考图与文档，⌘↵ 生成大纲"
+                placeholder="描述你的演示主题……输入 @ 选用母版，输入 / 唤起命令，或直接贴入参考图与文档，⌘↵ 开始创作"
               />
 
               <div className="composer-bar">
@@ -1026,9 +1026,28 @@ export function Home() {
                   }}
                 />
 
-                <button type="button" className="composer-pill" onClick={triggerAtPicker} title="输入 @ 选择母版">
+                <button
+                  type="button"
+                  className="composer-icon-btn"
+                  onClick={triggerSlashMenu}
+                  title="快捷命令（输入 / 唤起）"
+                  aria-label="快捷命令"
+                >
+                  <Icon name="terminal" size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`composer-icon-btn ${attachedFiles.length ? 'has-badge' : ''}`}
+                  onClick={() => fileRef.current?.click()}
+                  title="附带参考图或文档"
+                  aria-label="附带资料"
+                >
+                  <Icon name="paperclip" size={14} />
+                  {attachedFiles.length ? <em className="composer-icon-badge">{attachedFiles.length}</em> : null}
+                </button>
+                <button type="button" className="composer-pill composer-tpl-pill" onClick={triggerAtPicker} title={selectedTpl ? selectedTpl.name : '输入 @ 选择母版'}>
                   <Icon name="atSign" size={13} className="pill-ico" />
-                  {selectedTpl ? selectedTpl.name : `选择母版 (${sortedTemplates.length})`}
+                  <span className="composer-pill-txt">{selectedTpl ? selectedTpl.name : `选择母版 (${sortedTemplates.length})`}</span>
                 </button>
                 <button
                   type="button"
@@ -1036,23 +1055,16 @@ export function Home() {
                   onClick={() => {
                     setTrigger(null);
                     setPlusOpen(false);
+                    setModeMenuOpen(false);
                     setSavedPrompts(loadSavedPrompts());
                     setPromptOpen((v) => !v);
                   }}
                   title="从提示词中心选用模板或打开维护界面"
                 >
                   <Icon name="navPrompts" size={13} className="pill-ico" />
-                  提示词{savedPrompts.length ? ` (${savedPrompts.length})` : ''}
+                  <span>提示词{savedPrompts.length ? ` (${savedPrompts.length})` : ''}</span>
                 </button>
-                <button type="button" className="composer-pill" onClick={triggerSlashMenu} title="输入 / 查看快捷命令">
-                  <Icon name="terminal" size={13} className="pill-ico" />
-                  命令
-                </button>
-                <button type="button" className="composer-pill" onClick={() => fileRef.current?.click()} title="附加参考资料">
-                  <Icon name="paperclip" size={13} />
-                  附带资料{attachedFiles.length ? ` (${attachedFiles.length})` : ''}
-                </button>
-                <span style={{ flex: 1 }} />
+                <span style={{ flex: 1, minWidth: 8 }} />
                 <button
                   type="button"
                   className={`composer-snow-btn ${snow ? 'active' : ''}`}
@@ -1062,30 +1074,91 @@ export function Home() {
                 >
                   <Icon name="snowflake" size={14} />
                 </button>
-                <button
-                  type="button"
-                  className={`composer-pill ${canvasOutlineMode !== 'auto' ? 'active' : ''}`}
-                  onClick={cycleCanvasOutlineMode}
-                  title="点击切换「直出画布」大纲策略：智能判断（多页/文档先出大纲，单页/贴图直接出） / 始终先出大纲 / 始终跳过大纲"
-                >
-                  <Icon name="fileText" size={12} className="pill-ico" />
-                  {canvasOutlineMode === 'auto' ? '大纲：智能' : canvasOutlineMode === 'always' ? '大纲：先出' : '大纲：跳过'}
-                </button>
-                <button
-                  type="button"
-                  className="btn sm hc-launch-btn"
-                  disabled={submitting}
-                  onClick={() => void startHtmlCanvasFromComposer()}
-                  title="AI 直出画布（按大纲策略自动判断先出大纲逐页创作或直接单页直出）"
-                >
-                  <Icon name="zap" size={13} />
-                  {submitting ? '准备中…' : '直出画布'}
-                </button>
-                <button type="button" className="btn primary sm" disabled={submitting} onClick={() => void startFromComposer()}>
-                  <Icon name="sparkles" size={13} />
-                  {submitting ? '准备中…' : '生成大纲'}{' '}
-                  <span style={{ opacity: 0.72, fontFamily: 'var(--font-mono)', fontSize: 11 }}>⌘↵</span>
-                </button>
+                <div className="composer-mode-wrap">
+                  <div className="composer-split-primary">
+                    <button
+                      type="button"
+                      className="btn primary sm composer-split-main"
+                      disabled={submitting}
+                      onClick={() => void startHtmlCanvasFromComposer()}
+                      title={
+                        canvasOutlineMode === 'auto'
+                          ? '智能创作：单页/贴图直接出画布，多页汇报或文档先出大纲确认'
+                          : canvasOutlineMode === 'always'
+                            ? '先出大纲：无论几页都先梳理页面大纲，确认后再逐页直出'
+                            : '直接出图：跳过大纲确认环节，直接生成幻灯片'
+                      }
+                    >
+                      <Icon name="zap" size={13} />
+                      <span>
+                        {submitting
+                          ? '准备中…'
+                          : canvasOutlineMode === 'auto'
+                            ? '智能创作'
+                            : canvasOutlineMode === 'always'
+                              ? '先出大纲'
+                              : '直接出图'}
+                      </span>
+                      <span className="composer-kbd">⌘↵</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn primary sm composer-split-caret ${modeMenuOpen ? 'open' : ''}`}
+                      disabled={submitting}
+                      onClick={() => {
+                        setTrigger(null);
+                        setPlusOpen(false);
+                        setPromptOpen(false);
+                        setModeMenuOpen((v) => !v);
+                      }}
+                      title="切换生成方式（智能判断 / 先出大纲 / 直接出图）"
+                      aria-label="切换生成方式"
+                    >
+                      <Icon name="chevronDown" size={12} />
+                    </button>
+                  </div>
+                  {modeMenuOpen ? (
+                    <div className="composer-mode-menu">
+                      <div className="pop-head">
+                        <span>选择创作流程</span>
+                      </div>
+                      {(
+                        [
+                          {
+                            id: 'auto',
+                            title: '智能创作',
+                            badge: '推荐',
+                            desc: '单页/贴图直接出画布；多页汇报或上传文档时先给大纲确认',
+                          },
+                          {
+                            id: 'always',
+                            title: '先出大纲',
+                            desc: '无论几页都先梳理大纲，确认后再按页逐张精绘',
+                          },
+                          {
+                            id: 'never',
+                            title: '直接出图',
+                            desc: '跳过大纲确认环节，直接按当前描述生成幻灯片',
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`composer-mode-opt ${canvasOutlineMode === opt.id ? 'active' : ''}`}
+                          onClick={() => setOutlineMode(opt.id)}
+                        >
+                          <div className="composer-mode-opt-head">
+                            <b>{opt.title}</b>
+                            {'badge' in opt ? <span className="tag brand">{opt.badge}</span> : null}
+                            {canvasOutlineMode === opt.id ? <Icon name="check" size={13} /> : null}
+                          </div>
+                          <span>{opt.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
               {/* @ 模板联想浮层 */}
