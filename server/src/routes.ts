@@ -1024,6 +1024,7 @@ export async function registerRoutes(app: FastifyInstance) {
         prompt: z.string().min(1, '请输入演示主题或指令').max(12000),
         currentHtml: z.string().max(800000).optional(),
         currentHeadCss: z.string().max(100000).optional(),
+        currentSlide: z.number().int().min(0).max(100).optional(),
         extraImageUrls: z.array(z.string().max(300)).max(8).optional(),
         extraFileNames: z.array(z.string().max(200)).max(12).optional(),
       })
@@ -1063,6 +1064,7 @@ export async function registerRoutes(app: FastifyInstance) {
         currentHeadCss: b.data.currentHeadCss,
         prevMessages: p.htmlDeck?.messages,
         prevSlideCount: p.htmlDeck?.slideCount,
+        currentSlideIndex: b.data.currentSlide,
         extraImageUrls: b.data.extraImageUrls,
         signal: ac.signal,
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),

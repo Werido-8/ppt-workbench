@@ -13,7 +13,8 @@ import { ASSET_DIR } from '../config';
 import { Assets } from '../db';
 import { imageSize } from '../export/imageSize';
 import { formatFetchError, proxyFetch } from '../httpProxy';
-import { loadModelConfig, type ProviderConfig } from '../llm';
+import { loadModelConfig, type LlmUsage, type ProviderConfig } from '../llm';
+import { buildGeminiUsage, type GeminiUsageMetadata } from '../llmPricing';
 import type { StyleReferenceImage } from './templateStyle';
 
 export interface GeneratedImageAsset {
@@ -23,12 +24,13 @@ export interface GeneratedImageAsset {
   width: number;
   height: number;
   model: string;
+  usage?: LlmUsage;
 }
 
 const GEMINI_IMAGE_PRIORITY = [
-  'gemini-3.1-flash-image',
   'gemini-nano-banana-3',
   'gemini-nano-banana-2.1',
+  'gemini-3.1-flash-image',
   'gemini-3-pro-image',
   'gemini-3-pro-image-preview',
   'gemini-3.1-flash-lite-image',
@@ -148,6 +150,7 @@ export async function generateProjectImage(opts: {
 
   let imgBuf: Buffer | null = null;
   let mime = 'image/png';
+  let usage: LlmUsage | undefined;
 
   try {
     if (provider.type === 'gemini') {
@@ -182,7 +185,10 @@ export async function generateProjectImage(opts: {
             parts?: { inlineData?: { mimeType?: string; data?: string }; inline_data?: { mime_type?: string; data?: string } }[];
           };
         }[];
+        usageMetadata?: GeminiUsageMetadata;
       };
+      const builtUsage = buildGeminiUsage(cleanModel, data.usageMetadata);
+      if (builtUsage) usage = builtUsage;
       for (const cand of data.candidates ?? []) {
         for (const pt of cand.content?.parts ?? []) {
           const inline = pt.inlineData ?? (pt.inline_data ? { mimeType: pt.inline_data.mime_type, data: pt.inline_data.data } : undefined);
@@ -260,6 +266,7 @@ export async function generateProjectImage(opts: {
     width: dims.w,
     height: dims.h,
     model: `${provider.id}:${model}`,
+    ...(usage ? { usage } : {}),
   };
 }
 

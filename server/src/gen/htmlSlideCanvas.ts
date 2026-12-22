@@ -8,6 +8,7 @@ import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } 
 import { Assets } from '../db';
 import { chatJson, getLlm, type ImagePart, type LlmUsage } from '../llm';
 import { getTemplate } from '../registry';
+import { generateProjectImage, resolveImageModel } from './imageGen';
 import { extractTemplateVisualDNA, loadVisualImagesFromItems } from './templateStyle';
 
 export interface ParsedHtmlSlides {
@@ -50,7 +51,8 @@ function stripCodeFence(raw: string): string {
 export type CanvasGenIntent =
   | { mode: 'full' }
   | { mode: 'append' }
-  | { mode: 'replace'; pageNumber: number };
+  | { mode: 'replace'; pageNumber: number }
+  | { mode: 'background'; pageNumber: number };
 
 const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 
@@ -60,22 +62,37 @@ function parsePageNumber(raw: string): number | null {
   return null;
 }
 
-/** 精准识别用户意图：整份生成 / 替换重写指定第 N 页 / 增量追加新页 */
-export function detectCanvasIntent(prompt: string, prevSlideCount: number): CanvasGenIntent {
+/** 精准识别用户意图：整份生成 / 纯换单页背景图（走低价无字生图） / 定向重绘第 N 页 / 增量追加新页 */
+export function detectCanvasIntent(prompt: string, prevSlideCount: number, currentSlideIndex = 0): CanvasGenIntent {
   if (prevSlideCount <= 0) return { mode: 'full' };
   if (/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(prompt)) return { mode: 'full' };
 
   const pageMatch = prompt.match(/第\s*(\d+|[一二两三四五六七八九十])\s*页/);
-  const targetPage = pageMatch ? parsePageNumber(pageMatch[1]) : null;
-  const isRewrite = /重新生成|重做|重写|重画|替换|修改|重排|优化|调整|改一下/i.test(prompt);
-
-  // 明确指定已存在的第 N 页且包含重新生成/修改语义 -> 替换该页而非追加
-  if (targetPage && targetPage >= 1 && targetPage <= prevSlideCount && isRewrite) {
-    return { mode: 'replace', pageNumber: targetPage };
+  let targetPage = pageMatch ? parsePageNumber(pageMatch[1]) : null;
+  if (!targetPage && /封面|首页|第一张/.test(prompt)) targetPage = 1;
+  if (!targetPage && /本页|当前页|这一页|这页/.test(prompt)) {
+    targetPage = Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
   }
+
   // 明确指定新页码（> prevSlideCount）或包含追加/新增/下一页语义 -> 增量追加
   if ((targetPage && targetPage > prevSlideCount) || /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(prompt)) {
     return { mode: 'append' };
+  }
+
+  // 识别纯“换背景图”请求（不涉及改文字/改排版），走独立纯生图快速替换，避免整份重跑浪费 token 且杜绝带文字参考图污染
+  const isBgSwap =
+    /(?:背景图|底图|背景).*(?:换|改|重|生|新|替换|更新)|(?:换|更换|替换|重新生成|重画).*(?:背景图|底图|背景)/i.test(prompt) &&
+    !/文案|文字|标题|内容|布局|排版|重做整页|重新生成第/i.test(prompt);
+  if (isBgSwap) {
+    const pageNum = targetPage && targetPage >= 1 && targetPage <= prevSlideCount
+      ? targetPage
+      : Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
+    return { mode: 'background', pageNumber: pageNum };
+  }
+
+  // 明确指定已存在的第 N 页（无论用“换/改/调/优化/重新生成/去掉”等任意动词）-> 定向重绘该页，不再误走全量重跑
+  if (targetPage && targetPage >= 1 && targetPage <= prevSlideCount) {
+    return { mode: 'replace', pageNumber: targetPage };
   }
   return { mode: 'full' };
 }
@@ -245,7 +262,17 @@ function formatHistoryMemo(messages?: HtmlCanvasMessage[]): string {
   return `【历史对话上下文（请延续之前已确定的风格与要求）】\n${lines.join('\n')}`;
 }
 
-/** 全量直出 / 增量追加新页 / 定向重绘第 N 页（支持流式思考与正文推送） */
+/** 用新生成的无字纯背景图直接替换指定页的背景层（保留所有卡片与文字 100% 原样不动） */
+function applyCleanBackgroundToSlide(slideHtml: string, newImgUrl: string): string {
+  // 1) 移除已有 pointer-events:none 的绝对定位背景 <img>（包括多张叠加的旧背景图）
+  const bgImgRe = /<img\b[^>]*style=["'][^"']*position\s*:\s*absolute[^"']*pointer-events\s*:\s*none[^"']*["'][^>]*>/gi;
+  const cleaned = slideHtml.replace(bgImgRe, '');
+  const bgTag = `\n  <img src="${newImgUrl}" alt="AI 纯净背景" style="position:absolute;inset:0;width:1280px;height:720px;object-fit:cover;opacity:0.42;pointer-events:none;z-index:1;">`;
+  // 2) 插入到 .slide-container 开始标签之后
+  return cleaned.replace(/(<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["'][^>]*>)/i, `$1${bgTag}`);
+}
+
+/** 全量直出 / 增量追加新页 / 定向重绘第 N 页 / 轻量换背景（支持流式思考与正文推送） */
 export async function generateHtmlCanvasSlides(opts: {
   project: ProjectRow;
   prompt: string;
@@ -253,18 +280,62 @@ export async function generateHtmlCanvasSlides(opts: {
   currentHeadCss?: string;
   prevMessages?: HtmlCanvasMessage[];
   prevSlideCount?: number;
+  currentSlideIndex?: number;
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
 }): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number; usage?: LlmUsage }> {
+  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
+  const prevCount = existingSlides.length;
+  const intent = detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
+
+  // 轻量换背景快速通道：用户仅要求换某页背景图且未上传新图时，直接走纯无字生图模型（~$0.04），不重跑整套 HTML、不带文字原图污染
+  if (intent.mode === 'background' && !opts.extraImageUrls?.length && resolveImageModel()) {
+    const targetIdx = intent.pageNumber;
+    const targetSlide = existingSlides[targetIdx - 1] ?? existingSlides[0];
+    if (targetSlide) {
+      opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯净背景图替换，正在调用生图模型生成无字 16:9 背景素材…` });
+      // 从当前页抽取主色倾向（纯色词，不把带文字的旧图传给生图模型）
+      const hexMatches = Array.from(new Set((targetSlide.match(/#[0-9a-fA-F]{6}/g) ?? []).slice(0, 6)));
+      const paletteHint = hexMatches.length ? `Color palette accents: ${hexMatches.join(', ')}.` : 'Light clean white and soft ice-blue palette.';
+      const bgPrompt = [
+        `Pure abstract minimal 16:9 presentation slide background texture for an enterprise tech deck. User preference: ${opts.prompt}.`,
+        paletteHint,
+        'Soft luminous frosted-glass curves, subtle light gradient, generous clean open whitespace in the center for readable slide cards, ultra-clean studio lighting.',
+        'STRICTLY NO text, NO Chinese characters, NO letters, NO numbers, NO UI cards, NO icons, NO logos, NO slide layout.',
+      ].join(' ');
+      const generated = await generateProjectImage({
+        projectId: opts.project.id,
+        prompt: bgPrompt,
+        width: 1280,
+        height: 720,
+        kind: 'illustration',
+        signal: opts.signal,
+      });
+      if (generated) {
+        const nextSlides = [...existingSlides];
+        nextSlides[targetIdx - 1] = applyCleanBackgroundToSlide(targetSlide, generated.url);
+        return {
+          parsed: {
+            title: opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片',
+            slidesHtml: nextSlides.join('\n\n'),
+            headCss: opts.currentHeadCss || '',
+            slideCount: nextSlides.length,
+          },
+          model: generated.model,
+          action: 'generate',
+          focusSlideIndex: targetIdx - 1,
+          replacedPage: targetIdx,
+          ...(generated.usage ? { usage: generated.usage } : {}),
+        };
+      }
+    }
+  }
+
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   }
-
-  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
-  const prevCount = existingSlides.length;
-  const intent = detectCanvasIntent(opts.prompt, prevCount);
 
   const { images, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
   const historyMemo = formatHistoryMemo(opts.prevMessages);
@@ -273,18 +344,18 @@ export async function generateHtmlCanvasSlides(opts: {
   if (historyMemo) userParts.push(historyMemo);
   userParts.push(`本次用户需求：${opts.prompt}`);
 
-  if (intent.mode === 'replace') {
+  if (intent.mode === 'replace' || intent.mode === 'background') {
     const targetIdx = intent.pageNumber;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
-    const openingHeader = (existingSlides[0] ?? '').slice(0, 1200);
+    const currentTargetHtml = existingSlides[targetIdx - 1] ?? '';
     userParts.push(
       `【定向重绘第 ${targetIdx} 页模式（重要）】：当前演示文稿共 ${prevCount} 页，系统会自动保留其余页面不变，只替换第 ${targetIdx} 页。
 请你**只输出重绘后的第 ${targetIdx} 页完整 <div class="slide-container" id="slide${targetIdx}" ...>...</div>**，切勿输出其他页！
 要求：
-1. 延续整份演示文稿的视觉风格与配色，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节；
+1. 延续整份演示文稿的视觉风格与配色；若用户要求更换背景，请使用干净纯粹的 CSS 渐变 / 几何光影 / 纯矢量 SVG 装饰，严禁复用包含封面文字的图片作为内页背景；
 2. 内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${targetIdx}_ 前缀，避免与其他页 ID 冲突。
 ${styleSnippet ? `\n共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
-首页面容器样式参考：\n${openingHeader}`,
+当前第 ${targetIdx} 页原 HTML（请基于此页按用户指令修改）：\n${currentTargetHtml}`,
     );
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
@@ -328,7 +399,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
   const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
   const newSlides = splitBalancedSlides(newParsed.slidesHtml);
 
-  if (intent.mode === 'replace') {
+  if (intent.mode === 'replace' || intent.mode === 'background') {
     const nextSlides = [...existingSlides];
     nextSlides[intent.pageNumber - 1] = newSlides[0] ?? newParsed.slidesHtml;
     const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');

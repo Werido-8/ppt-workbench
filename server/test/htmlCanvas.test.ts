@@ -114,6 +114,8 @@ describe('Gemini 同款 AI 直出 HTML 幻灯片画布闭环', () => {
     const { detectCanvasIntent, splitBalancedSlides } = await import('../src/gen/htmlSlideCanvas');
     expect(detectCanvasIntent('我需要继续生成第二页，参考这个图吧', 1)).toEqual({ mode: 'append' });
     expect(detectCanvasIntent('第二页ppt重新生成，参考配图', 2)).toEqual({ mode: 'replace', pageNumber: 2 });
+    expect(detectCanvasIntent('第二页的背景图换一张', 2)).toEqual({ mode: 'background', pageNumber: 2 });
+    expect(detectCanvasIntent('把第二页标题改简短一点', 2)).toEqual({ mode: 'replace', pageNumber: 2 });
     expect(detectCanvasIntent('重新生成整份幻灯片', 2)).toEqual({ mode: 'full' });
 
     // 验证即使历史数据里混入了 ```html 且第 2 页未闭合 </div>，拆分器也能自动清理并补齐闭合

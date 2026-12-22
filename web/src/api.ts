@@ -407,7 +407,7 @@ export const api = {
   // ---------------- AI 直出 HTML 幻灯片画布 ----------------
   canvasGenerateStream: (
     id: string,
-    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; extraImageUrls?: string[]; extraFileNames?: string[] },
+    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; extraImageUrls?: string[]; extraFileNames?: string[] },
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),

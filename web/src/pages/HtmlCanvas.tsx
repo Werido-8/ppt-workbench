@@ -417,6 +417,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             prompt: promptText.trim(),
             currentHtml: opts.currentHtml,
             currentHeadCss: opts.currentHeadCss,
+            currentSlide: opts.target && opts.target.mode === 'replace' ? opts.target.slideIndex : currentSlide,
             extraImageUrls: opts.extraImageUrls,
             extraFileNames: opts.extraFileNames,
           },
@@ -968,21 +969,27 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     if (!overridePrompt) setChatInput('');
     setChatFiles([]);
 
-    // 预判本次生成目标页，支持生成新页/重绘单页期间自由查看编辑其他页
+    // 预判本次生成目标页（与后端 detectCanvasIntent 保持完全一致，支持中文数字页码与换背景等指令），确保生成期间可随时切换查看其他页
     const existingLen = slideHtmlList.length;
+    const cnNum: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
     let target: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' } = { mode: 'full' };
-    if (existingLen > 0 && !/重做整份|重新生成整份|替换全部|清空重来/i.test(effectivePrompt)) {
-      const mPage = effectivePrompt.match(/第\s*(\d+)\s*页/);
-      const pNum = mPage ? parseInt(mPage[1], 10) : null;
-      const isRewrite = chatScope === 'replace' || /重新生成|重做|重写|重画|替换|修改|重排|优化|调整/i.test(effectivePrompt);
-      if (pNum && pNum >= 1 && pNum <= existingLen && isRewrite) {
-        target = { mode: 'replace', slideIndex: pNum - 1 };
-      } else if (
+    if (existingLen > 0 && !/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(effectivePrompt)) {
+      const mPage = effectivePrompt.match(/第\s*(\d+|[一二两三四五六七八九十])\s*页/);
+      let pNum: number | null = mPage ? (/^\d+$/.test(mPage[1]) ? parseInt(mPage[1], 10) : (cnNum[mPage[1]] ?? null)) : null;
+      if (!pNum && /封面|首页|第一张/.test(effectivePrompt)) pNum = 1;
+      if (!pNum && /本页|当前页|这一页|这页/.test(effectivePrompt)) pNum = currentSlide + 1;
+
+      const isBgSwap = /(?:背景图|底图|背景).*(?:换|改|重|生|新|替换|更新)|(?:换|更换|替换|重新生成|重画).*(?:背景图|底图|背景)/i.test(effectivePrompt);
+      if (
         chatScope === 'append' ||
         (pNum && pNum > existingLen) ||
         /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(effectivePrompt)
       ) {
         target = { mode: 'append', slideIndex: existingLen };
+      } else if (pNum && pNum >= 1 && pNum <= existingLen) {
+        target = { mode: 'replace', slideIndex: pNum - 1 };
+      } else if (chatScope === 'replace' || isBgSwap) {
+        target = { mode: 'replace', slideIndex: Math.max(0, Math.min(existingLen - 1, currentSlide)) };
       }
     }
 
