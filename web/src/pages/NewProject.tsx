@@ -19,21 +19,60 @@ function StreamOutputBox({
   const textRef = useRef<HTMLPreElement>(null);
   const thoughtRef = useRef<HTMLPreElement>(null);
   const [showThought, setShowThought] = useState(true);
+  const [followThought, setFollowThought] = useState(true);
+  const [followText, setFollowText] = useState(true);
+  const progThoughtRef = useRef(false);
+  const progTextRef = useRef(false);
 
+  // 切换阶段时重新锁定跟随最新输出
   useEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
-  }, [streamData?.text]);
+    setFollowThought(true);
+    setFollowText(true);
+  }, [streamData?.stage]);
 
   useEffect(() => {
     const el = thoughtRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
-  }, [streamData?.thought]);
+    if (!el || !followThought) return;
+    progThoughtRef.current = true;
+    const raf = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+      setTimeout(() => {
+        progThoughtRef.current = false;
+      }, 40);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [streamData?.thought, followThought, showThought]);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || !followText) return;
+    progTextRef.current = true;
+    const raf = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+      setTimeout(() => {
+        progTextRef.current = false;
+      }, 40);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [streamData?.text, followText]);
+
+  const onThoughtScroll = () => {
+    const el = thoughtRef.current;
+    if (!el || progThoughtRef.current) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    if (atBottom !== followThought) setFollowThought(atBottom);
+  };
+
+  const onTextScroll = () => {
+    const el = textRef.current;
+    if (!el || progTextRef.current) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    if (atBottom !== followText) setFollowText(atBottom);
+  };
 
   const thought = streamData?.thought ?? '';
   const text = streamData?.text ?? '';
+  const isThinkingNow = streaming && !!thought && !text;
   const totalChars = thought.length + text.length;
 
   return (
@@ -43,6 +82,17 @@ function StreamOutputBox({
         <b>模型实时输出</b>
         {streamData?.label ? <span className="tag brand">{streamData.label}</span> : null}
         {streamData?.model ? <span className="tag">{streamData.model}</span> : null}
+        {isThinkingNow ? (
+          <span className="stream-thinking-badge">
+            <span className="stream-think-wave"><i /><i /><i /></span>
+            <span>深度思考中</span>
+          </span>
+        ) : streaming && text ? (
+          <span className="stream-writing-badge">
+            <span className="stream-think-wave"><i /><i /><i /></span>
+            <span>实时生成中</span>
+          </span>
+        ) : null}
         <span style={{ flex: 1 }} />
         {totalChars > 0 ? <span className="small faint mono">已输出 {totalChars} 字</span> : null}
         {thought ? (
@@ -54,26 +104,68 @@ function StreamOutputBox({
 
       {thought && showThought ? (
         <div className="stream-thought-wrap">
-          <div className="stream-sub-label">推理 / 思考过程</div>
-          <pre ref={thoughtRef} className="stream-pre thought">
-            {thought}
-            {streaming && !text ? <span className="stream-cursor">▍</span> : null}
+          <div className="stream-sub-label">
+            <span>推理 / 思考过程</span>
+            {isThinkingNow ? <span className="stream-sub-pulse">正在推演中…</span> : null}
+            {!followThought ? (
+              <button
+                type="button"
+                className="stream-follow-btn"
+                onClick={() => {
+                  setFollowThought(true);
+                  if (thoughtRef.current) thoughtRef.current.scrollTop = thoughtRef.current.scrollHeight;
+                }}
+              >
+                回到底部 ↓
+              </button>
+            ) : null}
+          </div>
+          <pre ref={thoughtRef} className="stream-pre thought" onScroll={onThoughtScroll}>
+            {thought.replace(/\n+$/, '')}
+            {isThinkingNow ? (
+              <span className="stream-tail-thinking">
+                <span className="stream-cursor">▍</span>
+                <span className="stream-tail-dots"><i /><i /><i /></span>
+              </span>
+            ) : null}
           </pre>
         </div>
       ) : null}
 
       <div className="stream-text-wrap">
-        {thought ? <div className="stream-sub-label">生成正文 / JSON</div> : null}
-        <pre ref={textRef} className="stream-pre text">
+        {thought ? (
+          <div className="stream-sub-label">
+            <span>生成正文 / JSON</span>
+            {!followText ? (
+              <button
+                type="button"
+                className="stream-follow-btn"
+                onClick={() => {
+                  setFollowText(true);
+                  if (textRef.current) textRef.current.scrollTop = textRef.current.scrollHeight;
+                }}
+              >
+                回到底部 ↓
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <pre ref={textRef} className="stream-pre text" onScroll={onTextScroll}>
           {text ? (
             <>
               {text}
-              {streaming ? <span className="stream-cursor">▍</span> : null}
+              {streaming ? (
+                <span className="stream-tail-thinking">
+                  <span className="stream-cursor">▍</span>
+                </span>
+              ) : null}
             </>
           ) : streaming ? (
-            <span className="faint">
-              {thought ? '模型正在深度推理中，完成后将在此流式输出正文…' : '正在连接模型等待首字响应…'}
-              <span className="stream-cursor">▍</span>
+            <span className="stream-wait-row">
+              <span className="stream-think-wave"><i /><i /><i /></span>
+              <span className="faint">
+                {thought ? '正在整理推理结论，随后在此实时输出正文…' : '正在连接模型并唤醒推理，请稍候…'}
+              </span>
             </span>
           ) : (
             <span className="faint">暂无可显示的模型输出正文</span>
