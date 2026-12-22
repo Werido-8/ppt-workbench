@@ -213,15 +213,21 @@ export function buildInteractiveIframeDoc(
     let clipboardHtml = null;
 
     function getTranslateXY(el) {
-      const m = (el.style.transform || '').match(/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/i);
+      const m = (el.style.transform || '').match(/translate\\(\\s*(-?[\\d.]+)px\\s*,\\s*(-?[\\d.]+)px\\s*\\)/i);
       if (m) return { x: parseFloat(m[1]) || 0, y: parseFloat(m[2]) || 0 };
       return { x: 0, y: 0 };
     }
 
     function setTranslateXY(el, x, y) {
-      const base = (el.style.transform || '').replace(/translate\([^)]*\)/gi, '').trim();
+      const base = (el.style.transform || '').replace(/translate\\([^)]*\\)/gi, '').trim();
       const t = 'translate(' + Math.round(x) + 'px, ' + Math.round(y) + 'px)';
       el.style.transform = base ? (t + ' ' + base) : t;
+      if (getComputedStyle(el).position === 'static') {
+        el.style.position = 'relative';
+      }
+      if (!el.style.zIndex) {
+        el.style.zIndex = '25';
+      }
     }
 
     function moveElementBy(el, dx, dy) {
@@ -559,6 +565,7 @@ export function buildInteractiveIframeDoc(
       // 3) 直接拖拽画布上的非文本编辑元素（如图片、SVG、卡片）
       const target = resolvePickTarget(raw);
       if (target && !target.isContentEditable) {
+        e.preventDefault();
         const wr = wrapper.getBoundingClientRect();
         const scale = wr.width > 0 ? wr.width / 1280 : (currentZoom || 1);
         const cs = getComputedStyle(target);
