@@ -329,10 +329,25 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     headCss: '',
     title: '',
     slideCount: 1,
+    currentSlide: 0,
+    fullscreen: false,
+    presentMotion: 'stagger' as PresentMotion,
+    darkStage: false,
     notes: [] as string[],
     messages: [] as HtmlCanvasMessage[],
   });
-  latestStateRef.current = { html, headCss, title, slideCount: Math.max(1, slideCount), notes, messages };
+  latestStateRef.current = {
+    html,
+    headCss,
+    title,
+    slideCount: Math.max(1, slideCount),
+    currentSlide,
+    fullscreen,
+    presentMotion,
+    darkStage,
+    notes,
+    messages,
+  };
 
   // 拆分当前每页 HTML 供左侧缩略图栏使用
   const slideHtmlList = useMemo(() => (html ? splitClientSlides(html) : []), [html]);
@@ -830,7 +845,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       if (e.source !== iframeRef.current?.contentWindow) return;
       const msg = e.data;
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'pptw:slide-state') {
+      if (msg.type === 'pptw:iframe-ready') {
+        if (typeof msg.totalSlides === 'number' && msg.totalSlides > 0) setSlideCount(msg.totalSlides);
+        sendToIframe({ type: 'pptw:set-slide', index: latestStateRef.current.currentSlide });
+        sendToIframe({
+          type: 'pptw:set-present',
+          active: latestStateRef.current.fullscreen,
+          motion: latestStateRef.current.presentMotion,
+        });
+        sendToIframe({ type: 'pptw:set-dark', dark: latestStateRef.current.darkStage });
+      } else if (msg.type === 'pptw:slide-state') {
         setCurrentSlide(msg.currentSlide ?? 0);
         if (typeof msg.totalSlides === 'number' && msg.totalSlides > 0) setSlideCount(msg.totalSlides);
       } else if (msg.type === 'pptw:select') {
@@ -954,14 +978,15 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const wheelStampRef = useRef(0);
 
   const goSlide = (idx: number) => {
+    const knownCount = Math.max(slideCount, slideHtmlList.length);
     const maxIdx =
       generating && generatingTarget?.mode === 'append'
-        ? Math.max(slideCount, generatingTarget.slideIndex)
-        : Math.max(0, slideCount - 1);
+        ? Math.max(knownCount, generatingTarget.slideIndex)
+        : Math.max(0, knownCount - 1);
     const next = Math.max(0, Math.min(maxIdx, idx));
     setCurrentSlide(next);
     setSelected(null);
-    if (next < slideCount) {
+    if (next < knownCount) {
       sendToIframe({ type: 'pptw:set-slide', index: next });
     }
   };
@@ -970,6 +995,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const enterFullscreen = () => {
     setSelected(null);
     setFullscreen(true);
+    sendToIframe({ type: 'pptw:set-present', active: true, motion: presentMotion });
     try {
       void document.documentElement.requestFullscreen?.().catch(() => {});
     } catch {
@@ -979,6 +1005,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
 
   const exitFullscreen = () => {
     setFullscreen(false);
+    sendToIframe({ type: 'pptw:set-present', active: false, motion: presentMotion });
     try {
       if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
     } catch {
@@ -986,11 +1013,14 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     }
   };
 
-  // 同步原生全屏退出（用户按 Esc 退出浏览器全屏时自动退出演示模式）
+  // 同步原生全屏变化（进入全屏后补发一次重新缩放，按 Esc 退出全屏时自动退出演示模式）
   useEffect(() => {
     const onFsChange = () => {
       if (!document.fullscreenElement) {
         setFullscreen(false);
+        sendToIframe({ type: 'pptw:set-present', active: false, motion: latestStateRef.current.presentMotion });
+      } else {
+        sendToIframe({ type: 'pptw:set-present', active: true, motion: latestStateRef.current.presentMotion });
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);

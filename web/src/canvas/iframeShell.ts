@@ -25,20 +25,66 @@ export interface HtmlSelectedStyle {
   hasShadow: boolean;
 }
 
+/** 清理单页 HTML 中残留的代码块围栏、未闭合注释/截断标签，避免污染后续 DOM */
+function sanitizeSingleSlideHtml(raw: string): string {
+  let s = raw.replace(/```(?:html|xml)?/gi, '').trim();
+  // 去掉末尾被截断的未闭合标签（例如 `<polyline points="890,120 854,12`）
+  const lastLt = s.lastIndexOf('<');
+  const lastGt = s.lastIndexOf('>');
+  if (lastLt > lastGt) {
+    s = s.slice(0, lastLt).trim();
+  }
+  // 闭合未结束的 HTML 注释
+  const lastCommentOpen = s.lastIndexOf('<!--');
+  const lastCommentClose = s.lastIndexOf('-->');
+  if (lastCommentOpen > lastCommentClose) {
+    s += ' -->';
+  }
+  return s;
+}
+
 /** 前端按 .slide-container 拆分每页 HTML，用于左侧缩略图导航与页面复制/调序/删除 */
 export function splitClientSlides(slidesHtml: string): string[] {
   const cleaned = slidesHtml.replace(/```(?:html|xml)?/gi, '').trim();
   if (!cleaned) return [];
+  // 先按 .slide-container 起始位置分段，防止第 N 页未闭合的 <svg>/<polyline 属性吞掉第 N+1 页
+  const re = /<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["'][^>]*>/gi;
+  const starts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned)) !== null) starts.push(m.index);
+  if (starts.length > 0) {
+    return starts.map((st, idx) => {
+      const seg = cleaned.slice(st, idx + 1 < starts.length ? starts[idx + 1] : cleaned.length);
+      return sanitizeSingleSlideHtml(seg);
+    });
+  }
+  if (typeof document === 'undefined') return [sanitizeSingleSlideHtml(cleaned)];
   const tpl = document.createElement('template');
-  tpl.innerHTML = cleaned;
+  tpl.innerHTML = sanitizeSingleSlideHtml(cleaned);
   const nodes = Array.from(tpl.content.querySelectorAll('.slide-container'));
-  if (!nodes.length) return [cleaned];
+  if (!nodes.length) return [sanitizeSingleSlideHtml(cleaned)];
   return nodes.map((n) => n.outerHTML);
+}
+
+/** 将 JSON 安全嵌入 <script>，防止其中任何 `</script>` 或 `<!--` 破坏宿主脚本 */
+function safeJsonForScript(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function sanitizeHeadCss(css: string): string {
+  return (css || '').replace(/<\/?(?:style|script)\b[^>]*>/gi, '');
 }
 
 /** 为左侧单页缩略图构造轻量化零脚本 iframe srcDoc */
 export function buildSlideThumbDoc(singleSlideHtml: string, headCss = ''): string {
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}${headCss || ''}</style></head><body tabindex="-1">${singleSlideHtml}</body></html>`;
+  const safeSlide = sanitizeSingleSlideHtml(singleSlideHtml);
+  const safeCss = sanitizeHeadCss(headCss);
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}${safeCss}</style></head><body tabindex="-1">${safeSlide}</body></html>`;
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -52,6 +98,9 @@ export function buildInteractiveIframeDoc(
 ): string {
   const initIdx = Math.max(0, opts.activeIndex ?? 0);
   const darkClass = opts.darkBackdrop ? 'dark' : '';
+  const slidesList = splitClientSlides(slidesHtml);
+  const safeSlidesJson = safeJsonForScript(slidesList);
+  const safeCss = sanitizeHeadCss(headCss);
   return `<!DOCTYPE html>
 <html lang="zh-CN" class="${darkClass}">
 <head>
@@ -96,7 +145,7 @@ export function buildInteractiveIframeDoc(
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
     }
     html.present, html.present body {
-      background: #0b0f17 !important;
+      background: #0b0f17;
       user-select: none;
     }
     html.present #slideshow-holder {
@@ -286,12 +335,12 @@ export function buildInteractiveIframeDoc(
     [contenteditable="true"]:focus {
       outline: none !important;
     }
-    ${headCss || ''}
+    ${safeCss}
   </style>
 </head>
 <body tabindex="-1">
   <div id="slideshow-holder">
-    <div id="slideshow-wrapper">${slidesHtml}</div>
+    <div id="slideshow-wrapper"></div>
   </div>
   <div id="pptw-hover-box"></div>
   <div id="pptw-select-box">
@@ -323,6 +372,25 @@ export function buildInteractiveIframeDoc(
     const pmTitle = document.getElementById('pptw-pm-title');
     const pmBody = document.getElementById('pptw-pm-body');
     const pmClose = document.getElementById('pptw-pm-close');
+
+    // 每页在独立 <template> 中解析挂载，彻底隔离任意单页的未闭合标签/SVG/注释，绝不污染其他页或破坏宿主脚本
+    const initialSlides = ${safeSlidesJson};
+    initialSlides.forEach((sHtml, idx) => {
+      try {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = String(sHtml || '');
+        let node = tpl.content.querySelector('.slide-container');
+        if (!node) {
+          const wrap = document.createElement('div');
+          wrap.className = 'slide-container';
+          wrap.id = 'slide' + (idx + 1);
+          wrap.style.cssText = 'width:1280px;height:720px;margin:0;box-sizing:border-box;overflow:hidden;position:relative;background:#ffffff;';
+          wrap.appendChild(tpl.content.cloneNode(true));
+          node = wrap;
+        }
+        wrapper.appendChild(node);
+      } catch {}
+    });
     function openPresentModal(t, b) {
       if (!presentModal) return;
       pmTitle.textContent = t || '详细说明';
@@ -674,12 +742,35 @@ export function buildInteractiveIframeDoc(
       });
     }
 
+    function syncPresentBackdrop(slide) {
+      if (!presentMode) {
+        document.documentElement.style.background = '';
+        document.body.style.background = '';
+        holder.style.background = '';
+        return;
+      }
+      if (!slide) return;
+      try {
+        const cs = getComputedStyle(slide);
+        const bgColor = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent'
+          ? cs.backgroundColor
+          : '#ffffff';
+        const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' ? cs.backgroundImage : '';
+        document.documentElement.style.backgroundColor = bgColor;
+        document.body.style.backgroundColor = bgColor;
+        holder.style.backgroundColor = bgColor;
+        holder.style.backgroundImage = bgImg;
+        holder.style.backgroundSize = bgImg ? 'cover' : '';
+      } catch {}
+    }
+
     function updateUi() {
       const slides = getSlides();
       if (!slides.length) return;
       currentSlide = Math.max(0, Math.min(slides.length - 1, currentSlide));
       slides.forEach((s, i) => s.classList.toggle('active', i === currentSlide));
       document.documentElement.classList.add('pptw-ready');
+      syncPresentBackdrop(slides[currentSlide]);
       if (presentMode) applyPresentMotion(slides[currentSlide]);
       if (selectedEl && !slides[currentSlide].contains(selectedEl)) {
         notifySelection(null);
@@ -1164,15 +1255,18 @@ export function buildInteractiveIframeDoc(
         if (typeof msg.motion === 'string') presentMotion = msg.motion;
         document.documentElement.setAttribute('data-motion', presentMotion);
         document.documentElement.classList.toggle('present', presentMode);
+        const slides = getSlides();
+        syncPresentBackdrop(slides[currentSlide]);
         if (presentMode) {
           exitTextEdit(false);
           notifySelection(null);
           hoverBox.style.display = 'none';
           hoverTag.style.display = 'none';
-          const slides = getSlides();
           applyPresentMotion(slides[currentSlide]);
         }
         updateScale();
+        requestAnimationFrame(updateScale);
+        setTimeout(updateScale, 120);
         try { window.focus(); document.body.focus(); } catch {}
       } else if (msg.type === 'pptw:set-motion' && typeof msg.motion === 'string') {
         presentMotion = msg.motion;
@@ -1290,6 +1384,7 @@ export function buildInteractiveIframeDoc(
     try { assignElementIds(); } catch {}
     updateUi();
     updateScale();
+    window.parent.postMessage({ type: 'pptw:iframe-ready', totalSlides: getSlides().length }, '*');
     requestAnimationFrame(() => { updateUi(); updateScale(); });
     window.addEventListener('load', () => { updateUi(); updateScale(); });
     window.addEventListener('resize', updateScale);

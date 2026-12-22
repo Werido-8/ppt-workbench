@@ -143,6 +143,24 @@ export function splitBalancedSlides(rawHtml: string): string[] {
   const parts: string[] = [];
   for (let i = 0; i < starts.length; i++) {
     let seg = cleaned.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : cleaned.length).trim();
+    // 去掉末尾被截断的未闭合标签（如 `<polyline points="890,120 854,12`）
+    const lastLt = seg.lastIndexOf('<');
+    const lastGt = seg.lastIndexOf('>');
+    if (lastLt > lastGt) {
+      seg = seg.slice(0, lastLt).trim();
+    }
+    // 闭合未结束的 HTML 注释
+    const cOpen = seg.lastIndexOf('<!--');
+    const cClose = seg.lastIndexOf('-->');
+    if (cOpen > cClose) {
+      seg += ' -->';
+    }
+    // 闭合截断的 <svg>（避免 SVG foreign content 吞掉后续页）
+    const svgOpens = (seg.match(/<svg\b/gi) ?? []).length;
+    const svgCloses = (seg.match(/<\/svg>/gi) ?? []).length;
+    if (svgOpens > svgCloses) {
+      seg += '</svg>'.repeat(svgOpens - svgCloses);
+    }
     // 平衡 div 标签深度，防止截断页面缺少 </div> 导致后续页嵌套
     const opens = (seg.match(/<div\b/gi) ?? []).length;
     const closes = (seg.match(/<\/div>/gi) ?? []).length;
