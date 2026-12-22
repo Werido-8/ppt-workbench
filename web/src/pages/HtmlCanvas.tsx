@@ -539,6 +539,47 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         setSelected((prev) => (prev ? { ...prev, rect: msg.rect } : prev));
       } else if (msg.type === 'pptw:clear') {
         setSelected(null);
+      } else if (msg.type === 'pptw:undo') {
+        setHistoryIdx((idx) => {
+          if (idx <= 0) return idx;
+          setHistory((hist) => {
+            const snap = hist[idx - 1];
+            if (snap) {
+              setHtml(snap.html);
+              setHeadCss(snap.headCss);
+              setSlideCount(snap.slideCount);
+              setSelected(null);
+              docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
+              initSlideRef.current = Math.min(currentSlide, Math.max(0, snap.slideCount - 1));
+              setDocEpoch((n) => n + 1);
+              schedulePersist(snap.html, snap.headCss, snap.slideCount);
+            }
+            return hist;
+          });
+          return idx - 1;
+        });
+      } else if (msg.type === 'pptw:redo') {
+        setHistoryIdx((idx) => {
+          let nextIdx = idx;
+          setHistory((hist) => {
+            if (idx >= 0 && idx < hist.length - 1) {
+              nextIdx = idx + 1;
+              const snap = hist[nextIdx];
+              if (snap) {
+                setHtml(snap.html);
+                setHeadCss(snap.headCss);
+                setSlideCount(snap.slideCount);
+                setSelected(null);
+                docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
+                initSlideRef.current = Math.min(currentSlide, Math.max(0, snap.slideCount - 1));
+                setDocEpoch((n) => n + 1);
+                schedulePersist(snap.html, snap.headCss, snap.slideCount);
+              }
+            }
+            return hist;
+          });
+          return nextIdx;
+        });
       } else if (msg.type === 'pptw:html-changed' && typeof msg.slidesHtml === 'string') {
         const nextCount = typeof msg.slideCount === 'number' && msg.slideCount > 0 ? msg.slideCount : slideCount || 1;
         setHtml(msg.slidesHtml);

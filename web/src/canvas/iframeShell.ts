@@ -122,7 +122,42 @@ export function buildInteractiveIframeDoc(
       border: 2px solid #2563eb;
       background: rgba(37, 99, 235, 0.04);
       box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+      transition: none;
     }
+    .pptw-handle {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #2563eb;
+      pointer-events: auto;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.2);
+    }
+    .pptw-handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
+    .pptw-handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
+    .pptw-handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+    .pptw-handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+    .pptw-drag-grip {
+      position: absolute;
+      top: -22px;
+      left: 50%;
+      transform: translateX(-50%);
+      height: 18px;
+      padding: 0 8px;
+      border-radius: 999px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 18px;
+      white-space: nowrap;
+      cursor: grab;
+      pointer-events: auto;
+      user-select: none;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+    }
+    .pptw-drag-grip:active { cursor: grabbing; }
     #pptw-hover-tag {
       position: fixed;
       pointer-events: none;
@@ -149,7 +184,13 @@ export function buildInteractiveIframeDoc(
     <div id="slideshow-wrapper">${slidesHtml}</div>
   </div>
   <div id="pptw-hover-box"></div>
-  <div id="pptw-select-box"></div>
+  <div id="pptw-select-box">
+    <span class="pptw-drag-grip" data-pptw-drag="1" title="按住拖动移动位置">⋮⋮ 拖动</span>
+    <span class="pptw-handle nw" data-pptw-resize="nw" title="缩放"></span>
+    <span class="pptw-handle ne" data-pptw-resize="ne" title="缩放"></span>
+    <span class="pptw-handle sw" data-pptw-resize="sw" title="缩放"></span>
+    <span class="pptw-handle se" data-pptw-resize="se" title="缩放"></span>
+  </div>
   <div id="pptw-hover-tag"></div>
 
   <script>
@@ -166,6 +207,38 @@ export function buildInteractiveIframeDoc(
     let manualZoom = null;
     let idSeq = 1;
     let inputTimer = null;
+    let dragState = null;
+    let resizeState = null;
+    let justDragged = false;
+    let clipboardHtml = null;
+
+    function getTranslateXY(el) {
+      const m = (el.style.transform || '').match(/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/i);
+      if (m) return { x: parseFloat(m[1]) || 0, y: parseFloat(m[2]) || 0 };
+      return { x: 0, y: 0 };
+    }
+
+    function setTranslateXY(el, x, y) {
+      const base = (el.style.transform || '').replace(/translate\([^)]*\)/gi, '').trim();
+      const t = 'translate(' + Math.round(x) + 'px, ' + Math.round(y) + 'px)';
+      el.style.transform = base ? (t + ' ' + base) : t;
+    }
+
+    function moveElementBy(el, dx, dy) {
+      if (!el || el.classList.contains('slide-container')) return;
+      const cs = getComputedStyle(el);
+      if (cs.position === 'absolute') {
+        const curL = parseFloat(el.style.left);
+        const curT = parseFloat(el.style.top);
+        const baseL = Number.isFinite(curL) ? curL : (parseFloat(cs.left) || 0);
+        const baseT = Number.isFinite(curT) ? curT : (parseFloat(cs.top) || 0);
+        el.style.left = Math.round(baseL + dx) + 'px';
+        el.style.top = Math.round(baseT + dy) + 'px';
+      } else {
+        const cur = getTranslateXY(el);
+        setTranslateXY(el, cur.x + dx, cur.y + dy);
+      }
+    }
 
     function rgbToHex(c) {
       if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return '';
@@ -404,6 +477,7 @@ export function buildInteractiveIframeDoc(
     }
 
     wrapper.addEventListener('mousemove', (e) => {
+      if (dragState || resizeState) return;
       const target = resolvePickTarget(e.target);
       if (!target || target === selectedEl) {
         hoverBox.style.display = 'none';
@@ -424,8 +498,156 @@ export function buildInteractiveIframeDoc(
       hoverTag.style.display = 'none';
     });
 
+    // 自由拖拽移动（通过顶部拖动手柄，或直接拖拽非编辑中的元素）与四角等比/自由缩放
+    document.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      const raw = e.target;
+      if (!(raw instanceof Element)) return;
+
+      // 1) 四角缩放手柄
+      const resizeCorner = raw.getAttribute('data-pptw-resize');
+      if (resizeCorner && selectedEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = selectedEl.getBoundingClientRect();
+        const wr = wrapper.getBoundingClientRect();
+        const scale = wr.width > 0 ? wr.width / 1280 : (currentZoom || 1);
+        const startW = Math.max(20, r.width / scale);
+        const startH = Math.max(16, r.height / scale);
+        const cs = getComputedStyle(selectedEl);
+        const isAbs = cs.position === 'absolute';
+        resizeState = {
+          el: selectedEl,
+          corner: resizeCorner,
+          startX: e.clientX,
+          startY: e.clientY,
+          startW,
+          startH,
+          ratio: startW / Math.max(1, startH),
+          scale,
+          isAbs,
+          startL: isAbs ? (parseFloat(selectedEl.style.left) || parseFloat(cs.left) || 0) : 0,
+          startT: isAbs ? (parseFloat(selectedEl.style.top) || parseFloat(cs.top) || 0) : 0,
+          moved: false,
+        };
+        return;
+      }
+
+      // 2) 选中框顶部的「⋮⋮ 拖动」手柄
+      if (raw.getAttribute('data-pptw-drag') && selectedEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        const wr = wrapper.getBoundingClientRect();
+        const scale = wr.width > 0 ? wr.width / 1280 : (currentZoom || 1);
+        const cs = getComputedStyle(selectedEl);
+        const isAbs = cs.position === 'absolute';
+        const tr = getTranslateXY(selectedEl);
+        dragState = {
+          el: selectedEl,
+          startX: e.clientX,
+          startY: e.clientY,
+          scale,
+          isAbs,
+          startL: isAbs ? (parseFloat(selectedEl.style.left) || parseFloat(cs.left) || 0) : tr.x,
+          startT: isAbs ? (parseFloat(selectedEl.style.top) || parseFloat(cs.top) || 0) : tr.y,
+          moved: false,
+          fromGrip: true,
+        };
+        return;
+      }
+
+      // 3) 直接拖拽画布上的非文本编辑元素（如图片、SVG、卡片）
+      const target = resolvePickTarget(raw);
+      if (target && !target.isContentEditable) {
+        const wr = wrapper.getBoundingClientRect();
+        const scale = wr.width > 0 ? wr.width / 1280 : (currentZoom || 1);
+        const cs = getComputedStyle(target);
+        const isAbs = cs.position === 'absolute';
+        const tr = getTranslateXY(target);
+        dragState = {
+          el: target,
+          startX: e.clientX,
+          startY: e.clientY,
+          scale,
+          isAbs,
+          startL: isAbs ? (parseFloat(target.style.left) || parseFloat(cs.left) || 0) : tr.x,
+          startT: isAbs ? (parseFloat(target.style.top) || parseFloat(cs.top) || 0) : tr.y,
+          moved: false,
+          fromGrip: false,
+        };
+      }
+    }, true);
+
+    window.addEventListener('mousemove', (e) => {
+      if (dragState) {
+        const dxPx = (e.clientX - dragState.startX) / dragState.scale;
+        const dyPx = (e.clientY - dragState.startY) / dragState.scale;
+        if (!dragState.moved && Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) < 4) return;
+        dragState.moved = true;
+        if (selectedEl !== dragState.el) selectedEl = dragState.el;
+        if (dragState.isAbs) {
+          dragState.el.style.left = Math.round(dragState.startL + dxPx) + 'px';
+          dragState.el.style.top = Math.round(dragState.startT + dyPx) + 'px';
+        } else {
+          setTranslateXY(dragState.el, dragState.startL + dxPx, dragState.startT + dyPx);
+        }
+        const rect = updateSelectBox();
+        if (rect) window.parent.postMessage({ type: 'pptw:rect', rect }, '*');
+      } else if (resizeState) {
+        const dx = (e.clientX - resizeState.startX) / resizeState.scale;
+        const dy = (e.clientY - resizeState.startY) / resizeState.scale;
+        resizeState.moved = true;
+        const c = resizeState.corner;
+        let nw = resizeState.startW + (c.includes('e') ? dx : -dx);
+        let nh = resizeState.startH + (c.includes('s') ? dy : -dy);
+        if (e.shiftKey || resizeState.el.tagName.toUpperCase() === 'IMG' || resizeState.el.tagName.toUpperCase() === 'SVG') {
+          nh = nw / resizeState.ratio;
+        }
+        nw = Math.max(24, Math.round(nw));
+        nh = Math.max(18, Math.round(nh));
+        resizeState.el.style.width = nw + 'px';
+        resizeState.el.style.height = nh + 'px';
+        if (resizeState.isAbs) {
+          if (c.includes('w')) resizeState.el.style.left = Math.round(resizeState.startL + (resizeState.startW - nw)) + 'px';
+          if (c.includes('n')) resizeState.el.style.top = Math.round(resizeState.startT + (resizeState.startH - nh)) + 'px';
+        }
+        const rect = updateSelectBox();
+        if (rect) window.parent.postMessage({ type: 'pptw:rect', rect }, '*');
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (dragState) {
+        const finished = dragState;
+        dragState = null;
+        if (finished.moved) {
+          justDragged = true;
+          setTimeout(() => { justDragged = false; }, 60);
+          notifySelection(finished.el);
+          emitHtmlChanged('style');
+        }
+      }
+      if (resizeState) {
+        const finished = resizeState;
+        resizeState = null;
+        if (finished.moved) {
+          justDragged = true;
+          setTimeout(() => { justDragged = false; }, 60);
+          notifySelection(finished.el);
+          emitHtmlChanged('style');
+        }
+      }
+    });
+
     document.addEventListener('click', (e) => {
-      const target = resolvePickTarget(e.target);
+      if (justDragged) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const raw = e.target;
+      if (raw instanceof Element && (raw.closest('#pptw-select-box'))) return;
+      const target = resolvePickTarget(raw);
       hoverBox.style.display = 'none';
       hoverTag.style.display = 'none';
       if (!target) {
@@ -453,13 +675,110 @@ export function buildInteractiveIframeDoc(
 
     document.addEventListener('keydown', (e) => {
       const el = e.target;
+      const isMod = e.ctrlKey || e.metaKey;
       const editing = el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+
       if (e.key === 'Escape') {
-        if (editing && el.blur) el.blur();
+        if (editing && el.blur) {
+          el.blur();
+          // 第一次 Esc 仅退出文字输入光标，保留元素选中以便直接方向键微调或删除
+          return;
+        }
         notifySelection(null);
         return;
       }
+
+      // 撤销 / 重做（即使焦点在画布内也通知外层工作台）
+      if (isMod && !editing && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        window.parent.postMessage({ type: e.shiftKey ? 'pptw:redo' : 'pptw:undo' }, '*');
+        return;
+      }
+      if (isMod && !editing && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        window.parent.postMessage({ type: 'pptw:redo' }, '*');
+        return;
+      }
+
+      // 选中元素时的富文本快捷键 Ctrl+B / I / U
+      if (isMod && selectedEl && (e.key.toLowerCase() === 'b' || e.key.toLowerCase() === 'i' || e.key.toLowerCase() === 'u')) {
+        e.preventDefault();
+        const k = e.key.toLowerCase();
+        const cs = readComputedStyle(selectedEl);
+        if (k === 'b') selectedEl.style.fontWeight = cs.bold ? '400' : '700';
+        else if (k === 'i') selectedEl.style.fontStyle = cs.italic ? 'normal' : 'italic';
+        else if (k === 'u') selectedEl.style.textDecoration = cs.underline ? 'none' : 'underline';
+        notifySelection(selectedEl);
+        emitHtmlChanged('style');
+        return;
+      }
+
       if (editing) return;
+
+      // 选中元素快捷键：复制 Ctrl+C / 粘贴 Ctrl+V / 快速复刻 Ctrl+D / 删除 Del
+      if (isMod && e.key.toLowerCase() === 'c' && selectedEl && !selectedEl.classList.contains('slide-container')) {
+        e.preventDefault();
+        clipboardHtml = getCleanNodeHtml(selectedEl);
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'v' && clipboardHtml) {
+        const slides = getSlides();
+        const activeSlide = slides[currentSlide];
+        if (activeSlide) {
+          e.preventDefault();
+          const tpl = document.createElement('template');
+          tpl.innerHTML = clipboardHtml;
+          const pasted = tpl.content.firstElementChild;
+          if (pasted) {
+            if (selectedEl && selectedEl.parentElement && activeSlide.contains(selectedEl)) {
+              selectedEl.insertAdjacentElement('afterend', pasted);
+            } else {
+              activeSlide.appendChild(pasted);
+            }
+            moveElementBy(pasted, 20, 20);
+            assignElementIds();
+            notifySelection(pasted);
+            emitHtmlChanged('style');
+          }
+          return;
+        }
+      }
+      if (isMod && e.key.toLowerCase() === 'd' && selectedEl && !selectedEl.classList.contains('slide-container') && selectedEl.parentElement) {
+        e.preventDefault();
+        const clone = selectedEl.cloneNode(true);
+        clone.removeAttribute('data-pptw-el');
+        clone.querySelectorAll && clone.querySelectorAll('[data-pptw-el]').forEach((n) => n.removeAttribute('data-pptw-el'));
+        selectedEl.insertAdjacentElement('afterend', clone);
+        moveElementBy(clone, 20, 20);
+        assignElementIds();
+        notifySelection(clone);
+        emitHtmlChanged('style');
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEl && !selectedEl.classList.contains('slide-container')) {
+        e.preventDefault();
+        selectedEl.remove();
+        notifySelection(null);
+        emitHtmlChanged('style');
+        return;
+      }
+
+      // 方向键：有选中元素时微调移动（Shift 为 10px 步长），无选中元素时左右翻页
+      if (selectedEl && !selectedEl.classList.contains('slide-container')) {
+        const step = e.shiftKey ? 10 : 2;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          moveElementBy(selectedEl, dx, dy);
+          const rect = updateSelectBox();
+          if (rect) window.parent.postMessage({ type: 'pptw:rect', rect }, '*');
+          clearTimeout(inputTimer);
+          inputTimer = setTimeout(() => emitHtmlChanged('style'), 260);
+          return;
+        }
+      }
+
       if (e.key === 'ArrowRight') {
         const slides = getSlides();
         if (currentSlide < slides.length - 1) { currentSlide++; updateUi(); }
