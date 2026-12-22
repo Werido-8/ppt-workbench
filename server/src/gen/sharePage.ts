@@ -129,12 +129,11 @@ export function renderSharePresentationPage(opts: {
     }
     #stage-holder {
       width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
-      overflow: hidden; position: relative;
+      overflow: hidden; position: relative; transition: background 0.35s ease;
     }
     #slideshow-wrapper {
       position: relative; width: 1280px; height: 720px; flex-shrink: 0;
       overflow: hidden; background: #ffffff; cursor: pointer;
-      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
     }
     .slide-container {
       width: 1280px; height: 720px; position: relative; overflow: hidden;
@@ -195,15 +194,16 @@ export function renderSharePresentationPage(opts: {
       background: #2563eb !important; color: #ffffff !important; border-color: #2563eb !important;
     }
 
-    /* 底部自动淡出悬浮 HUD */
+    /* 底部自动隐藏悬浮 HUD（静止时完全隐身不遮挡画面，移动鼠标优雅浮现） */
     #hud {
-      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 950;
+      position: fixed; bottom: 16px; left: 50%; transform: translate(-50%, 10px); z-index: 950;
       display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px;
       background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(148, 163, 184, 0.22);
-      backdrop-filter: blur(14px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-      opacity: 0.26; transition: opacity 0.22s ease;
+      backdrop-filter: blur(14px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    #hud:hover, #hud.awake { opacity: 1; }
+    #hud:hover, #hud.awake { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
     .hud-btn {
       height: 30px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent;
       color: #e2e8f0; font-size: 12px; font-weight: 550; cursor: pointer;
@@ -381,11 +381,25 @@ export function renderSharePresentationPage(opts: {
       });
     }
 
+    function syncStageBackdrop(slide) {
+      if (!slide) return;
+      const cs = getComputedStyle(slide);
+      const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' ? cs.backgroundImage : '';
+      const bgCol = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent'
+        ? cs.backgroundColor
+        : '#ffffff';
+      document.documentElement.style.background = bgCol;
+      document.body.style.background = bgCol;
+      holder.style.backgroundColor = bgCol;
+      holder.style.backgroundImage = bgImg;
+    }
+
     function updateUi() {
       if (!slides.length) return;
       current = Math.max(0, Math.min(slides.length - 1, current));
       slides.forEach((s, i) => s.classList.toggle('active', i === current));
       const activeSlide = slides[current];
+      syncStageBackdrop(activeSlide);
       initInteractiveGroups(activeSlide);
       applyStaggerToSlide(activeSlide);
       counter.textContent = (current + 1) + ' / ' + slides.length;
@@ -520,8 +534,11 @@ export function renderSharePresentationPage(opts: {
     document.addEventListener('mousemove', () => {
       hud.classList.add('awake');
       clearTimeout(wakeTimer);
-      wakeTimer = setTimeout(() => hud.classList.remove('awake'), 2200);
+      wakeTimer = setTimeout(() => hud.classList.remove('awake'), 1800);
     });
+
+    // 打开即尝试静默进入原生全屏（受浏览器安全策略拦截时自动忽略，可通过点击全屏图标或按 F 进入）
+    try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch {}
 
     updateMotionUi();
     updateUi();
