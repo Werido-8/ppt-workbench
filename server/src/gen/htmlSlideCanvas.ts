@@ -436,8 +436,10 @@ export function buildHtmlDeckState(
     id: `m-${Date.now().toString(36)}-a`,
     role: 'assistant',
     content: assistantReply,
+    status: 'done',
     at: now,
   };
+  const doneUserMsg: HtmlCanvasMessage = { ...userMsg, status: 'done' };
   const prevVersions = prev?.versions ?? [];
   const nextVerNum = (prevVersions[prevVersions.length - 1]?.version ?? 0) + 1;
   const verId = `v-${Date.now().toString(36)}-${nextVerNum}`;
@@ -459,7 +461,7 @@ export function buildHtmlDeckState(
     html: parsed.slidesHtml,
     headCss: parsed.headCss || undefined,
     slideCount: parsed.slideCount,
-    messages: [...(prev?.messages ?? []), userMsg, assistantMsg].slice(-40),
+    messages: [...(prev?.messages ?? []), doneUserMsg, assistantMsg].slice(-40),
     versions: [...prevVersions, versionEntry].slice(-30),
     activeVersionId: verId,
     model,

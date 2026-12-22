@@ -6104,6 +6104,46 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   border-color: var(--accent) !important;
 }
 
+.hc-msg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 1px 2px;
+}
+.hc-msg-status.st-done {
+  color: #059669;
+}
+.hc-msg-status.st-pending {
+  color: var(--accent);
+}
+.hc-msg-status.st-cancelled {
+  color: #d97706;
+}
+.hc-msg-status.st-error {
+  color: #dc2626;
+}
+.hc-msg-retry {
+  margin-left: 4px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: 0.88;
+}
+.hc-msg-retry:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(15, 23, 42, 0.05);
+}
+.hc-msg-retry:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;

@@ -90,6 +90,8 @@ export interface HtmlCanvasMessage {
   content: string;
   images?: string[];
   files?: string[];
+  status?: 'pending' | 'done' | 'error' | 'cancelled';
+  errorMsg?: string;
   at: string;
 }
 

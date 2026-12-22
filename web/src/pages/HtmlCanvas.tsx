@@ -327,17 +327,26 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setStreamChars(0);
       setShowThought(false);
 
+      const localMsgId = `m-local-${Date.now()}`;
       const optimisticUser: HtmlCanvasMessage = {
-        id: `m-local-${Date.now()}`,
+        id: localMsgId,
         role: 'user',
         content: promptText.trim(),
         ...(opts.extraImageUrls?.length ? { images: opts.extraImageUrls } : {}),
         ...(opts.extraFileNames?.length ? { files: opts.extraFileNames } : {}),
+        status: 'pending',
         at: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, optimisticUser]);
 
+      const markLocalStatus = (status: 'error' | 'cancelled', errorMsg?: string) => {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === localMsgId ? { ...m, status, ...(errorMsg ? { errorMsg } : {}) } : m)),
+        );
+      };
+
       let completed = false;
+      let hadError = false;
       try {
         await api.canvasGenerateStream(
           projectId,
@@ -382,13 +391,26 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               });
               setSavedFlag(true);
             } else if (ev.type === 'error') {
-              toastError(new Error(ev.message || '生成失败'));
+              hadError = true;
+              const errMsg = ev.message || '生成失败';
+              markLocalStatus('error', errMsg);
+              toastError(new Error(errMsg));
             }
           },
           ac.signal,
         );
+        if (!completed && !hadError) {
+          if (ac.signal.aborted) markLocalStatus('cancelled');
+          else markLocalStatus('error', '未收到完整结果');
+        }
       } catch (e) {
-        if (!ac.signal.aborted) toastError(e);
+        if (ac.signal.aborted) {
+          markLocalStatus('cancelled');
+        } else {
+          const errMsg = (e as Error)?.message || '请求异常';
+          markLocalStatus('error', errMsg);
+          toastError(e);
+        }
       } finally {
         if (abortRef.current === ac) abortRef.current = null;
         setGenerating(false);
@@ -1674,23 +1696,70 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                       <p>在下方描述你的想法或贴入参考图片，可自由增页、重绘当前页或整体调整风格。</p>
                     </div>
                   ) : (
-                    messages.map((m) => (
-                      <div key={m.id} className={`hc-msg ${m.role}`}>
-                        <span className={`hc-msg-avatar ${m.role}`} aria-hidden="true">
-                          <Icon name={m.role === 'user' ? 'user' : 'sparkles'} size={13} />
-                        </span>
-                        <div className="hc-msg-col">
-                          {m.images?.length ? (
-                            <div className="hc-msg-thumbs">
-                              {m.images.map((u, i) => (
-                                <img key={i} src={u} alt="参考图" />
-                              ))}
-                            </div>
-                          ) : null}
-                          <div className="hc-msg-bubble">{m.content}</div>
+                    messages.map((m, mIdx) => {
+                      const nextMsg = messages[mIdx + 1];
+                      const inferredStatus =
+                        m.role === 'user'
+                          ? m.status ?? (nextMsg?.role === 'assistant' ? 'done' : undefined)
+                          : undefined;
+                      return (
+                        <div key={m.id} className={`hc-msg ${m.role}`}>
+                          <span className={`hc-msg-avatar ${m.role}`} aria-hidden="true">
+                            <Icon name={m.role === 'user' ? 'user' : 'sparkles'} size={13} />
+                          </span>
+                          <div className="hc-msg-col">
+                            {m.images?.length ? (
+                              <div className="hc-msg-thumbs">
+                                {m.images.map((u, i) => (
+                                  <img key={i} src={u} alt="参考图" />
+                                ))}
+                              </div>
+                            ) : null}
+                            <div className="hc-msg-bubble">{m.content}</div>
+                            {m.role === 'user' && inferredStatus ? (
+                              <div className={`hc-msg-status st-${inferredStatus}`} title={m.errorMsg || ''}>
+                                {inferredStatus === 'done' ? (
+                                  <>
+                                    <Icon name="check" size={11} />
+                                    <span>已回复</span>
+                                  </>
+                                ) : inferredStatus === 'pending' ? (
+                                  <>
+                                    <Icon name="loader" size={11} />
+                                    <span>生成中…</span>
+                                  </>
+                                ) : inferredStatus === 'cancelled' ? (
+                                  <>
+                                    <span>已取消</span>
+                                    <button
+                                      type="button"
+                                      className="hc-msg-retry"
+                                      disabled={generating}
+                                      onClick={() => void submitChatFollowup(m.content)}
+                                    >
+                                      重试
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Icon name="x" size={11} />
+                                    <span>{m.errorMsg ? `异常：${m.errorMsg.slice(0, 26)}` : '生成异常'}</span>
+                                    <button
+                                      type="button"
+                                      className="hc-msg-retry"
+                                      disabled={generating}
+                                      onClick={() => void submitChatFollowup(m.content)}
+                                    >
+                                      重试
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                   {generating ? (
                     <div className="hc-msg assistant">
