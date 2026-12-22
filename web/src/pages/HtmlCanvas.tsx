@@ -44,6 +44,20 @@ type ChatScope = 'auto' | 'replace' | 'append' | 'full';
 
 const PRESET_COLORS = ['#0f172a', '#334155', '#64748b', '#ffffff', '#047857', '#0ea5e9', '#2563eb', '#7c3aed', '#e11d48', '#d97706'];
 
+function fmtClock(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  if (sameDay) return `${hh}:${mm}:${ss}`;
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:${mm}`;
+}
+
 function AttachedChip({ file, onRemove }: { file: File; onRemove: () => void }) {
   const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
   const [thumb, setThumb] = useState<string | null>(null);
@@ -136,9 +150,21 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [modelLabel, setModelLabel] = useState<string | null>(null);
 
-  // 右侧三合一面板状态
+  // 右侧三合一面板状态（默认加宽至 428px，支持左边缘拖拽自由调宽）
   const [rightTab, setRightTab] = useState<RightTab>('ai');
   const [chatScope, setChatScope] = useState<ChatScope>('auto');
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('pptw:hcRightWidth'));
+      return Number.isFinite(n) && n >= 360 && n <= 620 ? n : 428;
+    } catch {
+      return 428;
+    }
+  });
+
+  // 每页 / 整份 AI 生成演讲提示词状态
+  const [noteGuidance, setNoteGuidance] = useState('');
+  const [noteGenMode, setNoteGenMode] = useState<'single' | 'all' | null>(null);
 
   // 底部演讲者备注栏（可拖拽伸缩）
   const [notesOpen, setNotesOpen] = useState<boolean>(() => {
@@ -152,9 +178,9 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [notesHeight, setNotesHeight] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem('pptw:hcNotesHeight'));
-      return Number.isFinite(n) && n >= 48 && n <= 260 ? n : 76;
+      return Number.isFinite(n) && n >= 72 && n <= 300 ? n : 114;
     } catch {
-      return 76;
+      return 114;
     }
   });
 
@@ -952,17 +978,57 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     e.preventDefault();
     const startY = e.clientY;
     const startH = notesHeight;
+    let latestH = startH;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(48, Math.min(260, startH + (startY - ev.clientY)));
-      setNotesHeight(next);
+      latestH = Math.max(72, Math.min(300, startH + (startY - ev.clientY)));
+      setNotesHeight(latestH);
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      try { localStorage.setItem('pptw:hcNotesHeight', String(notesHeight)); } catch { /* ignore */ }
+      try { localStorage.setItem('pptw:hcNotesHeight', String(latestH)); } catch { /* ignore */ }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const startResizeRight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = rightWidth;
+    let latestW = startW;
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.max(360, Math.min(620, startW + (startX - ev.clientX)));
+      setRightWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try { localStorage.setItem('pptw:hcRightWidth', String(latestW)); } catch { /* ignore */ }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleGenerateNotes = async (mode: 'single' | 'all') => {
+    if (!html || noteGenMode) return;
+    setNoteGenMode(mode);
+    try {
+      const res = await api.canvasGenerateNotes(projectId, {
+        mode,
+        slideIndex: currentSlide,
+        slidesHtml: html,
+        existingNotes: notes,
+        instruction: noteGuidance.trim() || undefined,
+      });
+      setNotes(res.notes);
+      setSavedFlag(true);
+      toast(mode === 'all' ? `已为全部 ${res.notes.length} 页生成演讲提示词` : `已更新第 ${currentSlide + 1} 页演讲提示词`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setNoteGenMode(null);
+    }
   };
 
   // 版本回退
@@ -1640,14 +1706,53 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             ) : null}
           </div>
 
-          {/* 底部可拖拽演讲者备注栏（导出 PPTX 自动写入） */}
+          {/* 底部可拖拽演讲者备注 / 演讲提示词栏（支持单页/整份 AI 生成、人工调试给意见重写，导出 PPTX 自动写入） */}
           {!fullscreen && notesOpen ? (
             <div className="hc-wb-notes" style={{ height: notesHeight }}>
-              <div className="hc-notes-drag" onMouseDown={startResizeNotes} title="拖拽调整演讲稿高度" />
+              <div className="hc-notes-drag" onMouseDown={startResizeNotes} title="拖拽调整演讲提示词区域高度" />
+              <div className="hc-notes-bar">
+                <span className="hc-notes-label">
+                  <Icon name="fileText" size={12} />
+                  第 {currentSlide + 1} 页演讲提示词
+                </span>
+                <input
+                  className="hc-notes-guide-input"
+                  value={noteGuidance}
+                  disabled={!!noteGenMode}
+                  onChange={(e) => setNoteGuidance(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleGenerateNotes('single');
+                    }
+                  }}
+                  placeholder="可输入用户说明或调试意见（如：面向集团领导、口语简洁、强调业务价值）…"
+                />
+                <button
+                  type="button"
+                  className="hc-notes-ai-btn"
+                  disabled={!html || !!noteGenMode || generating}
+                  onClick={() => void handleGenerateNotes('single')}
+                  title="结合上方说明为当前页生成或重写演讲提示词"
+                >
+                  <Icon name={noteGenMode === 'single' ? 'loader' : 'sparkles'} size={12} />
+                  {noteGenMode === 'single' ? '生成中…' : curNote.trim() ? '重写本页' : 'AI 生成本页'}
+                </button>
+                <button
+                  type="button"
+                  className="hc-notes-ai-btn ghost"
+                  disabled={!html || !!noteGenMode || generating}
+                  onClick={() => void handleGenerateNotes('all')}
+                  title="结合上方说明为整份 PPT 逐页生成连贯演讲提示词"
+                >
+                  <Icon name={noteGenMode === 'all' ? 'loader' : 'wand'} size={12} />
+                  {noteGenMode === 'all' ? '整份生成中…' : '整份重新生成'}
+                </button>
+              </div>
               <textarea
                 value={curNote}
                 onChange={(e) => handleNoteChange(e.target.value)}
-                placeholder={`第 ${currentSlide + 1} 页演讲者备注（导出 PPTX 时自动写入 WPS / PowerPoint 备注区）…`}
+                placeholder={`第 ${currentSlide + 1} 页演讲提示词（可直接手写修改，或填上方意见点「重写本页」/「整份重新生成」，导出 PPTX 时自动写入备注）…`}
               />
             </div>
           ) : null}
@@ -1689,9 +1794,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           ) : null}
         </main>
 
-        {/* 右侧：三合一专业侧边栏（AI 对话 | 属性 | 流水线） */}
+        {/* 右侧：三合一专业侧边栏（AI 对话 | 属性 | 流水线，支持左边缘拖拽调宽） */}
         {!fullscreen ? (
-          <aside className="hc-wb-right" aria-label="右侧功能面板">
+          <aside className="hc-wb-right" style={{ width: rightWidth }} aria-label="右侧功能面板">
+            <div className="hc-right-resize" onMouseDown={startResizeRight} title="拖拽调整右侧面板宽度" />
             <div className="hc-right-tabs">
               <button type="button" className={rightTab === 'ai' ? 'active' : ''} onClick={() => setRightTab('ai')}>
                 <Icon name="sparkles" size={13} />
@@ -1757,46 +1863,49 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                               </div>
                             ) : null}
                             <div className="hc-msg-bubble">{m.content}</div>
-                            {m.role === 'user' && inferredStatus ? (
-                              <div className={`hc-msg-status st-${inferredStatus}`} title={m.errorMsg || ''}>
-                                {inferredStatus === 'done' ? (
-                                  <>
-                                    <Icon name="check" size={11} />
-                                    <span>已回复</span>
-                                  </>
-                                ) : inferredStatus === 'pending' ? (
-                                  <>
-                                    <Icon name="loader" size={11} />
-                                    <span>生成中…</span>
-                                  </>
-                                ) : inferredStatus === 'cancelled' ? (
-                                  <>
-                                    <span>已取消</span>
-                                    <button
-                                      type="button"
-                                      className="hc-msg-retry"
-                                      disabled={generating}
-                                      onClick={() => void submitChatFollowup(m.content)}
-                                    >
-                                      重试
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Icon name="x" size={11} />
-                                    <span>{m.errorMsg ? `异常：${m.errorMsg.slice(0, 26)}` : '生成异常'}</span>
-                                    <button
-                                      type="button"
-                                      className="hc-msg-retry"
-                                      disabled={generating}
-                                      onClick={() => void submitChatFollowup(m.content)}
-                                    >
-                                      重试
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            ) : null}
+                            <div className="hc-msg-meta-row">
+                              {m.at ? <span className="hc-msg-time">{fmtClock(m.at)}</span> : null}
+                              {m.role === 'user' && inferredStatus ? (
+                                <div className={`hc-msg-status st-${inferredStatus}`} title={m.errorMsg || ''}>
+                                  {inferredStatus === 'done' ? (
+                                    <>
+                                      <Icon name="check" size={11} />
+                                      <span>已回复</span>
+                                    </>
+                                  ) : inferredStatus === 'pending' ? (
+                                    <>
+                                      <Icon name="loader" size={11} />
+                                      <span>生成中…</span>
+                                    </>
+                                  ) : inferredStatus === 'cancelled' ? (
+                                    <>
+                                      <span>已取消</span>
+                                      <button
+                                        type="button"
+                                        className="hc-msg-retry"
+                                        disabled={generating}
+                                        onClick={() => void submitChatFollowup(m.content)}
+                                      >
+                                        重试
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Icon name="x" size={11} />
+                                      <span>{m.errorMsg ? `异常：${m.errorMsg.slice(0, 26)}` : '生成异常'}</span>
+                                      <button
+                                        type="button"
+                                        className="hc-msg-retry"
+                                        disabled={generating}
+                                        onClick={() => void submitChatFollowup(m.content)}
+                                      >
+                                        重试
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
                         </div>
                       );

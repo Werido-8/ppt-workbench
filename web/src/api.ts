@@ -415,6 +415,10 @@ export const api = {
   ) => req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('PATCH', `/api/projects/${id}/canvas`, body),
   canvasRestoreVersion: (id: string, vid: string) =>
     req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('POST', `/api/projects/${id}/canvas/versions/${encodeURIComponent(vid)}/restore`),
+  canvasGenerateNotes: (
+    id: string,
+    body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string },
+  ) => req<{ ok: boolean; notes: string[]; model: string }>('POST', `/api/projects/${id}/canvas/notes`, body),
   canvasToDeck: (id: string, deck: Deck) =>
     req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),
   exportCustomDeckPptx: async (id: string, deck: Deck, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {

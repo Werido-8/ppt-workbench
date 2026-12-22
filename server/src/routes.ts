@@ -24,7 +24,7 @@ import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
-import { buildHtmlDeckState, generateHtmlCanvasSlides, patchHtmlCanvasElement } from './gen/htmlSlideCanvas';
+import { buildHtmlDeckState, generateHtmlCanvasNotes, generateHtmlCanvasSlides, patchHtmlCanvasElement } from './gen/htmlSlideCanvas';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -1205,6 +1205,43 @@ export async function registerRoutes(app: FastifyInstance) {
     };
     const updatedAt = Projects.update(id, { htmlDeck: next, status: 'generated' });
     return { ok: true, updatedAt, htmlDeck: next };
+  });
+
+  app.post('/api/projects/:id/canvas/notes', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        mode: z.enum(['single', 'all']),
+        slideIndex: z.number().int().min(0).max(100).optional(),
+        slidesHtml: z.string().min(10).max(1600000).optional(),
+        existingNotes: z.array(z.string().max(8000)).max(100).optional(),
+        instruction: z.string().max(2000).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    const slidesHtml = b.data.slidesHtml || p.htmlDeck?.html;
+    if (!slidesHtml) return reply.code(400).send({ error: '当前画布暂无幻灯片内容' });
+    try {
+      const res = await generateHtmlCanvasNotes({
+        project: p,
+        mode: b.data.mode,
+        slideIndex: b.data.slideIndex,
+        slidesHtml,
+        existingNotes: b.data.existingNotes ?? p.htmlDeck?.notes,
+        instruction: b.data.instruction,
+      });
+      if (p.htmlDeck) {
+        Projects.update(id, {
+          htmlDeck: { ...p.htmlDeck, notes: res.notes, updatedAt: new Date().toISOString() },
+        });
+      }
+      return { ok: true, ...res };
+    } catch (e) {
+      const msg = (e as Error).message;
+      return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
+    }
   });
 
   /** 将前端 DOM 提取出的 Deck 内联 data:image 落盘为项目资产，保持 deck_json 轻巧 */

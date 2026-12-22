@@ -6,7 +6,7 @@
  */
 import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
-import { getLlm, type ImagePart } from '../llm';
+import { chatJson, getLlm, type ImagePart } from '../llm';
 import { getTemplate } from '../registry';
 import { extractTemplateVisualDNA, loadVisualImagesFromItems } from './templateStyle';
 
@@ -421,6 +421,98 @@ export async function patchHtmlCanvasElement(opts: {
     html,
     model: llm.label,
   };
+}
+
+function extractReadableText(slideHtml: string): string {
+  return slideHtml
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 为单页或整份直出幻灯片生成/调试演讲稿（口播提示词），支持用户自定义风格与修改意见 */
+export async function generateHtmlCanvasNotes(opts: {
+  project: ProjectRow;
+  mode: 'single' | 'all';
+  slideIndex?: number;
+  slidesHtml: string;
+  existingNotes?: string[];
+  instruction?: string;
+}): Promise<{ notes: string[]; model: string }> {
+  const llm = getLlm('edit') ?? getLlm('generate');
+  if (!llm) {
+    throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
+  }
+
+  const slides = splitBalancedSlides(opts.slidesHtml);
+  if (!slides.length) throw new Error('当前画布暂无可生成演讲稿的页面');
+
+  const slideTexts = slides.map((s, i) => `【第 ${i + 1} 页】${extractReadableText(s).slice(0, 1400)}`);
+  const baseNotes = Array.from({ length: slides.length }, (_, i) => opts.existingNotes?.[i] ?? '');
+  const guidance = opts.instruction?.trim();
+
+  if (opts.mode === 'single') {
+    const idx = Math.max(0, Math.min(slides.length - 1, opts.slideIndex ?? 0));
+    const curNote = baseNotes[idx]?.trim();
+    const res = await chatJson<{ note: string }>(
+      llm,
+      [
+        {
+          role: 'system',
+          content: `你是资深企业汇报演讲教练，擅长为 PPT 撰写自然流畅、重点突出、可直接口播的演讲稿（演讲提示词）。
+只输出严格 JSON：{"note":"本页演讲稿纯文本"}，不要输出 Markdown 符号（如 **、#）。`,
+        },
+        {
+          role: 'user',
+          content: [
+            `演示标题：${opts.project.htmlDeck?.title || opts.project.title}`,
+            `当前需要撰写演讲稿的页面：第 ${idx + 1} 页 / 共 ${slides.length} 页`,
+            `本页画面文字内容：\n${slideTexts[idx]}`,
+            idx > 0 ? `上一页概要（用于自然承接）：${slideTexts[idx - 1].slice(0, 300)}` : '',
+            idx + 1 < slides.length ? `下一页概要（用于自然过渡）：${slideTexts[idx + 1].slice(0, 300)}` : '',
+            curNote ? `当前已有演讲稿（请结合用户意见优化重写）：\n${curNote}` : '',
+            guidance ? `用户特别说明 / 修改意见：${guidance}` : '默认要求：约 80–150 字，口语自然、逻辑清晰、突出核心结论与业务价值。',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+      ],
+      (v) => (!v || typeof v.note !== 'string' || !v.note.trim() ? 'note 必须是非空字符串' : null),
+      { temperature: 0.45, maxTokens: 2000 },
+    );
+    baseNotes[idx] = res.note.replace(/\*\*/g, '').trim();
+    return { notes: baseNotes, model: llm.label };
+  }
+
+  const res = await chatJson<{ notes: string[] }>(
+    llm,
+    [
+      {
+        role: 'system',
+        content: `你是资深企业汇报演讲教练，负责为整份演示文稿逐页撰写连贯、自然、重点突出的演讲稿（演讲提示词），页与页之间具备自然的过渡衔接。
+只输出严格 JSON：{"notes":["第1页演讲稿","第2页演讲稿",...]}，数组长度必须严格等于总页数，严禁输出 Markdown 符号（如 **、#）。`,
+      },
+      {
+        role: 'user',
+        content: [
+          `演示标题：${opts.project.htmlDeck?.title || opts.project.title}（共 ${slides.length} 页）`,
+          `全部页面画面文字内容：\n${slideTexts.join('\n\n')}`,
+          guidance ? `用户特别说明 / 风格要求：${guidance}` : '默认要求：每页约 80–140 字，口语自然流畅、紧扣画面核心观点，前后页过渡自然。',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+    ],
+    (v) => (!v || !Array.isArray(v.notes) || v.notes.length === 0 ? 'notes 必须是非空字符串数组' : null),
+    { temperature: 0.45, maxTokens: 6000 },
+  );
+
+  const nextNotes = slides.map((_, i) => String(res.notes[i] ?? baseNotes[i] ?? '').replace(/\*\*/g, '').trim());
+  return { notes: nextNotes, model: llm.label };
 }
 
 export function buildHtmlDeckState(
