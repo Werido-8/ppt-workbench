@@ -1411,11 +1411,11 @@ export function Home() {
       </div>
 
       {list.loading && !list.data ? <div className="empty">加载中…</div> : null}
-      {!list.loading && filtered.length === 0 && list.data && list.data.length > 0 ? (
-        <div className="card empty" style={{ marginBottom: 18 }}>
-          没有匹配当前筛选条件的演示项目。
-          <a onClick={() => { setQ(''); setFilter('all'); }} style={{ cursor: 'pointer', marginLeft: 6 }}>
-            重置筛选 →
+      {!list.loading && q.trim() && filtered.length === 0 && list.data && list.data.length > 0 ? (
+        <div className="card empty" style={{ marginBottom: 12, padding: '12px 16px' }}>
+          没有找到标题包含「{q.trim()}」的演示项目。
+          <a onClick={() => setQ('')} style={{ cursor: 'pointer', marginLeft: 6 }}>
+            清空搜索 →
           </a>
         </div>
       ) : null}
