@@ -49,6 +49,11 @@ try {
 } catch {
   /* column already exists */
 }
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN html_deck_json TEXT`);
+} catch {
+  /* column already exists */
+}
 
 const now = () => new Date().toISOString();
 const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
@@ -79,6 +84,25 @@ export interface GenLogEntry {
   at: string;
 }
 
+export interface HtmlCanvasMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  images?: string[];
+  files?: string[];
+  at: string;
+}
+
+export interface HtmlDeckState {
+  title: string;
+  html: string;
+  headCss?: string;
+  slideCount: number;
+  messages: HtmlCanvasMessage[];
+  model?: string;
+  updatedAt: string;
+}
+
 export interface ProjectRow {
   id: string;
   title: string;
@@ -86,6 +110,7 @@ export interface ProjectRow {
   brief: Brief | null;
   outline: Outline | null;
   deck: Deck | null;
+  htmlDeck: HtmlDeckState | null;
   genLog: GenLogEntry[];
   templateId: string | null;
   pipelineId: string | null;
@@ -101,6 +126,7 @@ function rowToProject(r: Record<string, unknown>): ProjectRow {
     brief: j<Brief>(r.brief_json),
     outline: j<Outline>(r.outline_json),
     deck: j<Deck>(r.deck_json),
+    htmlDeck: j<HtmlDeckState>(r.html_deck_json),
     genLog: j<GenLogEntry[]>(r.gen_log_json) ?? [],
     templateId: (r.template_id as string) ?? null,
     pipelineId: (r.pipeline_id as string) ?? null,
@@ -112,9 +138,23 @@ function rowToProject(r: Record<string, unknown>): ProjectRow {
 export const Projects = {
   list() {
     return db
-      .prepare(`SELECT id, title, status, template_id, created_at, updated_at, json_array_length(json_extract(deck_json,'$.slides')) AS slides FROM projects ORDER BY updated_at DESC`)
+      .prepare(
+        `SELECT id, title, status, template_id, created_at, updated_at,
+         COALESCE(json_array_length(json_extract(deck_json,'$.slides')), json_extract(html_deck_json,'$.slideCount'), 0) AS slides,
+         CASE WHEN html_deck_json IS NOT NULL AND html_deck_json != '' THEN 1 ELSE 0 END AS is_html_canvas
+         FROM projects ORDER BY updated_at DESC`,
+      )
       .all()
-      .map((r) => ({ id: r.id, title: r.title, status: r.status, templateId: r.template_id, slides: r.slides ?? 0, createdAt: r.created_at, updatedAt: r.updated_at }));
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        status: r.status,
+        templateId: r.template_id,
+        slides: (r.slides as number) ?? 0,
+        isHtmlCanvas: Boolean(r.is_html_canvas),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }));
   },
   get(id: string): ProjectRow | null {
     const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
@@ -127,7 +167,7 @@ export const Projects = {
     );
     return this.get(id)!;
   },
-  update(id: string, patch: Partial<{ title: string; status: string; brief: Brief; outline: Outline | null; deck: Deck; genLog: GenLogEntry[]; templateId: string | null; pipelineId: string | null }>) {
+  update(id: string, patch: Partial<{ title: string; status: string; brief: Brief; outline: Outline | null; deck: Deck; htmlDeck: HtmlDeckState | null; genLog: GenLogEntry[]; templateId: string | null; pipelineId: string | null }>) {
     const sets: string[] = [];
     const vals: (string | null)[] = [];
     const map: Record<string, [string, (v: unknown) => string | null]> = {
@@ -136,6 +176,7 @@ export const Projects = {
       brief: ['brief_json', (v) => JSON.stringify(v)],
       outline: ['outline_json', (v) => (v ? JSON.stringify(v) : null)],
       deck: ['deck_json', (v) => JSON.stringify(v)],
+      htmlDeck: ['html_deck_json', (v) => (v ? JSON.stringify(v) : null)],
       genLog: ['gen_log_json', (v) => JSON.stringify(v)],
       templateId: ['template_id', (v) => (v as string) ?? null],
       pipelineId: ['pipeline_id', (v) => (v as string) ?? null],

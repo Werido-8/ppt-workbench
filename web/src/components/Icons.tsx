@@ -62,7 +62,17 @@ export type IconName =
   | 'workbenchMark'
   | 'eye'
   | 'eyeOff'
-  | 'pipette';
+  | 'pipette'
+  | 'chevronDown'
+  | 'chevronLeft'
+  | 'chevronRight'
+  | 'arrowUp'
+  | 'sun'
+  | 'moon'
+  | 'minimize'
+  | 'loader'
+  | 'code'
+  | 'zap';
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   const props: React.SVGProps<SVGSVGElement> = {
@@ -543,6 +553,68 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: nu
           <path d="m2 22 1-1h3l9-9" />
           <path d="M3 21v-3l9-9" />
           <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+        </svg>
+      );
+    case 'chevronDown':
+      return (
+        <svg {...props}>
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      );
+    case 'chevronLeft':
+      return (
+        <svg {...props}>
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+      );
+    case 'chevronRight':
+      return (
+        <svg {...props}>
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      );
+    case 'arrowUp':
+      return (
+        <svg {...props}>
+          <path d="M12 19V5M5 12l7-7 7 7" />
+        </svg>
+      );
+    case 'sun':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+      );
+    case 'moon':
+      return (
+        <svg {...props}>
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+        </svg>
+      );
+    case 'minimize':
+      return (
+        <svg {...props}>
+          <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+        </svg>
+      );
+    case 'loader':
+      return (
+        <svg {...props} className={className ? `${className} spin` : 'spin'}>
+          <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+        </svg>
+      );
+    case 'code':
+      return (
+        <svg {...props}>
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+        </svg>
+      );
+    case 'zap':
+      return (
+        <svg {...props}>
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
         </svg>
       );
   }

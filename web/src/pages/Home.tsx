@@ -532,6 +532,61 @@ export function Home() {
     navigate('/new');
   };
 
+  /** Gemini 同款直出入口：零多余中间步骤，直接携原图/文件发给模型生成可编辑 HTML 幻灯片 */
+  const startHtmlCanvasFromComposer = async () => {
+    if (submitting) return;
+    const text = prompt.trim();
+    if (!text && attachedFiles.length === 0) {
+      toast('请先输入需求或粘贴一张参考图片');
+      textareaRef.current?.focus();
+      return;
+    }
+    const effectivePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
+    setSubmitting(true);
+    try {
+      const draftBrief: Brief = {
+        topic: text.slice(0, 48) || 'AI 直出幻灯片',
+        requirements: effectivePrompt,
+        scenario: selectedScenario,
+        pageCount,
+        templateId: selectedTplId,
+        pipelineId: 'standard',
+      };
+      const created = await api.createProject(draftBrief);
+      let extraImageUrls: string[] = [];
+      let extraFileNames: string[] = [];
+      if (attachedFiles.length > 0) {
+        const uploaded = await api.uploadFiles(created.id, attachedFiles, 'ref');
+        const errs = uploaded.filter((x) => 'error' in x) as { filename: string; error: string }[];
+        if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
+        extraImageUrls = uploaded
+          .filter((x): x is { id: string; filename: string; kind: string; chars: number; url: string } => 'url' in x && x.kind === 'image')
+          .map((x) => x.url);
+        extraFileNames = uploaded
+          .filter((x): x is { id: string; filename: string; kind: string; chars: number; url: string } => 'url' in x && x.kind !== 'image')
+          .map((x) => x.filename);
+      }
+      try {
+        window.sessionStorage.setItem(
+          'pptw:canvasAutoPrompt',
+          JSON.stringify({
+            projectId: created.id,
+            prompt: effectivePrompt,
+            extraImageUrls,
+            extraFileNames,
+          }),
+        );
+      } catch {
+        /* ignore */
+      }
+      navigate(`/canvas/${created.id}`);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setPrompt(val);
@@ -853,6 +908,16 @@ export function Home() {
                 >
                   <Icon name="snowflake" size={14} />
                 </button>
+                <button
+                  type="button"
+                  className="btn sm hc-launch-btn"
+                  disabled={submitting}
+                  onClick={() => void startHtmlCanvasFromComposer()}
+                  title="跳过大纲，将文字/图片直接发给模型生成 Gemini 同款可编辑 HTML 幻灯片"
+                >
+                  <Icon name="zap" size={13} />
+                  {submitting ? '准备中…' : '直出画布'}
+                </button>
                 <button type="button" className="btn primary sm" disabled={submitting} onClick={() => void startFromComposer()}>
                   <Icon name="sparkles" size={13} />
                   {submitting ? '准备中…' : '生成大纲'}{' '}
@@ -1052,24 +1117,26 @@ export function Home() {
                 : STATUS[p.status] ?? [p.status, ''];
           const targetRoute = isRunning
             ? `/new/${p.id}`
-            : p.status === 'generated' || isBgDoneDeck
-              ? `/p/${p.id}`
-              : `/new/${p.id}`;
+            : p.isHtmlCanvas
+              ? `/canvas/${p.id}`
+              : p.status === 'generated' || isBgDoneDeck
+                ? `/p/${p.id}`
+                : `/new/${p.id}`;
           return (
             <article
               key={p.id}
               className="deck-card"
               onClick={() => navigate(targetRoute)}
             >
-              <ProjectCover project={p} index={idx} tplName={tplName} />
+              <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
               <div className="deck-meta">
                 <div className="deck-meta-text">
                   <div className="deck-meta-name">{p.title}</div>
                   <div className="deck-meta-sub">
-                    {tplName} · 更新于 {fmtTime(p.updatedAt)}
+                    {p.isHtmlCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
                   </div>
                 </div>
-                <span className={`tag ${stTone}`}>{stLabel}</span>
+                <span className={`tag ${p.isHtmlCanvas ? 'brand' : stTone}`}>{p.isHtmlCanvas ? '直出画布' : stLabel}</span>
                 <button
                   type="button"
                   className="btn ghost sm danger"

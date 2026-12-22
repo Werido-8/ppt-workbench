@@ -24,6 +24,7 @@ import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
+import { buildHtmlDeckState, generateHtmlCanvasSlides, patchHtmlCanvasElement } from './gen/htmlSlideCanvas';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -999,6 +1000,190 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!p?.deck) return notFound(reply);
     const { buffer, warning } = await exportDeckPptx(p.deck, { resolveAsset, getNativePptx });
     const name = `${(p.deck.title || 'presentation').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.pptx`;
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    reply.header('content-disposition', `attachment; filename="presentation.pptx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    if (warning) reply.header('x-pptw-export-warning', encodeURIComponent(warning));
+    return reply.send(buffer);
+  });
+
+  // ---------------- Gemini 同款：AI 直出 HTML 幻灯片画布 ----------------
+  app.post('/api/projects/:id/canvas/generate', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        prompt: z.string().min(1, '请输入演示主题或指令').max(12000),
+        currentHtml: z.string().max(800000).optional(),
+        currentHeadCss: z.string().max(100000).optional(),
+        extraImageUrls: z.array(z.string().max(300)).max(8).optional(),
+        extraFileNames: z.array(z.string().max(200)).max(12).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+    });
+    const send = (ev: Record<string, unknown>) => {
+      if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+    };
+    const ac = new AbortController();
+    req.raw.on('close', () => ac.abort());
+
+    const userMsg = {
+      id: `m-${Date.now().toString(36)}-u`,
+      role: 'user' as const,
+      content: b.data.prompt,
+      ...(b.data.extraImageUrls?.length ? { images: b.data.extraImageUrls } : {}),
+      ...(b.data.extraFileNames?.length ? { files: b.data.extraFileNames } : {}),
+      at: new Date().toISOString(),
+    };
+
+    try {
+      send({ type: 'start' });
+      const { parsed, model } = await generateHtmlCanvasSlides({
+        project: p,
+        prompt: b.data.prompt,
+        currentHtml: b.data.currentHtml,
+        currentHeadCss: b.data.currentHeadCss,
+        extraImageUrls: b.data.extraImageUrls,
+        signal: ac.signal,
+        onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
+      });
+
+      const assistantReply = b.data.currentHtml
+        ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页），点击任意文字或元素均可直接编辑或发起局部精改。`
+        : `已为你生成 ${parsed.slideCount} 页可编辑 HTML 演示幻灯片「${parsed.title}」，点击任意文字或元素均可直接精改。`;
+
+      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply);
+      Projects.update(id, {
+        htmlDeck: nextHtmlDeck,
+        title: parsed.title || p.title,
+        status: 'generated',
+      });
+      send({ type: 'result', data: nextHtmlDeck });
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        send({ type: 'error', message: (e as Error).message || '生成失败' });
+      }
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
+  app.post('/api/projects/:id/canvas/patch', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        slideHtml: z.string().min(10).max(400000),
+        elementHtml: z.string().min(2).max(200000),
+        elementLabel: z.string().max(80).default('选中元素'),
+        instruction: z.string().min(1, '请输入修改要求').max(4000),
+        extraImageUrls: z.array(z.string().max(300)).max(4).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    try {
+      const res = await patchHtmlCanvasElement({
+        project: p,
+        slideHtml: b.data.slideHtml,
+        elementHtml: b.data.elementHtml,
+        elementLabel: b.data.elementLabel,
+        instruction: b.data.instruction,
+        extraImageUrls: b.data.extraImageUrls,
+      });
+      return { ok: true, ...res };
+    } catch (e) {
+      const msg = (e as Error).message;
+      return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
+    }
+  });
+
+  app.patch('/api/projects/:id/canvas', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        title: z.string().min(1).max(120).optional(),
+        html: z.string().min(1).max(1200000),
+        headCss: z.string().max(150000).optional(),
+        slideCount: z.number().int().min(1).max(100).optional(),
+        messages: z.array(z.any()).max(60).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    const nowIso = new Date().toISOString();
+    const prev = p.htmlDeck;
+    const next = {
+      title: b.data.title ?? prev?.title ?? p.title,
+      html: b.data.html,
+      headCss: b.data.headCss ?? prev?.headCss,
+      slideCount: b.data.slideCount ?? prev?.slideCount ?? 1,
+      messages: b.data.messages ?? prev?.messages ?? [],
+      model: prev?.model,
+      updatedAt: nowIso,
+    };
+    const updatedAt = Projects.update(id, { htmlDeck: next, title: next.title, status: 'generated' });
+    return { ok: true, updatedAt, htmlDeck: next };
+  });
+
+  /** 将前端 DOM 提取出的 Deck 内联 data:image 落盘为项目资产，保持 deck_json 轻巧 */
+  const persistInlineDeckImages = (projectId: string, deck: Deck): Deck => {
+    const cloned = structuredClone(deck);
+    cloned.id = projectId;
+    const dir = path.join(ASSET_DIR, projectId);
+    let dirReady = false;
+    for (const s of cloned.slides) {
+      for (const el of s.elements) {
+        if (el.type === 'image' && el.src.startsWith('data:image/')) {
+          const m = el.src.match(/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,(.+)$/);
+          if (!m) continue;
+          const ext = m[1] === 'jpeg' ? '.jpg' : m[1] === 'svg+xml' ? '.svg' : `.${m[1]}`;
+          const buf = Buffer.from(m[2], 'base64');
+          if (!dirReady) {
+            fs.mkdirSync(dir, { recursive: true });
+            dirReady = true;
+          }
+          const aid = newId('svg');
+          const stored = `${aid}${ext}`;
+          fs.writeFileSync(path.join(dir, stored), buf);
+          el.src = `/assets/${projectId}/${stored}`;
+        }
+      }
+    }
+    return cloned;
+  };
+
+  app.post('/api/projects/:id/canvas/to-deck', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const rawDeck = (req.body as { deck?: Deck })?.deck;
+    if (!rawDeck) return reply.code(400).send({ error: '缺少 deck 数据' });
+    const savedDeck = persistInlineDeckImages(id, rawDeck);
+    const errs = validateDeck(savedDeck, id);
+    if (errs.length) return reply.code(400).send({ error: '转换后的 deck 校验失败：' + errs.slice(0, 3).join('；') });
+    if (p.deck) Versions.create(id, '直出画布转入前备份', 'ai', p.deck);
+    const updatedAt = Projects.update(id, { deck: savedDeck, title: savedDeck.title || p.title, status: 'generated' });
+    return { ok: true, updatedAt, deck: savedDeck };
+  });
+
+  app.post('/api/projects/:id/export-deck.pptx', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const rawDeck = (req.body as { deck?: Deck })?.deck;
+    if (!rawDeck) return reply.code(400).send({ error: '缺少待导出的 deck 数据' });
+    const deckToExport = { ...rawDeck, id };
+    const { buffer, warning } = await exportDeckPptx(deckToExport, { resolveAsset, getNativePptx });
+    const name = `${(deckToExport.title || p.title || 'presentation').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.pptx`;
     reply.header('content-type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
     reply.header('content-disposition', `attachment; filename="presentation.pptx"; filename*=UTF-8''${encodeURIComponent(name)}`);
     if (warning) reply.header('x-pptw-export-warning', encodeURIComponent(warning));

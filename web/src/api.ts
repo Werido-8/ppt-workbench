@@ -37,6 +37,25 @@ export interface AssetInfo {
   chars: number;
 }
 
+export interface HtmlCanvasMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  images?: string[];
+  files?: string[];
+  at: string;
+}
+
+export interface HtmlDeckState {
+  title: string;
+  html: string;
+  headCss?: string;
+  slideCount: number;
+  messages: HtmlCanvasMessage[];
+  model?: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -44,6 +63,7 @@ export interface Project {
   brief: Brief | null;
   outline: Outline | null;
   deck: Deck | null;
+  htmlDeck?: HtmlDeckState | null;
   genLog: GenLogEntry[];
   templateId: string | null;
   pipelineId: string | null;
@@ -58,6 +78,7 @@ export interface ProjectSummary {
   status: string;
   templateId: string | null;
   slides: number;
+  isHtmlCanvas?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -210,8 +231,14 @@ export async function stream(
   onEvent: (e: StreamEvent) => void,
   signal?: AbortSignal,
   method: 'GET' | 'POST' = 'POST',
+  body?: unknown,
 ): Promise<void> {
-  const res = await fetch(url, { method, headers: headers(false), signal });
+  const res = await fetch(url, {
+    method,
+    headers: headers(body !== undefined),
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
   if (!res.ok || !res.body) {
     const t = await res.text();
     throw new Error((t && JSON.parse(t).error) || `请求失败（${res.status}）`);
@@ -333,5 +360,44 @@ export const api = {
     const rawWarn = res.headers.get('x-pptw-export-warning');
     const warning = rawWarn ? decodeURIComponent(rawWarn) : undefined;
     return { blob, filename: `${fallbackName || 'presentation'}.pptx`, warning };
+  },
+  // ---------------- AI 直出 HTML 幻灯片画布 ----------------
+  canvasGenerateStream: (
+    id: string,
+    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; extraImageUrls?: string[]; extraFileNames?: string[] },
+    onEvent: (e: StreamEvent) => void,
+    signal?: AbortSignal,
+  ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),
+  canvasPatchElement: (
+    id: string,
+    body: { slideHtml: string; elementHtml: string; elementLabel?: string; instruction: string; extraImageUrls?: string[] },
+  ) => req<{ ok: boolean; mode: 'element' | 'slide'; html: string; model: string }>('POST', `/api/projects/${id}/canvas/patch`, body),
+  canvasSave: (
+    id: string,
+    body: { title?: string; html: string; headCss?: string; slideCount?: number; messages?: HtmlCanvasMessage[] },
+  ) => req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('PATCH', `/api/projects/${id}/canvas`, body),
+  canvasToDeck: (id: string, deck: Deck) =>
+    req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),
+  exportCustomDeckPptx: async (id: string, deck: Deck, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {
+    const res = await fetch(`/api/projects/${id}/export-deck.pptx`, {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({ deck }),
+    });
+    needToken(res.status);
+    if (!res.ok) {
+      let msg = `导出失败（${res.status}）`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const rawWarn = res.headers.get('x-pptw-export-warning');
+    const warning = rawWarn ? decodeURIComponent(rawWarn) : undefined;
+    return { blob, filename: `${fallbackName || deck.title || 'presentation'}.pptx`, warning };
   },
 };

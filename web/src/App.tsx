@@ -6,6 +6,7 @@ import { NewProject } from './pages/NewProject';
 import { Templates } from './pages/Templates';
 import { Prompts } from './pages/Prompts';
 import { Settings } from './pages/Settings';
+import { HtmlCanvas } from './pages/HtmlCanvas';
 import { Workbench } from './editor/Workbench';
 import { SlideView } from './render/SlideView';
 import { ThemeSwitcher } from './theme';
@@ -151,9 +152,12 @@ export function App() {
     );
   }
   const activeKey = route[0] ?? '';
-  const crumbTitle = NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊';
+  const crumbTitle = activeKey === 'canvas' ? 'AI 直出画布' : (NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊');
   let page: React.ReactNode;
   switch (activeKey) {
+    case 'canvas':
+      page = route[1] ? <HtmlCanvas projectId={route[1]} /> : <Home />;
+      break;
     case 'new':
       page = <NewProject projectId={route[1]} />;
       break;
