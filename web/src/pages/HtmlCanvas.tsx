@@ -97,7 +97,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
         <iframe
           className="hc-thumb-iframe"
           title={`第 ${index + 1} 页缩略图`}
-          sandbox=""
+          sandbox="allow-same-origin"
           srcDoc={srcDoc}
           style={{ transform: `scale(${thumbScale})` }}
         />
@@ -171,8 +171,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
 
-  // 生成流状态（思考过程默认收起）
+  // 生成流状态（思考过程默认收起；支持单页生成时不阻塞查看/编辑其他页）
   const [generating, setGenerating] = useState(false);
+  const [generatingTarget, setGeneratingTarget] = useState<
+    null | { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' }
+  >(null);
   const [streamThought, setStreamThought] = useState('');
   const [streamChars, setStreamChars] = useState(0);
   const [showThought, setShowThought] = useState(false);
@@ -300,14 +303,25 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const runGenerate = useCallback(
     async (
       promptText: string,
-      opts: { currentHtml?: string; currentHeadCss?: string; extraImageUrls?: string[]; extraFileNames?: string[] } = {},
+      opts: {
+        currentHtml?: string;
+        currentHeadCss?: string;
+        extraImageUrls?: string[];
+        extraFileNames?: string[];
+        target?: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' };
+      } = {},
     ) => {
       if (!promptText.trim()) return false;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
 
+      const resolvedTarget = opts.target ?? { mode: 'full' as const };
       setGenerating(true);
+      setGeneratingTarget(resolvedTarget);
+      if (resolvedTarget.mode === 'append' || resolvedTarget.mode === 'replace') {
+        setCurrentSlide(resolvedTarget.slideIndex);
+      }
       setSelected(null);
       setStreamThought('');
       setStreamChars(0);
@@ -378,6 +392,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       } finally {
         if (abortRef.current === ac) abortRef.current = null;
         setGenerating(false);
+        setGeneratingTarget(null);
       }
       return completed;
     },
@@ -540,10 +555,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   };
 
   const goSlide = (idx: number) => {
-    const next = Math.max(0, Math.min(Math.max(0, slideCount - 1), idx));
+    const maxIdx =
+      generating && generatingTarget?.mode === 'append'
+        ? Math.max(slideCount, generatingTarget.slideIndex)
+        : Math.max(0, slideCount - 1);
+    const next = Math.max(0, Math.min(maxIdx, idx));
     setCurrentSlide(next);
     setSelected(null);
-    sendToIframe({ type: 'pptw:set-slide', index: next });
+    if (next < slideCount) {
+      sendToIframe({ type: 'pptw:set-slide', index: next });
+    }
   };
 
   const toggleDarkStage = () => {
@@ -819,11 +840,31 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     }
     if (!overridePrompt) setChatInput('');
     setChatFiles([]);
+
+    // 预判本次生成目标页，支持生成新页/重绘单页期间自由查看编辑其他页
+    const existingLen = slideHtmlList.length;
+    let target: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' } = { mode: 'full' };
+    if (existingLen > 0 && !/重做整份|重新生成整份|替换全部|清空重来/i.test(effectivePrompt)) {
+      const mPage = effectivePrompt.match(/第\s*(\d+)\s*页/);
+      const pNum = mPage ? parseInt(mPage[1], 10) : null;
+      const isRewrite = chatScope === 'replace' || /重新生成|重做|重写|重画|替换|修改|重排|优化|调整/i.test(effectivePrompt);
+      if (pNum && pNum >= 1 && pNum <= existingLen && isRewrite) {
+        target = { mode: 'replace', slideIndex: pNum - 1 };
+      } else if (
+        chatScope === 'append' ||
+        (pNum && pNum > existingLen) ||
+        /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(effectivePrompt)
+      ) {
+        target = { mode: 'append', slideIndex: existingLen };
+      }
+    }
+
     await runGenerate(effectivePrompt, {
       currentHtml: html || undefined,
       currentHeadCss: headCss || undefined,
       extraImageUrls,
       extraFileNames,
+      target,
     });
   };
 
@@ -989,6 +1030,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
 
   const cs = selected?.computedStyle;
   const curNote = notes[currentSlide] ?? '';
+  const isViewingLoadingSlide =
+    generating &&
+    (!html ||
+      !generatingTarget ||
+      generatingTarget.mode === 'full' ||
+      generatingTarget.slideIndex === currentSlide);
+  const totalDisplaySlides =
+    generating && generatingTarget?.mode === 'append'
+      ? Math.max(slideHtmlList.length + 1, generatingTarget.slideIndex + 1)
+      : Math.max(1, slideCount);
 
   return (
     <div className={`hc-wb-shell ${fullscreen ? 'is-fullscreen' : ''}`}>
@@ -1266,21 +1317,37 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </div>
             <div className="hc-left-list">
               {slideHtmlList.map((sHtml, idx) => (
-                <SlideThumbCard
-                  key={`${idx}-${sHtml.length}`}
-                  slideHtml={sHtml}
-                  headCss={headCss}
-                  index={idx}
-                  total={slideHtmlList.length}
-                  active={idx === currentSlide}
-                  disabled={generating}
-                  onSelect={() => goSlide(idx)}
-                  onMove={(d) => handleMoveSlide(idx, d)}
-                  onDuplicate={() => handleDuplicateSlide(idx)}
-                  onRedraw={() => handleTriggerRedrawSlide(idx)}
-                  onDelete={() => void handleDeleteSlide(idx)}
-                />
+                <div key={`${idx}-${sHtml.length}`} className={generating && generatingTarget?.mode === 'replace' && generatingTarget.slideIndex === idx ? 'hc-thumb-busy' : ''}>
+                  <SlideThumbCard
+                    slideHtml={sHtml}
+                    headCss={headCss}
+                    index={idx}
+                    total={slideHtmlList.length}
+                    active={idx === currentSlide}
+                    disabled={generating}
+                    onSelect={() => goSlide(idx)}
+                    onMove={(d) => handleMoveSlide(idx, d)}
+                    onDuplicate={() => handleDuplicateSlide(idx)}
+                    onRedraw={() => handleTriggerRedrawSlide(idx)}
+                    onDelete={() => void handleDeleteSlide(idx)}
+                  />
+                </div>
               ))}
+              {generating && generatingTarget?.mode === 'append' ? (
+                <div
+                  className={`hc-thumb-item hc-thumb-pending ${currentSlide === generatingTarget.slideIndex ? 'active' : ''}`}
+                  onClick={() => goSlide(generatingTarget.slideIndex)}
+                >
+                  <div className="hc-thumb-num">{String(generatingTarget.slideIndex + 1).padStart(2, '0')}</div>
+                  <div className="hc-thumb-frame hc-thumb-loading-frame">
+                    <span className="hc-thumb-shimmer" aria-hidden="true" />
+                    <span className="hc-thumb-loading-label">
+                      <Icon name="loader" size={12} />
+                      生成中…
+                    </span>
+                  </div>
+                </div>
+              ) : null}
               <button
                 type="button"
                 className="hc-left-add"
@@ -1325,7 +1392,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               }
             }}
           >
-            {generating ? (
+            {isViewingLoadingSlide ? (
               <div className="hc-aurora-stage">
                 <div className="hc-aurora-sweep" aria-hidden="true" />
                 <div className="hc-aurora-skeleton" aria-hidden="true">
@@ -1398,6 +1465,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                       onClick={() => {
                         abortRef.current?.abort();
                         setGenerating(false);
+                        setGeneratingTarget(null);
                         toast('已中止本次生成');
                       }}
                     >
@@ -1411,23 +1479,25 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   ) : null}
                 </div>
               </div>
-            ) : html ? (
+            ) : null}
+            {html ? (
               <iframe
                 ref={iframeRef}
                 className="hc-iframe"
+                style={isViewingLoadingSlide ? { display: 'none' } : undefined}
                 title={title}
                 sandbox="allow-scripts allow-same-origin"
                 srcDoc={iframeSrcDoc}
               />
-            ) : (
+            ) : !isViewingLoadingSlide ? (
               <div className="hc-aurora-stage">
                 <div className="hc-aurora-sweep" />
                 <div className="hc-loader-pill">准备演示画布…</div>
               </div>
-            )}
+            ) : null}
 
             {/* 选中任意元素后弹出的「请描述更改 ↑」悬浮气泡（保持原体验不变） */}
-            {selected && popoverPos && !generating && !fullscreen ? (
+            {selected && popoverPos && !isViewingLoadingSlide && !fullscreen ? (
               <div
                 className="hc-patch-popover"
                 style={{ left: popoverPos.left, top: popoverPos.top, width: popoverPos.width }}
@@ -1523,11 +1593,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           {!fullscreen ? (
             <footer className="hc-wb-status">
               <div className="hc-st-left">
-                <span>幻灯片 {Math.min(currentSlide + 1, Math.max(1, slideCount))} / {Math.max(1, slideCount)}</span>
+                <span>幻灯片 {Math.min(currentSlide + 1, totalDisplaySlides)} / {totalDisplaySlides}</span>
                 <button type="button" className="hc-st-btn" disabled={currentSlide <= 0} onClick={() => goSlide(currentSlide - 1)}>
                   <Icon name="chevronLeft" size={13} />
                 </button>
-                <button type="button" className="hc-st-btn" disabled={currentSlide >= slideCount - 1} onClick={() => goSlide(currentSlide + 1)}>
+                <button type="button" className="hc-st-btn" disabled={currentSlide >= totalDisplaySlides - 1} onClick={() => goSlide(currentSlide + 1)}>
                   <Icon name="chevronRight" size={13} />
                 </button>
               </div>
@@ -1606,20 +1676,30 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   ) : (
                     messages.map((m) => (
                       <div key={m.id} className={`hc-msg ${m.role}`}>
-                        {m.images?.length ? (
-                          <div className="hc-msg-thumbs">
-                            {m.images.map((u, i) => (
-                              <img key={i} src={u} alt="参考图" />
-                            ))}
-                          </div>
-                        ) : null}
-                        <div className="hc-msg-bubble">{m.content}</div>
+                        <span className={`hc-msg-avatar ${m.role}`} aria-hidden="true">
+                          <Icon name={m.role === 'user' ? 'user' : 'sparkles'} size={13} />
+                        </span>
+                        <div className="hc-msg-col">
+                          {m.images?.length ? (
+                            <div className="hc-msg-thumbs">
+                              {m.images.map((u, i) => (
+                                <img key={i} src={u} alt="参考图" />
+                              ))}
+                            </div>
+                          ) : null}
+                          <div className="hc-msg-bubble">{m.content}</div>
+                        </div>
                       </div>
                     ))
                   )}
                   {generating ? (
                     <div className="hc-msg assistant">
-                      <div className="hc-msg-bubble muted">正在创作幻灯片…</div>
+                      <span className="hc-msg-avatar assistant" aria-hidden="true">
+                        <Icon name="loader" size={13} />
+                      </span>
+                      <div className="hc-msg-col">
+                        <div className="hc-msg-bubble muted">正在创作幻灯片…</div>
+                      </div>
                     </div>
                   ) : null}
                 </div>

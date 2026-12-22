@@ -203,7 +203,7 @@ function ProjectCover({ project, index, tplName }: { project: ProjectSummary; in
         <iframe
           className="deck-cover-html-frame"
           title={project.title}
-          sandbox=""
+          sandbox="allow-same-origin"
           srcDoc={buildHtmlCoverSrcDoc(cover)}
           style={{ transform: `scale(${scale})` }}
         />
