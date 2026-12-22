@@ -180,11 +180,11 @@ export function normalizeDesignedSlide(
       }
       elements.push(el);
     } else if (type === 'shape') {
-      let shapeKind = VALID_SHAPES.has(r.shape as ShapeElement['shape']) ? (r.shape as ShapeElement['shape']) : 'roundRect';
+      const shapeKind = VALID_SHAPES.has(r.shape as ShapeElement['shape']) ? (r.shape as ShapeElement['shape']) : 'roundRect';
       const grad = normGradient(r.gradient);
       const fill = grad ? null : r.fill === null ? null : cleanHexOrTheme(r.fill, 'theme:surface');
       const strokeRaw = r.stroke && typeof r.stroke === 'object' ? (r.stroke as Record<string, unknown>) : null;
-      let stroke = strokeRaw
+      const stroke = strokeRaw
         ? {
             color: cleanHexOrTheme(strokeRaw.color, 'theme:line'),
             width: num(strokeRaw.width, 1, 0.5, 8),
@@ -194,33 +194,10 @@ export function normalizeDesignedSlide(
       const text = typeof r.text === 'string' ? r.text.replace(/\*\*/g, '').trim() : undefined;
       let sw = w;
       let sh = shapeKind === 'line' ? 0 : h;
-      let radius = shapeKind === 'roundRect' ? num(r.radius, 12, 0, 40) : undefined;
-      let shadow = normShadow(r.shadow);
+      const radius = shapeKind === 'roundRect' ? num(r.radius, 10, 0, 40) : undefined;
+      const shadow = normShadow(r.shadow);
 
-      // 审美自动抛光：把生硬直角内容卡片升级为柔和大圆角 + 轻浮雕阴影，避免 Word 表格线框感
-      const isFullBleed = sw >= 1180 && sh >= 640;
-      const isContentCard = !isFullBleed && sw >= 160 && sh >= 80 && !text;
-      if (shapeKind === 'rect' && isContentCard) {
-        shapeKind = 'roundRect';
-        radius = num(r.radius, 14, 8, 28);
-      }
-      // 细装饰条圆角化
-      if (shapeKind === 'rect' && ((sh <= 6 && sw >= 100) || (sw <= 6 && sh >= 60))) {
-        shapeKind = 'roundRect';
-        radius = Math.max(2, Math.round(Math.min(sw, sh) / 2));
-      }
-      // 浅色卡片柔化硬边框并补齐轻阴影层次
-      const isLightCardFill =
-        fill === 'FFFFFF' || fill === 'F8FAFC' || fill === 'F1F5F9' || fill === 'theme:surface' || fill === 'theme:background';
-      if (isContentCard && isLightCardFill) {
-        if (stroke && stroke.width >= 1 && !stroke.dash) {
-          stroke = { ...stroke, width: 0.65 };
-        }
-        if (!shadow) {
-          shadow = { color: '0F172A', opacity: 0.06, blur: 16, offsetX: 0, offsetY: 5 };
-        }
-      }
-      // 紧凑序号徽章（如 01/02/03）保证足够宽高与居中字号，杜绝换行裁切
+      // 仅对过窄的紧凑序号徽章（如 01/02）保底尺寸，避免文字折行裁切；其余形状/边框/阴影完全尊重模型自主设计
       const isCompactBadge = !!text && text.length <= 4 && sw <= 60 && sh <= 60;
       let shapeStyle = text ? normTextStyle(r.style, 13, 'theme:text') : undefined;
       if (isCompactBadge && shapeStyle) {
@@ -248,7 +225,7 @@ export function normalizeDesignedSlide(
         ...(r.fillOpacity !== undefined ? { fillOpacity: num(r.fillOpacity, 1, 0.05, 1) } : {}),
         ...(grad ? { gradient: grad } : {}),
         stroke,
-        ...(shapeKind === 'roundRect' ? { radius: radius ?? 12 } : {}),
+        ...(shapeKind === 'roundRect' ? { radius: radius ?? 10 } : {}),
         ...(shadow ? { shadow } : {}),
         ...(shapeKind === 'connector' ? { connector: { headEnd: 'none', tailEnd: 'arrow' } } : {}),
         ...(text && shapeStyle ? { text, style: shapeStyle } : {}),
@@ -459,47 +436,29 @@ async function designSingleSlide(
   },
 ): Promise<{ slide: Slide; imageSlots: { elementId: string; slot: RawImageSlot }[] }> {
   const bgNote = ctx.templateBg?.image
-    ? `\n- 【参考模板真实底图已启用】：本页已应用所选参考模板的真实背景图（推荐文字明暗：${ctx.templateBg.textTone === 'light' ? '浅色/白色文字高对比，如 FFFFFF / E2E8F0' : '深色文字高对比，如 theme:text'}）。请勿用全屏不透明色块覆盖底图；用无硬边框的柔和圆角浮雕卡或半透明玻璃卡承托内容，让模板视觉风格完整透出！`
+    ? `\n- 本页已挂载模板背景图（建议文字明暗：${ctx.templateBg.textTone === 'light' ? '浅色/白色' : '深色'}），避免用全屏不透明色块完全遮住背景图。`
     : '';
   const protoNote = ctx.matchedProtoBlueprint ? `\n\n${ctx.matchedProtoBlueprint}` : '';
-  const systemPrompt = `你是顶级企业级 PPT 视觉设计师，擅长直接输出杂志/发布会级高审美、零重叠、信息层级分明的 1280×720 矢量幻灯片 JSON。
-请结合本页大纲内容与所选参考模板的设计语言自由构图，主动复用参考模板中真实的 3D 配图/场景图素材（type="image"）来营造视觉焦点，绝不留空白占位框。
+  const systemPrompt = `你是资深企业级 PPT 视觉设计师，负责直接输出 1280×720 矢量幻灯片 JSON。
+请直接观察并分析随附的模板/参考图片与素材清单，结合本页大纲内容自主构图与设计视觉样式，按需灵活复用模板中的图片素材（type="image"）或原生图表/表格，确保画面协调、层次清晰、不重叠、不留空白占位框。
 
-【视觉风格 DNA（请直接观察随附的参考图片，严格延续其中的色彩、材质、圆角浮雕感与构图节奏）】
+【模板与视觉参考信息】
 ${ctx.visualDna.slideStyleGuide}${ctx.visualBlueprint ? `\n【视觉解析摘要】\n${ctx.visualBlueprint}` : ''}${bgNote}${protoNote}
 
-【高审美构图法则（严格禁止以下廉价“老式表格/线框”反模式！）】
-× 严禁把所有卡片做成“直角 rect + 1px 灰框 + 顶部一条 3px 彩色横杠”的千篇一律模板！
-× 严禁给透明底 3D PNG 素材外面强行套灰色矩形框！应像专业模板一样直接悬浮在画布上，可配柔和光环/同心圆 ellipse（低透明度 fillOpacity:0.12 或细线描边）衬托。
-× 严禁滥用笨重的实心 chevron 箭头作为多列卡片顶部条！流程阶段页优先用“高低错落交错排布的深蓝渐变卡 + 白色大圆角浮雕卡 + 底部圆形序号徽章”或“简洁横向圆点时间轴 + 轻卡片”。
-× 严禁左右双栏严重失衡导致半边空白！当左右条目数不等（如左 4 右 2）时，右侧应放大为大号高亮卡片、关键说明区或配图/图表，确保左右视觉重心与底边完全对齐。
+【画布与基础约束】
+- 画布尺寸：1280 × 720 px，底部 y>=676 预留给系统页码。
+- 主题色板（可直接使用令牌或自定义色值）：
+  primary=#${theme.colors.primary}, secondary=#${theme.colors.secondary}, accent=#${theme.colors.accent},
+  background=#${theme.colors.background}, surface=#${theme.colors.surface}, text=#${theme.colors.text}, textMuted=#${theme.colors.textMuted}, line=#${theme.colors.line}。
+- 内容规范：严禁输出 Markdown 符号（如 **、##），保证文字与背景对比清晰、不互相重叠或溢出容器。
 
-【推荐的 6 种高阶视觉语言（根据本页内容与下方匹配母版原型灵活选用，相邻页务必切换构图）】
-1. **高低错落交错流程卡**（适合 3-5 阶段演进/路径）：奇数步用主色渐变 roundRect（radius:16, 白色文字），偶数步用纯白大圆角浮雕卡（radius:16, 无边框, 柔阴影），上下错落 40-60px 排布，底部配圆形序号徽章与细连接线。
-2. **图文沉浸式卡片阵列**（适合 3-4 大业务场景/方案）：每张卡片上方直接嵌入参考模板里的真实场景图（type="image", clipShape:"roundRect", fit:"cover"，高约 130-160px），图片左下角叠放半透明胶囊编号（如 01/02），下方纯白圆角卡片展示标题与精炼要点。
-3. **居中辐射/环绕拓扑**（适合 4-6 项核心能力/原则）：中央一个大渐变圆（ellipse）写核心定位，左右两侧对称排布 3+3 个带小圆点徽章的开放式无框要点条或轻胶囊卡，用细线指向中央，通透高级。
-4. **左主右辅 Bento / 3D 视觉焦点**（适合核心亮点/架构概览）：左侧用水平进度条/渐变KPI大卡/无框要点列表，右侧直接悬浮模板 3D 立体 PNG（无边框！）或原生柱状/折线图表，虚实对比强烈。
-5. **分层解耦架构图**（适合 4-6 层技术/业务架构）：每层用柔和浅底大圆角条（radius:12, 无硬框），核心层用主题蓝渐变高亮（白字），内部功能模块用白色圆角小胶囊（radius:8）整齐排列，右侧可配一条纵向深色侧边支柱（如安全/治理体系）。
-6. **左深右白数据仪表盘**（适合成果/量化对比）：左侧 35% 宽主色渐变英雄卡展示核心大数字 KPI，右侧 65% 上半放原生 chart 图表，下半放 2-3 个无边框纯白大圆角指标卡。
-
-【画布与视觉规范（1280 × 720 px）】
-- 安全区：左右边距 56px（内容宽 1168px），顶部标题区 y=36~116，正文主视觉区 y=132~656（底部 y>=676 留给系统动态页码，勿放置正文）。
-- 主题色令牌（优先使用以保持整份风格统一）：
-  primary=#${theme.colors.primary}（主色）, secondary=#${theme.colors.secondary}（辅色）, accent=#${theme.colors.accent}（强调色）,
-  background=#${theme.colors.background}（底色）, surface=#${theme.colors.surface}（卡片浅底）, text=#${theme.colors.text}（深色正文）, textMuted=#${theme.colors.textMuted}（次要说明）, line=#${theme.colors.line}（分隔线）。
-- 卡片质感标准：统一使用 roundRect（radius: 14–18），浅色卡片优先**无边框或极细浅描边（stroke:null 或 width:0.65）+ 柔和投影（shadow:{color:"0F172A",opacity:0.06,blur:18,offsetX:0,offsetY:6}）**；序号徽章用 ellipse 或圆角胶囊（宽>=40, 高>=36, fontSize:12-13, align:"center", valign:"middle"），绝不挤成两行。
-- 严格防重叠与可读性：
-  1. 卡片之间间距 ≥ 18px，文本在卡片内四周留内边距 ≥ 16px；
-  2. 标题 24–28pt 加粗（封面 38–44pt），副标题 12–13.5pt，卡片标题 14–16pt 加粗，正文 11–13pt、lineHeight 1.38，每张卡片控制在 2-3 句精炼要点，留足呼吸感；
-  3. 严禁输出 Markdown 符号（如 **、##）。
-
-【元素类型格式】
-1. 形状：{"type":"shape","shape":"roundRect|ellipse|line|connector|parallelogram|triangle","x":56,"y":140,"w":360,"h":220,"fill":"FFFFFF","radius":16,"stroke":null,"shadow":{"color":"0F172A","opacity":0.06,"blur":18,"offsetX":0,"offsetY":6},"text":"可选内嵌短字","style":{"fontSize":13,"color":"FFFFFF","bold":true,"align":"center","valign":"middle"}}（支持 gradient:{"type":"linear","angle":135,"stops":[{"pos":0,"color":"theme:primary"},{"pos":1,"color":"theme:accent"}]}、fillOpacity:0.12）
+【可用元素 JSON 格式】
+1. 形状：{"type":"shape","shape":"roundRect|rect|ellipse|chevron|line|connector|parallelogram|triangle","x":56,"y":140,"w":360,"h":220,"fill":"theme:surface","radius":12,"fillOpacity":1,"stroke":null,"shadow":null,"gradient":{"type":"linear","angle":135,"stops":[{"pos":0,"color":"theme:primary"},{"pos":1,"color":"theme:accent"}]},"text":"可选内嵌短字","style":{"fontSize":13,"color":"FFFFFF","bold":true,"align":"center","valign":"middle"}}（不需要的属性可省略）
 2. 文本：{"type":"text","role":"title|subtitle|body|caption","x":56,"y":40,"w":900,"h":44,"text":"纯文本","bullets":false,"style":{"fontSize":26,"color":"theme:text","bold":true,"align":"left","valign":"top","lineHeight":1.35}}
-3. 原生图表（适合有真实量化数据时使用）：{"type":"chart","chartKind":"column|line|pie","title":"图表标题","x":640,"y":160,"w":580,"h":440,"categories":["Q1","Q2","Q3"],"series":[{"name":"指标","values":[42,68,91],"color":"theme:primary"}]}
-4. 原生表格（适合对比/排期/清单）：{"type":"table","x":56,"y":150,"w":1168,"h":420,"rows":[["维度","现状","目标"],["效率","手工","AI自动化"]]}
-5. 复用已有模板/用户图片素材（**强烈鼓励在合适页面直接复用下方素材清单里的真实 3D/场景图片 url，让成稿与模板视觉浑然一体**）：{"type":"image","x":60,"y":150,"w":480,"h":360,"src":"/assets/...","fit":"contain|cover","clipShape":"roundRect"}
-${ctx.allowImageSlot ? `6. AI 配图位（仅当模板素材清单中没有合适配图、需要全新主题插图时使用）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt describing an enterprise illustration matching the reference visual style (${ctx.visualDna.templateName}) and this slide topic, NO text"}` : ''}
+3. 原生图表：{"type":"chart","chartKind":"column|line|pie","title":"图表标题","x":640,"y":160,"w":580,"h":440,"categories":["Q1","Q2","Q3"],"series":[{"name":"指标","values":[42,68,91],"color":"theme:primary"}]}
+4. 原生表格：{"type":"table","x":56,"y":150,"w":1168,"h":420,"rows":[["维度","现状","目标"],["效率","手工","AI自动化"]]}
+5. 图片素材（引用下方素材清单中真实存在的 url）：{"type":"image","x":60,"y":150,"w":480,"h":360,"src":"/assets/...","fit":"contain|cover","clipShape":"roundRect"}
+${ctx.allowImageSlot ? `6. AI 配图位（需要全新插图时使用）：{"type":"imageSlot","x":700,"y":140,"w":520,"h":490,"cropShape":"roundRect","prompt":"detailed English visual prompt matching the reference visual style (${ctx.visualDna.templateName}) and this slide topic, NO text"}` : ''}
 
 只输出严格 JSON：{"background":{"color":"theme:background"},"elements":[...],"notes":"本页演讲者口播讲稿（60-120字）"}`;
 

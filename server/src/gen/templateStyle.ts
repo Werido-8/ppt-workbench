@@ -335,20 +335,19 @@ export function describeNativeSlideBlueprint(proto: NativeTemplateSlide): string
   const isStaggered = uniqueYs.length >= 2 && Math.max(...uniqueYs) - Math.min(...uniqueYs) >= 24 && Math.max(...uniqueYs) - Math.min(...uniqueYs) <= 120;
 
   const lines: string[] = [
-    `本页参考模板原型：「${proto.name}」（页型：${proto.archetype}）`,
-    `- 卡片与质感特征：圆角 roundRect（radius≈${avgRadius}px）${hasShadow ? ' + 柔和弥散阴影（无生硬灰边框）' : ''}${gradCards.length ? `，包含 ${gradCards.length} 块主题渐变高亮主卡（白字）与白色悬浮卡形成强视觉对比` : ''}${isStaggered ? '，采用高低错落排列节奏（相邻卡片 y 坐标错开约 36px）' : ''}${circles.length >= 4 ? `，运用 ${circles.length} 个圆形徽章/辐射节点` : ''}`,
+    `匹配的模板参考页：「${proto.name}」（页型：${proto.archetype}）`,
+    `- 原型结构参考：包含 ${roundCards.length} 块圆角容器（平均圆角≈${avgRadius}px）${hasShadow ? '、带阴影层次' : ''}${gradCards.length ? `、${gradCards.length} 块渐变强调区` : ''}${isStaggered ? '、高低错落布局' : ''}${circles.length >= 4 ? `、${circles.length} 个圆形节点` : ''}`,
   ];
 
   if (images.length > 0) {
     const imgLines = images.slice(0, 6).map((img) => {
       if (img.type !== 'image') return '';
-      const role = img.w >= 200 && img.h >= 100 && img.h <= 220 ? '卡片顶部横幅视觉图' : img.w >= 260 && img.h >= 240 ? '主视觉立体插图（无边框悬浮展示）' : '模板装饰/图标素材';
-      return `  * url="${img.src}" (${Math.round(img.w)}x${Math.round(img.h)} at x=${Math.round(img.x)},y=${Math.round(img.y)}) -> ${role}`;
+      return `  * url="${img.src}" (${Math.round(img.w)}x${Math.round(img.h)} at x=${Math.round(img.x)},y=${Math.round(img.y)})`;
     });
-    lines.push(`- 【强烈建议直接复用本参考页的真实模板图片素材】（请用 type="image" 直接引用以下 url，无需套灰色边框）：\n${imgLines.filter(Boolean).join('\n')}`);
+    lines.push(`- 该参考页使用的模板图片素材（可按需用 type="image" 直接引用）：\n${imgLines.filter(Boolean).join('\n')}`);
   }
-  if (charts.length > 0) lines.push(`- 本参考页包含原生图表，如本页有真实数值请优先使用 type="chart" 呈现`);
-  if (tables.length > 0) lines.push(`- 本参考页包含原生表格，如本页为清单/对比请优先使用 type="table" 呈现`);
+  if (charts.length > 0) lines.push(`- 该参考页包含原生图表元素`);
+  if (tables.length > 0) lines.push(`- 该参考页包含原生表格元素`);
 
   return lines.join('\n');
 }
@@ -392,13 +391,9 @@ export function extractTemplateVisualDNA(
     : `#${template.theme.colors.primary}、#${template.theme.colors.accent}`;
 
   const slideStyleGuide = [
-    `参考模板名称：「${template.name}」（主题：${template.theme.name}）`,
-    `视觉与材质风格：${styleKeywords}`,
-    `模板核心主色与高频视觉色：${colorList}（卡片圆角建议 ${template.style.cardRadius ?? 10}px，卡片风格 ${template.style.cardStyle === 'outline' ? '细描边通透卡片' : '柔和填充卡片'}）`,
-    `字体规范：标题 ${template.theme.fonts.heading}，正文 ${template.theme.fonts.body}`,
-    coverBg?.image
-      ? `底图复用：系统已为封面/章节等页面挂载该参考模板的真实背景图（封面文字建议${coverBg.textTone === 'light' ? '浅色/白色高对比' : '深色高对比'}），请合理利用留白与半透明/纯色卡片确保文字清晰可读，不要用不透明大矩形遮死模板底图。`
-      : '',
+    `参考模板：「${template.name}」（主题：${template.theme.name}）`,
+    `模板主色参考：${colorList}`,
+    `字体：标题 ${template.theme.fonts.heading}，正文 ${template.theme.fonts.body}`,
   ]
     .filter(Boolean)
     .join('\n');

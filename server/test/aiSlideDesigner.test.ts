@@ -428,7 +428,7 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     expect(Array.isArray(activeRes.json())).toBe(true);
   });
 
-  it('审美抛光自动升级直角线框卡片为柔和圆角浮雕卡、防 01 徽章折行，并能提取原生母版页蓝图', async () => {
+  it('尊重模型自主设计的形状与边框，同时保护紧凑 01 徽章不折行，并能提取原生母版页素材蓝图', async () => {
     const { normalizeDesignedSlide } = await import('../src/gen/aiSlideDesigner');
     const { describeNativeSlideBlueprint } = await import('../src/gen/templateStyle');
 
@@ -445,10 +445,9 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     const card = slide.elements[0];
     expect(card.type).toBe('shape');
     if (card.type === 'shape') {
-      expect(card.shape).toBe('roundRect');
-      expect(card.radius).toBeGreaterThanOrEqual(8);
-      expect(card.stroke?.width).toBeLessThanOrEqual(0.75);
-      expect(card.shadow).toBeTruthy();
+      expect(card.shape).toBe('rect');
+      expect(card.stroke?.width).toBe(1.5);
+      expect(card.shadow).toBeUndefined();
     }
 
     const badge = slide.elements[1];
