@@ -838,6 +838,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         setSelected((prev) => (prev ? { ...prev, rect: msg.rect } : prev));
       } else if (msg.type === 'pptw:clear') {
         setSelected(null);
+      } else if (msg.type === 'pptw:exit-present') {
+        setFullscreen(false);
+        if (document.fullscreenElement) {
+          void document.exitFullscreen?.().catch(() => {});
+        }
       } else if (msg.type === 'pptw:undo') {
         setHistoryIdx((idx) => {
           if (idx <= 0) return idx;
@@ -933,6 +938,44 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   };
   goSlideRef.current = goSlide;
 
+  const enterFullscreen = () => {
+    setSelected(null);
+    setFullscreen(true);
+    try {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const exitFullscreen = () => {
+    setFullscreen(false);
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // 同步原生全屏退出（用户按 Esc 退出浏览器全屏时自动退出演示模式）
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // 将演示模式状态同步到画布 iframe（演示时禁用元素选择与悬停，支持点击/滚轮/方向键翻页）
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      sendToIframe({ type: 'pptw:set-present', active: fullscreen });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [fullscreen, docEpoch]);
+
   // 外层窗口键盘上下/左右/PageUp/PageDown 翻页（点击缩略图或空白区域时同样生效，输入框内不拦截）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -941,12 +984,17 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') {
+      if (fullscreen && e.key === 'Escape') {
+        e.preventDefault();
+        exitFullscreen();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown' || (fullscreen && (e.key === ' ' || e.key === 'Enter'))) {
         if (currentSlide < Math.max(slideCount - 1, generating && generatingTarget?.mode === 'append' ? generatingTarget.slideIndex : 0)) {
           e.preventDefault();
           goSlideRef.current(currentSlide + 1);
         }
-      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp' || (fullscreen && e.key === 'Backspace')) {
         if (currentSlide > 0) {
           e.preventDefault();
           goSlideRef.current(currentSlide - 1);
@@ -955,7 +1003,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentSlide, slideCount, generating, generatingTarget]);
+  }, [currentSlide, slideCount, generating, generatingTarget, fullscreen]);
 
   const toggleDarkStage = () => {
     setDarkStage((v) => {
@@ -1551,7 +1599,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </button>
             <span className="hc-top-sep" />
             <ThemeSwitcher variant="pill" />
-            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => setFullscreen(true)} title="全屏演示">
+            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={enterFullscreen} title="全屏演示（单击/滚轮/方向键翻页，Esc 退出）">
               <Icon name="play" size={13} />
               演示
             </button>
@@ -1872,7 +1920,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <Icon name="chevronRight" size={15} />
                 </button>
               </div>
-              <button type="button" className="btn sm" onClick={() => setFullscreen(false)}>
+              <button type="button" className="btn sm" onClick={exitFullscreen}>
                 <Icon name="minimize" size={14} />
                 退出全屏
               </button>

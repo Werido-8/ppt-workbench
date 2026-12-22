@@ -6299,6 +6299,30 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   font-weight: 600;
   color: var(--muted);
 }
+.hc-wb-shell.is-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  background: #0b0f17 !important;
+}
+.hc-wb-shell.is-fullscreen .hc-wb-center,
+.hc-wb-shell.is-fullscreen .hc-wb-stage {
+  background: #0b0f17 !important;
+  padding: 0 !important;
+}
+.hc-wb-shell.is-fullscreen .hc-fs-bar {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 10001;
+  opacity: 0.28;
+  transition: opacity 0.2s ease;
+}
+.hc-wb-shell.is-fullscreen .hc-fs-bar:hover {
+  opacity: 1;
+}
 .hc-notes-bar {
   display: flex;
   align-items: center;

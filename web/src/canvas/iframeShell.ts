@@ -95,6 +95,23 @@ export function buildInteractiveIframeDoc(
     html.dark #slideshow-wrapper {
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
     }
+    html.present, html.present body {
+      background: #0b0f17 !important;
+      user-select: none;
+    }
+    html.present #slideshow-holder {
+      padding: 0 !important;
+    }
+    html.present #slideshow-wrapper {
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      cursor: pointer;
+    }
+    html.present #pptw-hover-box,
+    html.present #pptw-select-box,
+    html.present #pptw-hover-tag {
+      display: none !important;
+    }
     .slide-container {
       width: 1280px;
       height: 720px;
@@ -218,6 +235,7 @@ export function buildInteractiveIframeDoc(
     let selectedEl = null;
     let editingEl = null;
     let currentZoom = 1;
+    let presentMode = false;
     const dragGrip = selectBox.querySelector('.pptw-drag-grip');
 
     function isEditableTextEl(el) {
@@ -541,8 +559,10 @@ export function buildInteractiveIframeDoc(
       const padY = parseFloat(hs.paddingTop) + parseFloat(hs.paddingBottom);
       const availW = Math.max(200, holder.clientWidth - padX);
       const availH = Math.max(120, holder.clientHeight - padY);
-      const fitScale = Math.min(availW / 1280, availH / 720, 1.25);
-      currentZoom = manualZoom !== null ? manualZoom : fitScale;
+      const fitScale = presentMode
+        ? Math.min(availW / 1280, availH / 720)
+        : Math.min(availW / 1280, availH / 720, 1.25);
+      currentZoom = presentMode ? fitScale : (manualZoom !== null ? manualZoom : fitScale);
       // 使用 transform: scale 替代 CSS zoom，避免 Chromium 在小数 zoom + GPU 图层合成时丢失 img 的 -webkit-mask-image
       wrapper.style.zoom = '';
       wrapper.style.transform = 'scale(' + currentZoom + ')';
@@ -554,7 +574,7 @@ export function buildInteractiveIframeDoc(
     }
 
     wrapper.addEventListener('mousemove', (e) => {
-      if (dragState || resizeState) return;
+      if (presentMode || dragState || resizeState) return;
       const target = resolvePickTarget(e.target);
       if (!target || target === selectedEl) {
         hoverBox.style.display = 'none';
@@ -577,7 +597,7 @@ export function buildInteractiveIframeDoc(
 
     // 自由拖拽移动（通过顶部拖动手柄，或直接拖拽非编辑中的元素）与四角等比/自由缩放
     document.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
+      if (presentMode || e.button !== 0) return;
       const raw = e.target;
       if (!(raw instanceof Element)) return;
 
@@ -730,6 +750,16 @@ export function buildInteractiveIframeDoc(
       const target = resolvePickTarget(raw);
       hoverBox.style.display = 'none';
       hoverTag.style.display = 'none';
+      if (presentMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const slides = getSlides();
+        if (currentSlide < slides.length - 1) {
+          currentSlide++;
+          updateUi();
+        }
+        return;
+      }
       if (!target) {
         notifySelection(null);
         return;
@@ -739,7 +769,17 @@ export function buildInteractiveIframeDoc(
       try { window.focus(); document.body.focus(); } catch {}
     }, true);
 
+    document.addEventListener('contextmenu', (e) => {
+      if (!presentMode) return;
+      e.preventDefault();
+      if (currentSlide > 0) {
+        currentSlide--;
+        updateUi();
+      }
+    });
+
     document.addEventListener('dblclick', (e) => {
+      if (presentMode) return;
       const raw = e.target;
       if (!(raw instanceof Element)) return;
       if (raw.closest('#pptw-select-box')) return;
@@ -774,6 +814,10 @@ export function buildInteractiveIframeDoc(
       const editing = !!editingEl || (el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'));
 
       if (e.key === 'Escape') {
+        if (presentMode) {
+          window.parent.postMessage({ type: 'pptw:exit-present' }, '*');
+          return;
+        }
         if (editingEl) {
           exitTextEdit(true);
           return;
@@ -783,6 +827,24 @@ export function buildInteractiveIframeDoc(
           return;
         }
         notifySelection(null);
+        return;
+      }
+
+      if (presentMode) {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Enter') {
+          const slides = getSlides();
+          if (currentSlide < slides.length - 1) {
+            e.preventDefault();
+            currentSlide++;
+            updateUi();
+          }
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Backspace') {
+          if (currentSlide > 0) {
+            e.preventDefault();
+            currentSlide--;
+            updateUi();
+          }
+        }
         return;
       }
 
@@ -933,6 +995,17 @@ export function buildInteractiveIframeDoc(
         updateUi();
       } else if (msg.type === 'pptw:set-dark') {
         document.documentElement.classList.toggle('dark', !!msg.dark);
+      } else if (msg.type === 'pptw:set-present') {
+        presentMode = !!msg.active;
+        document.documentElement.classList.toggle('present', presentMode);
+        if (presentMode) {
+          exitTextEdit(false);
+          notifySelection(null);
+          hoverBox.style.display = 'none';
+          hoverTag.style.display = 'none';
+        }
+        updateScale();
+        try { window.focus(); document.body.focus(); } catch {}
       } else if (msg.type === 'pptw:clear-select') {
         notifySelection(null);
       } else if (msg.type === 'pptw:select-parent' && selectedEl) {
