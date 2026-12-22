@@ -31,6 +31,7 @@ import {
   generateHtmlCanvasSlides,
   generateHtmlSlideFromOutline,
   patchHtmlCanvasElement,
+  splitBalancedSlides,
 } from './gen/htmlSlideCanvas';
 import { renderSharePasscodePage, renderSharePresentationPage } from './gen/sharePage';
 
@@ -475,9 +476,10 @@ export async function registerRoutes(app: FastifyInstance) {
     const p = Projects.get(id);
     if (!p) return notFound(reply);
     if (p.htmlDeck?.html) {
+      const firstSlide = splitBalancedSlides(p.htmlDeck.html)[0] ?? p.htmlDeck.html;
       return {
         kind: 'html' as const,
-        html: p.htmlDeck.html,
+        html: firstSlide,
         headCss: p.htmlDeck.headCss ?? '',
         slideCount: p.htmlDeck.slideCount ?? 1,
       };

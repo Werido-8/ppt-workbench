@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
 import { buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
@@ -25,10 +25,13 @@ const isHex = (v: string) => /^[0-9A-Fa-f]{6}$/.test(v);
 
 const PAGE_SIZE = 9;
 
-function Cover({ tpl }: { tpl: Template }) {
+const tplCardPreviewCache = new Map<string, Deck>();
+
+const Cover = React.memo(function Cover({ tpl }: { tpl: Template }) {
   const [ref, w] = useWidth<HTMLDivElement>();
-  const [visible, setVisible] = useState(false);
-  const [deck, setDeck] = useState<Deck | null>(null);
+  const cacheKey = `${tpl.id}:${tpl.version}`;
+  const [visible, setVisible] = useState(() => tplCardPreviewCache.has(cacheKey));
+  const [deck, setDeck] = useState<Deck | null>(() => tplCardPreviewCache.get(cacheKey) ?? null);
   const isHtmlTpl = tpl.kind === 'html-canvas' && !!tpl.htmlTemplate?.html;
 
   const firstHtmlSlideDoc = useMemo(() => {
@@ -56,15 +59,22 @@ function Cover({ tpl }: { tpl: Template }) {
 
   useEffect(() => {
     if (!visible || isHtmlTpl) return;
+    if (tplCardPreviewCache.has(cacheKey)) {
+      setDeck(tplCardPreviewCache.get(cacheKey)!);
+      return;
+    }
     let alive = true;
     api.templatePreview(tpl.id).then(
-      (d) => alive && setDeck(d),
+      (d) => {
+        tplCardPreviewCache.set(cacheKey, d);
+        if (alive) setDeck(d);
+      },
       () => undefined,
     );
     return () => {
       alive = false;
     };
-  }, [visible, isHtmlTpl, tpl.id, tpl.version]);
+  }, [visible, isHtmlTpl, cacheKey, tpl.id]);
 
   if (isHtmlTpl && firstHtmlSlideDoc && w > 0) {
     const scale = w / 1280;
@@ -99,7 +109,7 @@ function Cover({ tpl }: { tpl: Template }) {
       )}
     </div>
   );
-}
+});
 
 export function Templates() {
   const tpls = useAsync(() => api.templates(), []);
@@ -180,16 +190,17 @@ export function Templates() {
     }
   };
 
+  const deferredQ = useDeferredValue(q);
   const list = tpls.data ?? [];
   const cats = useMemo(() => ['全部', ...Array.from(new Set(list.map((t) => t.category)))], [list]);
   const shown = useMemo(() => {
-    const kw = q.trim().toLowerCase();
+    const kw = deferredQ.trim().toLowerCase();
     return list.filter((t) => {
       if (cat !== '全部' && t.category !== cat) return false;
       if (kw && !t.name.toLowerCase().includes(kw) && !t.description.toLowerCase().includes(kw) && !t.tags.some((g) => g.toLowerCase().includes(kw))) return false;
       return true;
     });
-  }, [list, cat, q]);
+  }, [list, cat, deferredQ]);
 
   useEffect(() => {
     setLimit(PAGE_SIZE);

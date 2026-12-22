@@ -70,6 +70,25 @@ try {
 } catch {
   /* column already exists */
 }
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN slide_count INTEGER`);
+} catch {
+  /* column already exists */
+}
+try {
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects(updated_at DESC)`);
+  db.exec(`
+    UPDATE projects
+    SET slide_count = COALESCE(
+      json_array_length(json_extract(deck_json,'$.slides')),
+      json_extract(html_deck_json,'$.slideCount'),
+      0
+    )
+    WHERE slide_count IS NULL
+  `);
+} catch {
+  /* ignore backfill error */
+}
 
 const now = () => new Date().toISOString();
 const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
@@ -186,8 +205,8 @@ export const Projects = {
     return db
       .prepare(
         `SELECT id, title, status, template_id, created_at, updated_at,
-         COALESCE(json_array_length(json_extract(deck_json,'$.slides')), json_extract(html_deck_json,'$.slideCount'), 0) AS slides,
-         CASE WHEN html_deck_json IS NOT NULL AND html_deck_json != '' THEN 1 ELSE 0 END AS is_html_canvas
+         COALESCE(slide_count, 0) AS slides,
+         CASE WHEN html_deck_json IS NOT NULL AND length(html_deck_json) > 2 THEN 1 ELSE 0 END AS is_html_canvas
          FROM projects ORDER BY updated_at DESC`,
       )
       .all()
@@ -233,14 +252,14 @@ export const Projects = {
   },
   create(id: string, title: string, brief: Brief | null) {
     const t = now();
-    db.prepare('INSERT INTO projects (id, title, status, brief_json, created_at, updated_at, template_id, pipeline_id) VALUES (?,?,?,?,?,?,?,?)').run(
+    db.prepare('INSERT INTO projects (id, title, status, brief_json, created_at, updated_at, template_id, pipeline_id, slide_count) VALUES (?,?,?,?,?,?,?,?,0)').run(
       id, title, 'draft', brief ? JSON.stringify(brief) : null, t, t, brief?.templateId ?? null, brief?.pipelineId ?? null,
     );
     return this.get(id)!;
   },
   update(id: string, patch: Partial<{ title: string; status: string; brief: Brief; outline: Outline | null; deck: Deck; htmlDeck: HtmlDeckState | null; genLog: GenLogEntry[]; templateId: string | null; pipelineId: string | null }>) {
     const sets: string[] = [];
-    const vals: (string | null)[] = [];
+    const vals: (string | number | null)[] = [];
     const map: Record<string, [string, (v: unknown) => string | null]> = {
       title: ['title', (v) => v as string],
       status: ['status', (v) => v as string],
@@ -256,6 +275,13 @@ export const Projects = {
       if (v === undefined || !map[k]) continue;
       sets.push(`${map[k][0]} = ?`);
       vals.push(map[k][1](v));
+    }
+    if (patch.deck !== undefined) {
+      sets.push('slide_count = ?');
+      vals.push(patch.deck?.slides?.length ?? 0);
+    } else if (patch.htmlDeck !== undefined) {
+      sets.push('slide_count = ?');
+      vals.push(patch.htmlDeck?.slideCount ?? 0);
     }
     const t = now();
     sets.push('updated_at = ?');

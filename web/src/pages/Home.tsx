@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
 import { api, type Brief, type HtmlCoverData, type ProjectCoverData, type ProjectSummary } from '../api';
-import { FA_CDN_LINK, buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
+import { buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
 import { VISUAL_STYLE_PRESETS, type VisualStylePreset } from '../canvas/stylePresets';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
@@ -14,6 +14,7 @@ import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promp
 import { useGenTasks } from '../gen/genTaskStore';
 
 const tplPreviewCache = new Map<string, Deck>();
+const projectCoverCache = new Map<string, ProjectCoverData>();
 
 function TemplateMiniCover({ template }: { template: Template }) {
   const htmlMiniDoc = useMemo(() => {
@@ -209,19 +210,36 @@ function AttachedFilePill({ file, onRemove }: { file: File; onRemove: () => void
 }
 
 function buildHtmlCoverSrcDoc(cover: HtmlCoverData): string {
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}.slide-container:not(:first-of-type){display:none!important}${cover.headCss || ''}</style></head><body>${cover.html}</body></html>`;
+  const first = splitClientSlides(cover.html)[0] ?? cover.html;
+  return buildSlideThumbDoc(first, cover.headCss || '');
 }
 
 function isHtmlCover(c: ProjectCoverData | undefined): c is HtmlCoverData {
   return !!c && typeof c === 'object' && 'kind' in c && c.kind === 'html';
 }
 
-function ProjectCover({ project, index, tplName }: { project: ProjectSummary; index: number; tplName: string }) {
+const ProjectCover = React.memo(function ProjectCover({
+  project,
+  index,
+  tplName,
+}: {
+  project: ProjectSummary;
+  index: number;
+  tplName: string;
+}) {
   const [ref, w] = useWidth<HTMLDivElement>();
-  const [visible, setVisible] = useState(false);
-  const [cover, setCover] = useState<ProjectCoverData | undefined>(undefined);
+  const cacheKey = `${project.id}:${project.updatedAt}:${project.slides}:${project.templateId ?? ''}:${project.isHtmlCanvas ? 1 : 0}`;
+  const [visible, setVisible] = useState(() => projectCoverCache.has(cacheKey));
+  const [cover, setCover] = useState<ProjectCoverData | undefined>(() =>
+    projectCoverCache.has(cacheKey) ? projectCoverCache.get(cacheKey) : undefined,
+  );
 
   useEffect(() => {
+    if (projectCoverCache.has(cacheKey)) {
+      setCover(projectCoverCache.get(cacheKey));
+      setVisible(true);
+      return;
+    }
     const el = ref.current;
     if (!el) return;
     const io = new IntersectionObserver(
@@ -235,19 +253,29 @@ function ProjectCover({ project, index, tplName }: { project: ProjectSummary; in
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [ref]);
+  }, [ref, cacheKey]);
 
   useEffect(() => {
     if (!visible) return;
+    if (projectCoverCache.has(cacheKey)) {
+      setCover(projectCoverCache.get(cacheKey));
+      return;
+    }
     let alive = true;
     api.projectCover(project.id).then(
-      (d) => alive && setCover(d),
-      () => alive && setCover(null),
+      (d) => {
+        projectCoverCache.set(cacheKey, d);
+        if (alive) setCover(d);
+      },
+      () => {
+        projectCoverCache.set(cacheKey, null);
+        if (alive) setCover(null);
+      },
     );
     return () => {
       alive = false;
     };
-  }, [visible, project.id, project.updatedAt, project.templateId, project.slides, project.isHtmlCanvas]);
+  }, [visible, cacheKey, project.id]);
 
   // 1) AI 直出画布：实时首图等比缩略预览
   if (isHtmlCover(cover) && w > 0) {
@@ -321,7 +349,7 @@ function ProjectCover({ project, index, tplName }: { project: ProjectSummary; in
       </div>
     </div>
   );
-}
+});
 
 export function Home() {
   const list = useAsync(() => api.projects(), []);
@@ -433,20 +461,48 @@ export function Home() {
   const fileRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
 
-  // 点击外部关闭菜单
+  const closeAllMenus = () => {
+    setTrigger(null);
+    setPlusOpen(false);
+    setPlusSub('main');
+    setPromptOpen(false);
+    setStyleOpen(false);
+    setModeMenuOpen(false);
+  };
+
+  // 点击浮层及触发按钮之外的任意区域（包括输入框正文、提交按钮、空白区或页面外部）均自动收起下拉浮层
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
-      if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
+      const target = e.target as Element | null;
+      if (!target) return;
+      if (target.closest('.composer-popover, .composer-mode-menu, [data-popover-trigger]')) {
+        return;
+      }
+      setPlusOpen(false);
+      setPlusSub('main');
+      setPromptOpen(false);
+      setStyleOpen(false);
+      setModeMenuOpen(false);
+      if (target !== textareaRef.current) {
         setTrigger(null);
+      }
+    };
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
         setPlusOpen(false);
         setPlusSub('main');
         setPromptOpen(false);
         setStyleOpen(false);
         setModeMenuOpen(false);
+        setTrigger(null);
       }
     };
     document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onDocKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onDocKey);
+    };
   }, []);
 
   // 直出母版与原生 PPTX 模板优先排序
@@ -482,16 +538,17 @@ export function Home() {
   );
   const selectedScenarioObj = useMemo(() => scenarios.data?.find((s) => s.id === selectedScenario) ?? null, [scenarios.data, selectedScenario]);
 
+  const deferredQ = useDeferredValue(q);
   const filtered = useMemo(() => {
     const items = list.data ?? [];
-    const kw = q.trim().toLowerCase();
+    const kw = deferredQ.trim().toLowerCase();
     return items.filter((p) => {
       if (filter === 'generated' && p.status !== 'generated') return false;
       if (filter === 'draft' && p.status === 'generated') return false;
       if (kw && !p.title.toLowerCase().includes(kw)) return false;
       return true;
     });
-  }, [list.data, filter, q]);
+  }, [list.data, filter, deferredQ]);
 
   type GallerySlot = { kind: 'project'; project: ProjectSummary; idx: number } | { kind: 'add' };
   const gallerySlots = useMemo<GallerySlot[]>(() => {
@@ -726,6 +783,7 @@ export function Home() {
 
   /** Gemini 同款直出入口：智能判断是否需要先出大纲确认（可忽略），否则零多余步骤直接进入画布直出 */
   const startHtmlCanvasFromComposer = async () => {
+    closeAllMenus();
     if (submitting) return;
     const text = prompt.trim();
     if (!text && attachedFiles.length === 0) {
@@ -989,10 +1047,14 @@ export function Home() {
                 <div className="composer-plus-wrap">
                   <button
                     type="button"
+                    data-popover-trigger="1"
                     className={`composer-plus ${plusOpen ? 'open' : ''}`}
                     title="添加文件、母版或参数"
                     onClick={() => {
                       setTrigger(null);
+                      setPromptOpen(false);
+                      setStyleOpen(false);
+                      setModeMenuOpen(false);
                       setPlusOpen((o) => !o);
                       setPlusSub('main');
                     }}
@@ -1123,6 +1185,7 @@ export function Home() {
 
                 <button
                   type="button"
+                  data-popover-trigger="1"
                   className={`composer-icon-btn ${trigger?.kind === 'slash' ? 'active' : ''}`}
                   onClick={triggerSlashMenu}
                   title="快捷命令（输入 / 唤起）"
@@ -1142,6 +1205,7 @@ export function Home() {
                 </button>
                 <button
                   type="button"
+                  data-popover-trigger="1"
                   className={`composer-pill composer-tpl-pill ${trigger?.kind === 'at' || selectedTpl ? 'active' : ''}`}
                   onClick={triggerAtPicker}
                   title={selectedTpl ? selectedTpl.name : '输入 @ 选择母版'}
@@ -1151,6 +1215,7 @@ export function Home() {
                 </button>
                 <button
                   type="button"
+                  data-popover-trigger="1"
                   className={`composer-pill ${styleOpen || selectedStyle ? 'active' : ''}`}
                   onClick={() => {
                     setTrigger(null);
@@ -1166,6 +1231,7 @@ export function Home() {
                 </button>
                 <button
                   type="button"
+                  data-popover-trigger="1"
                   className={`composer-pill ${promptOpen ? 'active' : ''}`}
                   onClick={() => {
                     setTrigger(null);
@@ -1219,12 +1285,14 @@ export function Home() {
                     </button>
                     <button
                       type="button"
+                      data-popover-trigger="1"
                       className={`btn primary sm composer-split-caret ${modeMenuOpen ? 'open' : ''}`}
                       disabled={submitting}
                       onClick={() => {
                         setTrigger(null);
                         setPlusOpen(false);
                         setPromptOpen(false);
+                        setStyleOpen(false);
                         setModeMenuOpen((v) => !v);
                       }}
                       title="切换生成方式（智能判断 / 先出大纲 / 直接出图）"

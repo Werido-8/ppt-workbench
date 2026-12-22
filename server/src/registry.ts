@@ -9,13 +9,25 @@ import { z } from 'zod';
 import { LAYOUT_IDS, type Template } from '@pptw/core';
 import { DATA_DIR, USER_PIPELINE_DIR, USER_TEMPLATE_DIR, ASSET_DIR } from './config';
 
-const readJsonDir = <T>(dir: string): T[] =>
-  fs.existsSync(dir)
-    ? fs
-        .readdirSync(dir)
-        .filter((f) => f.endsWith('.json'))
-        .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as T)
-    : [];
+const jsonFileCache = new Map<string, { mtimeMs: number; data: unknown }>();
+const readJsonDir = <T>(dir: string): T[] => {
+  if (!fs.existsSync(dir)) return [];
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+  const out: T[] = [];
+  for (const f of files) {
+    const full = path.join(dir, f);
+    const st = fs.statSync(full);
+    const hit = jsonFileCache.get(full);
+    if (hit && hit.mtimeMs === st.mtimeMs) {
+      out.push(hit.data as T);
+    } else {
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as T;
+      jsonFileCache.set(full, { mtimeMs: st.mtimeMs, data: parsed });
+      out.push(parsed);
+    }
+  }
+  return out;
+};
 
 // ---------------- 模板 ----------------
 const hex = z.string().regex(/^#?[0-9a-fA-F]{6}$/).transform((s) => s.replace('#', '').toUpperCase());
