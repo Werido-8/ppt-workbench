@@ -105,6 +105,31 @@ type TriggerState =
   | { kind: 'slash'; start: number; end: number; query: string }
   | null;
 
+function parseCnNumber(raw: string): number | null {
+  const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  if (raw === '十') return 10;
+  if (raw.includes('十')) {
+    const [tens, ones] = raw.split('十');
+    const t = tens ? (digits[tens] ?? NaN) : 1;
+    const o = ones ? (digits[ones] ?? NaN) : 0;
+    const val = t * 10 + o;
+    return Number.isFinite(val) ? val : null;
+  }
+  if (raw.length === 1 && raw in digits) return digits[raw];
+  return null;
+}
+
+/** 从用户输入文本中提取明确指定的页数（如“5页”“三页”“12张”“8p”）；未明确指定则返回 null */
+function extractExplicitPageCount(text: string): number | null {
+  if (!text) return null;
+  const m = text.match(/(?:共|约|大概|做|生成|制作|写|出|规划|准备|来)?\s*(\d{1,2}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*(?:页|张|p\b|P\b)/);
+  if (!m) return null;
+  const n = parseCnNumber(m[1]);
+  if (!n || n < 1 || n > 40) return null;
+  return n;
+}
+
 function detectTrigger(text: string, caret: number): TriggerState {
   const before = text.slice(0, caret);
   const m = before.match(/(^|\s)([@/])([^\s@/]*)$/);
@@ -611,11 +636,12 @@ export function Home() {
       text.length > 32 ||
       /^(请)?(帮我|替我|给我)?(生成|制作|做|写|出|整理|设计)|的?\s*ppt(吧|呀|啊|吗)?[。！!？?]?$|[，。！？]/i.test(text);
     const topicLine = isCommandPrompt ? '' : text;
+    const resolvedPageCount = extractExplicitPageCount(text) ?? pageCount;
     const draftBrief: Brief = {
       topic: topicLine,
       ...(isCommandPrompt && text ? { requirements: text } : {}),
       scenario: selectedScenario,
-      pageCount,
+      pageCount: resolvedPageCount,
       templateId: selectedTplId,
       pipelineId: 'standard',
     };
@@ -655,13 +681,11 @@ export function Home() {
     if (/(?:生成|制作|做|画|出|还原|来)\s*(?:1|一)\s*(?:页|张)|单页|封面页|只要这一页/i.test(text)) {
       return false;
     }
-    // 明确提到多页（>=3页）
-    const mNum = text.match(/(\d+|[三四五六七八九十两二])\s*页/);
-    if (mNum) {
-      const cn: Record<string, number> = { 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-      const n = /^\d+$/.test(mNum[1]) ? parseInt(mNum[1], 10) : (cn[mNum[1]] ?? 1);
-      if (n >= 3) return true;
-      if (n <= 2) return false;
+    // 明确提到页数（>=3页进大纲，<=2页直接直出）
+    const explicitPages = extractExplicitPageCount(text);
+    if (explicitPages !== null) {
+      if (explicitPages >= 3) return true;
+      if (explicitPages <= 2) return false;
     }
     // 附带了非图片文档资料（PDF/Word/MD/TXT）-> 多为多页完整材料，建议先出大纲
     const hasDocFile = files.some((f) => !f.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name));
@@ -687,13 +711,14 @@ export function Home() {
     const basePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
     const effectivePrompt = selectedStyle ? `${basePrompt}\n\n${selectedStyle.promptHint}` : basePrompt;
     const goOutline = shouldUseOutlineForCanvas(text, attachedFiles);
+    const resolvedPageCount = extractExplicitPageCount(text) ?? pageCount;
     setSubmitting(true);
     try {
       const draftBrief: Brief = {
         topic: text.slice(0, 48) || 'AI 直出幻灯片',
         requirements: effectivePrompt,
         scenario: selectedScenario,
-        pageCount,
+        pageCount: resolvedPageCount,
         templateId: selectedTplId,
         pipelineId: 'standard',
       };
@@ -789,31 +814,54 @@ export function Home() {
     }
   };
 
-  const triggerAtPicker = () => {
+  const toggleSymbolTrigger = (kind: 'at' | 'slash') => {
+    const symbol = kind === 'at' ? '@' : '/';
     setPlusOpen(false);
+    setPromptOpen(false);
+    setStyleOpen(false);
+    setModeMenuOpen(false);
     const el = textareaRef.current;
-    const sep = prompt && !/\s$/.test(prompt) ? ' ' : '';
-    const next = `${prompt}${sep}@`;
+
+    // 已处于同类触发态时再次点击：关闭浮层并清理末尾空触发符，避免重复插入 @@@@@ / /////
+    if (trigger?.kind === kind) {
+      if (!trigger.query) stripTriggerToken(trigger);
+      setTrigger(null);
+      requestAnimationFrame(() => el?.focus());
+      return;
+    }
+
+    // 另一类空触发符处于激活态时：直接替换为当前触发符，不叠加
+    let base = prompt;
+    if (trigger && !trigger.query) {
+      base = (prompt.slice(0, trigger.start) + prompt.slice(trigger.end)).replace(/\s+$/, '');
+    }
+
+    // 若输入框末尾已存在同名独立触发符，直接复用而不重复追加
+    const trailingRe = new RegExp(`(?:^|\\s)\\${symbol}\\s*$`);
+    if (trailingRe.test(base)) {
+      const trimmed = base.replace(/\s+$/, '');
+      const idx = trimmed.lastIndexOf(symbol);
+      setPrompt(trimmed);
+      setTrigger({ kind, start: idx, end: idx + 1, query: '' });
+      requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(trimmed.length, trimmed.length);
+      });
+      return;
+    }
+
+    const sep = base && !/\s$/.test(base) ? ' ' : '';
+    const next = `${base}${sep}${symbol}`;
     setPrompt(next);
-    setTrigger({ kind: 'at', start: next.length - 1, end: next.length, query: '' });
+    setTrigger({ kind, start: next.length - 1, end: next.length, query: '' });
     requestAnimationFrame(() => {
       el?.focus();
       el?.setSelectionRange(next.length, next.length);
     });
   };
 
-  const triggerSlashMenu = () => {
-    setPlusOpen(false);
-    const el = textareaRef.current;
-    const sep = prompt && !/\s$/.test(prompt) ? ' ' : '';
-    const next = `${prompt}${sep}/`;
-    setPrompt(next);
-    setTrigger({ kind: 'slash', start: next.length - 1, end: next.length, query: '' });
-    requestAnimationFrame(() => {
-      el?.focus();
-      el?.setSelectionRange(next.length, next.length);
-    });
-  };
+  const triggerAtPicker = () => toggleSymbolTrigger('at');
+  const triggerSlashMenu = () => toggleSymbolTrigger('slash');
 
   const hasContextPills = !!selectedTpl || !!selectedStyle || attachedFiles.length > 0 || selectedScenario !== 'project-report' || pageCount !== 10;
 
@@ -1046,7 +1094,7 @@ export function Home() {
 
                 <button
                   type="button"
-                  className="composer-icon-btn"
+                  className={`composer-icon-btn ${trigger?.kind === 'slash' ? 'active' : ''}`}
                   onClick={triggerSlashMenu}
                   title="快捷命令（输入 / 唤起）"
                   aria-label="快捷命令"
@@ -1063,7 +1111,12 @@ export function Home() {
                   <Icon name="paperclip" size={14} />
                   {attachedFiles.length ? <em className="composer-icon-badge">{attachedFiles.length}</em> : null}
                 </button>
-                <button type="button" className="composer-pill composer-tpl-pill" onClick={triggerAtPicker} title={selectedTpl ? selectedTpl.name : '输入 @ 选择母版'}>
+                <button
+                  type="button"
+                  className={`composer-pill composer-tpl-pill ${trigger?.kind === 'at' || selectedTpl ? 'active' : ''}`}
+                  onClick={triggerAtPicker}
+                  title={selectedTpl ? selectedTpl.name : '输入 @ 选择母版'}
+                >
                   <Icon name="atSign" size={13} className="pill-ico" />
                   <span className="composer-pill-txt">{selectedTpl ? selectedTpl.name : `选择母版 (${sortedTemplates.length})`}</span>
                 </button>

@@ -646,10 +646,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
     };
   }, [initialId]);
 
-  useEffect(() => {
-    if (sc && !initialId && brief.pageCount === 10) setBrief((b) => ({ ...b, pageCount: sc.defaultPages }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sc?.id]);
+  // 未指定页数时统一保持默认 10 页，不再被场景默认页数覆盖
 
   const set = (k: keyof Brief, v: unknown) => setBrief((b) => ({ ...b, [k]: v }));
 

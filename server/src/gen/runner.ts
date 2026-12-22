@@ -8,7 +8,7 @@ import { LAYOUT_IDS, applyPatch, buildDeckFromOutline, checkDeck, fitFontSize } 
 import type { Brief, GenLogEntry } from '../db';
 import { chatJson, getLlm, type LlmClient } from '../llm';
 import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage } from '../registry';
-import { briefText, CONTENT_RULES, LAYOUT_GUIDE, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
+import { briefText, CONTENT_RULES, LAYOUT_GUIDE, resolveTargetPageCount, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
 import { offlineBrief, offlineOutline, offlineRefSummary, offlineStyle } from './offline';
 import { fillNativeDeck, formatNativeCatalog } from './nativeFill';
 import { designDeckWithAi } from './aiSlideDesigner';
@@ -145,7 +145,7 @@ const STAGES: Record<Stage, StageFn> = {
       st.outline = offlineOutline(st.brief, st.refs);
       return { summary: `已生成 ${st.outline.slides.length} 页大纲（离线规则模式：${st.refs.length ? '由参考资料章节抽取' : '按场景结构生成骨架，需补充内容'}）`, detail: JSON.stringify(st.outline, null, 1) };
     }
-    const pages = st.brief.pageCount ?? getScenario(st.brief.scenario)?.defaultPages ?? 10;
+    const pages = resolveTargetPageCount(st.brief);
     const selectedTpl = getTemplate(st.brief.templateId);
     const nativeCatalog = selectedTpl?.kind === 'native-pptx' ? `\n\n${formatNativeCatalog(selectedTpl)}` : '';
     const tplDna = selectedTpl ? extractTemplateVisualDNA(selectedTpl, { maxVisualRefs: 4, maxTotalBytes: 2_500_000 }) : null;
@@ -172,7 +172,7 @@ const STAGES: Record<Stage, StageFn> = {
         },
         {
           role: 'user',
-          content: `${briefText(st.brief)}\n页数：${pages} 页左右（允许 ±2）。${st.briefDoc ? `\n\n需求说明：\n${st.briefDoc}` : ''}${st.refSummary ? `\n\n参考资料与图片要点（内容必须以此为依据）：\n${st.refSummary}` : ''}`,
+          content: `${briefText(st.brief)}\n页数硬性要求：严格生成 ${pages} 页大纲（slides 数组长度必须正好为 ${pages} 条，不得擅自增减页数）。${st.briefDoc ? `\n\n需求说明：\n${st.briefDoc}` : ''}${st.refSummary ? `\n\n参考资料与图片要点（内容必须以此为依据）：\n${st.refSummary}` : ''}`,
           ...(outlineImgs.length ? { images: outlineImgs } : {}),
         },
       ],

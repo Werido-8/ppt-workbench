@@ -28,6 +28,40 @@ export const SLIDE_SCHEMA = `每页 JSON 结构：
   "notes": "讲稿要点"
 }`;
 
+function parseCnPageNum(raw: string): number | null {
+  const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  if (raw === '十') return 10;
+  if (raw.includes('十')) {
+    const [tens, ones] = raw.split('十');
+    const t = tens ? (digits[tens] ?? NaN) : 1;
+    const o = ones ? (digits[ones] ?? NaN) : 0;
+    const val = t * 10 + o;
+    return Number.isFinite(val) ? val : null;
+  }
+  if (raw.length === 1 && raw in digits) return digits[raw];
+  return null;
+}
+
+/** 从用户输入中提取明确指定的 PPT 页数（如“5页”“三页”“12张”）；未指定则返回 null */
+export function extractExplicitPageCount(text?: string | null): number | null {
+  if (!text) return null;
+  const m = text.match(/(?:共|约|大概|做|生成|制作|写|出|规划|准备|来)?\s*(\d{1,2}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*(?:页|张|p\b|P\b)/);
+  if (!m) return null;
+  const n = parseCnPageNum(m[1]);
+  if (!n || n < 1 || n > 40) return null;
+  return n;
+}
+
+/** 解析目标页数：用户输入明确指明页数 > brief.pageCount > 默认 10 页 */
+export function resolveTargetPageCount(b: Brief): number {
+  const fromReq = extractExplicitPageCount(b.requirements);
+  if (fromReq !== null) return fromReq;
+  const fromTopic = extractExplicitPageCount(b.topic);
+  if (fromTopic !== null) return fromTopic;
+  return b.pageCount ?? 10;
+}
+
 export function briefText(b: Brief): string {
   const sc = getScenario(b.scenario);
   const tpl = b.templateId ? getTemplate(b.templateId) : null;
@@ -43,7 +77,7 @@ export function briefText(b: Brief): string {
     b.audience ? `目标受众：${b.audience}` : '',
     b.requirements ? `内容要求：\n${b.requirements}` : '',
     b.presenter ? `汇报人/单位：${b.presenter}` : '',
-    `期望页数：约 ${b.pageCount ?? sc?.defaultPages ?? 10} 页`,
+    `期望页数：严格 ${resolveTargetPageCount(b)} 页`,
   ]
     .filter(Boolean)
     .join('\n');
