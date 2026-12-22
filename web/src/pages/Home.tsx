@@ -733,7 +733,7 @@ export function Home() {
                   const caret = (e.target as HTMLTextAreaElement).selectionStart ?? prompt.length;
                   setTrigger(detectTrigger(prompt, caret));
                 }}
-                placeholder="描述你的汇报主题……输入 @ 选用母版，输入 / 唤起命令，支持拖入或 Ctrl+V 粘贴图片/文档，⌘↵ 生成大纲"
+                placeholder="描述你的演示主题……输入 @ 选用母版，输入 / 唤起命令，或直接贴入参考图与文档，⌘↵ 生成大纲"
               />
 
               <div className="composer-bar">

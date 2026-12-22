@@ -1032,7 +1032,10 @@ export async function registerRoutes(app: FastifyInstance) {
       if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
     };
     const ac = new AbortController();
-    req.raw.on('close', () => ac.abort());
+    // 注意：Node 20+ 中 req.raw 在请求体读取完毕后即会触发 close，必须监听 reply.raw 的 close 来判断客户端真实断连
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableEnded) ac.abort();
+    });
 
     const userMsg = {
       id: `m-${Date.now().toString(36)}-u`,

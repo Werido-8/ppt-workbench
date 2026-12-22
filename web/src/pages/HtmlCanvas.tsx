@@ -175,6 +175,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       };
       setMessages((prev) => [...prev, optimisticUser]);
 
+      let completed = false;
       try {
         await api.canvasGenerateStream(
           projectId,
@@ -193,6 +194,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 setStreamChars((c) => c + ev.text!.length);
               }
             } else if (ev.type === 'result' && ev.data) {
+              completed = true;
               const res = ev.data as HtmlDeckState;
               const nextCss = res.headCss || '';
               setTitle(res.title || 'AI 直出幻灯片');
@@ -222,6 +224,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         if (abortRef.current === ac) abortRef.current = null;
         setGenerating(false);
       }
+      return completed;
     },
     [projectId],
   );
@@ -248,7 +251,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         }
         setLoadingProject(false);
 
-        // 检查是否有从首页带入的自动直出指令
+        // 检查是否有从首页带入的自动直出指令（兼容 React StrictMode 双挂载：不立即删除，待生成真正完成后再清理）
+        let autoPayload: { projectId: string; prompt: string; extraImageUrls?: string[]; extraFileNames?: string[] } | null = null;
         try {
           const rawAuto = window.sessionStorage.getItem('pptw:canvasAutoPrompt');
           if (rawAuto) {
@@ -259,15 +263,32 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               extraFileNames?: string[];
             };
             if (parsed.projectId === projectId && parsed.prompt) {
-              window.sessionStorage.removeItem('pptw:canvasAutoPrompt');
-              void runGenerate(parsed.prompt, {
-                extraImageUrls: parsed.extraImageUrls,
-                extraFileNames: parsed.extraFileNames,
-              });
+              autoPayload = parsed;
             }
           }
         } catch {
           /* ignore */
+        }
+
+        if (autoPayload) {
+          void runGenerate(autoPayload.prompt, {
+            extraImageUrls: autoPayload.extraImageUrls,
+            extraFileNames: autoPayload.extraFileNames,
+          }).then((ok) => {
+            if (!ok) return;
+            try {
+              const cur = window.sessionStorage.getItem('pptw:canvasAutoPrompt');
+              if (cur && JSON.parse(cur).projectId === projectId) {
+                window.sessionStorage.removeItem('pptw:canvasAutoPrompt');
+              }
+            } catch {
+              /* ignore */
+            }
+          });
+        } else if (!p.htmlDeck?.html) {
+          // 未从首页携带内容且项目尚未生成过幻灯片，不允许空进画布页，拦截回首页
+          toast('请先在首页输入需求或附带参考素材后再开始生成');
+          navigate('/');
         }
       },
       (err) => {
@@ -606,8 +627,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           ) : null}
           <div className="hc-ai-line">
             {generating
-              ? '我正在根据您提供的资料与排版需求，为您直出可编辑的 HTML 演示幻灯片…'
-              : lastAssistantMsg?.content || '点击幻灯片中的任意文字可直接改字，点选卡片/SVG 插图可唤起 AI 局部精改。'}
+              ? '正在根据您提供的内容与视觉结构，雕琢可编辑的演示幻灯片…'
+              : lastAssistantMsg?.content || null}
           </div>
         </div>
       ) : null}
@@ -729,9 +750,6 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <Icon name="chevronRight" size={15} />
                 </button>
               </div>
-              <div className="hc-stage-hint">
-                点击文字直接改字 · 点选任意卡片或 SVG 插图发起局部精改
-              </div>
               <button type="button" className="hc-theme-fab" onClick={toggleDarkStage} title={darkStage ? '浅色舞台' : '深色舞台'}>
                 <Icon name={darkStage ? 'sun' : 'moon'} size={15} />
               </button>
@@ -746,10 +764,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <span className="hc-wave" aria-hidden="true"><i /><i /><i /></span>
                   <span>
                     {streamChars > 0
-                      ? `正在流式编写 HTML 幻灯片（已输出 ${streamChars} 字符）…`
+                      ? `正在呈现幻灯片视觉与布局…`
                       : streamThought
-                        ? '模型正在深度规划版式与 SVG 矢量图…'
-                        : '正在连接模型并分析参考资料…'}
+                        ? '正在构思画面结构与视觉细节…'
+                        : '正在解析参考资料并启动创作…'}
                   </span>
                   <button
                     type="button"
@@ -785,10 +803,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               srcDoc={iframeSrcDoc}
             />
           ) : (
-            <div className="hc-empty-stage">
-              <div className="hc-empty-ico"><Icon name="sparkles" size={28} /></div>
-              <h3>AI 直出幻灯片画布</h3>
-              <p>在下方直接输入主题，或 `Ctrl+V` 粘贴参考截图 / 上传文档，模型将原汁原味直出 1280×720 可编辑幻灯片。</p>
+            <div className="hc-shimmer-stage">
+              <div className="hc-shimmer-pill">准备演示画布…</div>
             </div>
           )}
 
@@ -801,7 +817,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             >
               <div className="hc-patch-meta">
                 <span className="hc-patch-tag">{selected.label}</span>
-                {selected.isText ? <span className="hc-patch-tip">可直接打字改词，或下方提修改意见</span> : <span className="hc-patch-tip">支持直接描述样式/配色/结构调整</span>}
+                <span style={{ flex: 1 }} />
                 <div className="hc-patch-actions">
                   {selected.hasParent ? (
                     <button
@@ -849,7 +865,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                       sendToIframe({ type: 'pptw:clear-select' });
                     }
                   }}
-                  placeholder={selected.isText ? '请描述更改（如：改为更简洁的标题 / 换深绿色）' : '请描述更改（如：把插图改成蓝白科技风 / 调整卡片布局）'}
+                  placeholder="请描述更改"
                 />
                 <button
                   type="button"
@@ -903,11 +919,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   void submitChatFollowup();
                 }
               }}
-              placeholder={
-                html
-                  ? '继续对话调整整份幻灯片、增加新页，或 Ctrl+V 贴入参考图…'
-                  : '输入演示主题，或 Ctrl+V 贴入参考图片直接生成幻灯片…'
-              }
+              placeholder="继续描述你的想法，或添加参考素材…"
             />
             {project?.templateId ? <span className="hc-tpl-tag">已关联母版</span> : null}
             <button
