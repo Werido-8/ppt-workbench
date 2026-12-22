@@ -64,10 +64,28 @@ export function lookupModelPricing(model: string, now: Date = new Date()): Model
   const id = normalizeModelId(model);
   if (!id) return null;
 
-  if (id === 'gemini-helium' || id.startsWith('gemini-helium-')) {
+  if (
+    id === 'gemini-helium' ||
+    id.startsWith('gemini-helium-') ||
+    id === 'gemini-4-helium' ||
+    id.startsWith('gemini-4-helium-')
+  ) {
     return { in: 1.5, cache: 0.075, out: 7.5, imgOut: 0 };
   }
-  if (id === 'gemini-3.5-flash-lite' || id.startsWith('gemini-3.5-flash-lite-')) {
+  if (
+    id === 'gemini-hydrogen' ||
+    id.startsWith('gemini-hydrogen-') ||
+    id === 'gemini-4-hydrogen' ||
+    id.startsWith('gemini-4-hydrogen-')
+  ) {
+    return { in: 2.0, cache: 0.2, out: 12.0, imgOut: 0 };
+  }
+  if (
+    id === 'gemini-3.5-flash-lite' ||
+    id.startsWith('gemini-3.5-flash-lite-') ||
+    id === 'gemini-3.1-flash-lite' ||
+    id.startsWith('gemini-3.1-flash-lite-')
+  ) {
     return { in: 0.3, cache: 0.03, out: 2.5, imgOut: 0 };
   }
   if (id === 'gemini-3.8-flash' || id.startsWith('gemini-3.8-flash-')) {
@@ -84,6 +102,19 @@ export function lookupModelPricing(model: string, now: Date = new Date()): Model
   }
   if (id === 'gemini-2.5-pro' || id.startsWith('gemini-2.5-pro-preview')) {
     return { in: 1.25, cache: 0.125, out: 10.0, imgOut: 0 };
+  }
+  // 常见 OpenAI 兼容 / DeepSeek / 硅基流动主流模型公开单价参考（美元 / 百万 tokens）
+  if (id === 'deepseek-chat' || id.includes('deepseek-v3')) {
+    return { in: 0.27, cache: 0.07, out: 1.1, imgOut: 0 };
+  }
+  if (id === 'deepseek-reasoner' || id.includes('deepseek-r1')) {
+    return { in: 0.55, cache: 0.14, out: 2.19, imgOut: 0 };
+  }
+  if (id.includes('qwen2.5-72b') || id.includes('qwen3-235b')) {
+    return { in: 0.56, cache: 0.56, out: 0.56, imgOut: 0 };
+  }
+  if (id.includes('qwen2.5-7b') || id.includes('qwen3-8b')) {
+    return { in: 0.07, cache: 0.07, out: 0.07, imgOut: 0 };
   }
   return null;
 }
