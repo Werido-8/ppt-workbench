@@ -27,7 +27,9 @@ const SLIDE_SYSTEM_PROMPT = `你是顶级演示文稿视觉设计师与前端排
    <div class="slide-container" id="slide1" style="width:1280px;height:720px;margin:0;box-sizing:border-box;overflow:hidden;position:relative;...">...</div>
    若生成多页，依次使用 id="slide1", id="slide2", ...
 2. 所有可读文字放在 HTML 标签（h1/h2/h3/p/span/td/th 等）中，并给可编辑文本块加上 contenteditable="true" 属性。
-3. 如需复杂示意图、等轴测插图、拓扑图、装饰图形，优先用精致的内联 <svg viewBox="..." width="..." height="..."> 绘制，并尽量保持 SVG 为**无文本纯矢量图**（把标注文字用 HTML 标签放在对应位置，以便用户直接点击编辑文字与无损导出 PPTX）。
+3. 【高级视觉与反卡通原则】
+   - 若用户未提供参考插画或本地图片素材，**严禁**为了凑画面而用内联 <svg> 手绘廉价卡通感装饰（如等轴测 3D 小方块/积木塔、漂浮虚线圆环轨道、发光球体、简笔画齿轮/灯泡/大脑）。
+   - 无配图时，应通过**顶级编辑部排版层级、超大字号对比、1px 精密栅格细线、充沛留白、精致 Bento 信息卡片、严谨表格/时间轴/扁平分层架构**来达成咨询公司/发布会级质感；内联 <svg> 仅用于**严谨的数据图表、清晰扁平连线箭头、极细几何网格装饰**，或高度还原用户上传参考图中的示意图（并尽量保持 SVG 为无文本纯矢量，文字放 HTML 标签以便编辑与导出 PPTX）。
 4. 可直接使用 Font Awesome 6 图标（如 <i class="fa-solid fa-gear"></i>、<i class="fa-solid fa-diagram-project"></i>、<i class="fa-solid fa-shield-halved"></i> 等），也可复用请求中列出的本地 /assets/... 图片 URL。
 5. 使用内联 style（Flexbox/Grid/渐变/阴影/圆角）或附带一个 <style>...</style> 块即可；不要输出导航栏按钮或 <script> 脚本，宿主画布会自动提供翻页、缩放与交互编辑能力。
 6. 若用户提供了参考图片并要求还原/参考该图生成，请充分分析图片中的布局结构、配色层次、文字内容与插图造型，力求高度还原且清晰美观。
@@ -870,7 +872,7 @@ export async function generateHtmlSlideFromOutline(opts: {
     `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
     `要求：
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
-2. 充分将本页大纲要点视觉化（精致卡片、信息层级、Font Awesome 图标或无文本内联 SVG 示意图），内联 SVG 的 defs/gradient ID 统一加 s${idx + 1}_ 前缀。`,
+2. 充分将本页大纲要点高质感视觉化（顶级排版层级、1px 精密网格、精致卡片/表格/扁平架构或严谨数据图表；严禁手绘廉价卡通 3D 方块或漂浮虚线圆环），如使用内联 SVG 数据图表或连线，其 defs/gradient ID 统一加 s${idx + 1}_ 前缀。`,
     trimmedContext || '',
   ].filter(Boolean);
 
