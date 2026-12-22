@@ -7,6 +7,7 @@
  * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Outline } from '@pptw/core';
 import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type LlmUsage, type Project } from '../api';
 import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
@@ -120,7 +121,10 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   total,
   active,
   disabled,
+  hasOutline,
   onSelect,
+  onContextMenu,
+  onViewOutline,
   onMove,
   onDuplicate,
   onRedraw,
@@ -132,7 +136,10 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   total: number;
   active: boolean;
   disabled: boolean;
+  hasOutline?: boolean;
   onSelect: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  onViewOutline?: () => void;
   onMove: (delta: -1 | 1) => void;
   onDuplicate: () => void;
   onRedraw: () => void;
@@ -142,7 +149,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   // 左侧缩略图净宽 168px -> scale = 168 / 1280 = 0.13125
   const thumbScale = 168 / 1280;
   return (
-    <div className={`hc-thumb-item ${active ? 'active' : ''}`} onClick={onSelect}>
+    <div className={`hc-thumb-item ${active ? 'active' : ''}`} onClick={onSelect} onContextMenu={onContextMenu}>
       <div className="hc-thumb-num">{String(index + 1).padStart(2, '0')}</div>
       <div className="hc-thumb-frame">
         <iframe
@@ -153,6 +160,11 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
           style={{ transform: `scale(${thumbScale})` }}
         />
         <div className="hc-thumb-ops" onClick={(e) => e.stopPropagation()}>
+          {hasOutline && onViewOutline ? (
+            <button type="button" onClick={onViewOutline} title="查看/编辑本页大纲">
+              <Icon name="fileText" size={11} />
+            </button>
+          ) : null}
           <button type="button" disabled={disabled || index === 0} onClick={() => onMove(-1)} title="上移一页">↑</button>
           <button type="button" disabled={disabled || index === total - 1} onClick={() => onMove(1)} title="下移一页">↓</button>
           <button type="button" disabled={disabled} onClick={onDuplicate} title="复制本页">
@@ -186,6 +198,15 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [activeVersionId, setActiveVersionId] = useState<string | undefined>(undefined);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [modelLabel, setModelLabel] = useState<string | null>(null);
+
+  // 大纲关联与自动连续逐页生成队列状态
+  const [outline, setOutline] = useState<Outline | null>(null);
+  const [queueRunning, setQueueRunning] = useState(false);
+  const queuePausedRef = useRef(false);
+  const [thumbMenu, setThumbMenu] = useState<{ x: number; y: number; index: number } | null>(null);
+  const [outlineModalIdx, setOutlineModalIdx] = useState<number | null>(null);
+  const [outlineDraft, setOutlineDraft] = useState<{ title: string; subtitle: string; bulletsText: string; notes: string } | null>(null);
+  const [savingOutline, setSavingOutline] = useState(false);
 
   // 右侧三合一面板状态（默认加宽至 428px，支持左边缘拖拽自由调宽）
   const [rightTab, setRightTab] = useState<RightTab>('ai');
@@ -291,12 +312,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   // 拆分当前每页 HTML 供左侧缩略图栏使用
   const slideHtmlList = useMemo(() => (html ? splitClientSlides(html) : []), [html]);
 
-  // 点击外部关闭导出下拉
+  // 点击外部关闭导出下拉与缩略图右键菜单
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (exportWrapRef.current && !exportWrapRef.current.contains(e.target as Node)) {
         setExportOpen(false);
       }
+      setThumbMenu(null);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -485,6 +507,200 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     [projectId],
   );
 
+  // 按大纲单页轻上下文流式生成（返回最新 html/headCss 供自动逐页队列无缝续传）
+  const runOutlineSingleSlide = useCallback(
+    async (
+      slideIdx: number,
+      outlineObj: Outline,
+      baseHtml: string,
+      baseCss: string,
+      opts: { focusWhenStart?: boolean } = {},
+    ): Promise<{ ok: boolean; html: string; headCss: string; slideCount: number }> => {
+      abortRef.current?.abort();
+      const ac = new AbortController();
+      abortRef.current = ac;
+
+      const curSlideLen = baseHtml ? splitClientSlides(baseHtml).length : 0;
+      const mode: 'append' | 'replace' = slideIdx >= curSlideLen ? 'append' : 'replace';
+      setGenerating(true);
+      setGeneratingTarget({ mode, slideIndex: slideIdx });
+      if (opts.focusWhenStart || curSlideLen === 0) {
+        setCurrentSlide(slideIdx);
+      }
+      setSelected(null);
+      setStreamThought('');
+      setStreamChars(0);
+      setShowThought(false);
+
+      const slideTitle = outlineObj.slides[slideIdx]?.title || `第 ${slideIdx + 1} 页`;
+      const localMsgId = `m-ol-${Date.now()}-${slideIdx}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: localMsgId,
+          role: 'user',
+          content: `按大纲创作第 ${slideIdx + 1} 页：${slideTitle}`,
+          status: 'pending',
+          at: new Date().toISOString(),
+        },
+      ]);
+
+      let nextHtml = baseHtml;
+      let nextCss = baseCss;
+      let nextCount = curSlideLen;
+      let ok = false;
+      try {
+        await api.canvasGenerateSlideStream(
+          projectId,
+          { slideIndex: slideIdx, outline: outlineObj, currentHtml: baseHtml || undefined, currentHeadCss: baseCss || undefined },
+          (ev) => {
+            if (ev.type === 'chunk') {
+              if (ev.kind === 'thought' && ev.text) setStreamThought((prev) => (prev + ev.text).slice(-8000));
+              else if (ev.kind === 'text' && ev.text) setStreamChars((c) => c + ev.text!.length);
+            } else if (ev.type === 'result' && ev.data) {
+              ok = true;
+              const res = ev.data as HtmlDeckState;
+              nextHtml = res.html;
+              nextCss = res.headCss || '';
+              nextCount = res.slideCount || slideIdx + 1;
+              setTitle(res.title || outlineObj.title || 'AI 直出幻灯片');
+              setHtml(nextHtml);
+              setHeadCss(nextCss);
+              setSlideCount(nextCount);
+              if (res.notes) setNotes(res.notes);
+              setMessages(res.messages ?? []);
+              if (res.versions) setVersions(res.versions);
+              if (res.activeVersionId) setActiveVersionId(res.activeVersionId);
+              if (res.model) setModelLabel(res.model);
+              setCurrentSlide((cur) => {
+                const targetFocus = curSlideLen === 0 || cur === slideIdx ? slideIdx : cur;
+                initSlideRef.current = targetFocus;
+                return targetFocus;
+              });
+              docHtmlRef.current = { html: nextHtml, headCss: nextCss };
+              setDocEpoch((n) => n + 1);
+              setHistory((prev) => {
+                const next = [...prev, { html: nextHtml, headCss: nextCss, slideCount: nextCount }].slice(-40);
+                setHistoryIdx(next.length - 1);
+                return next;
+              });
+              setSavedFlag(true);
+            } else if (ev.type === 'error') {
+              throw new Error(ev.message || `第 ${slideIdx + 1} 页生成失败`);
+            }
+          },
+          ac.signal,
+        );
+        return { ok, html: nextHtml, headCss: nextCss, slideCount: nextCount };
+      } catch (err) {
+        const isAbort = ac.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === localMsgId
+              ? { ...m, status: isAbort ? 'cancelled' : 'error', ...(isAbort ? {} : { errorMsg: (err as Error).message }) }
+              : m,
+          ),
+        );
+        if (!isAbort) toastError(err);
+        return { ok: false, html: nextHtml, headCss: nextCss, slideCount: nextCount };
+      } finally {
+        setGenerating(false);
+        setGeneratingTarget(null);
+        if (abortRef.current === ac) abortRef.current = null;
+      }
+    },
+    [projectId],
+  );
+
+  // 自动连续逐页生成队列（页 1 出完自动画页 2..N，随时可点击暂停/继续）
+  const runOutlineQueue = useCallback(
+    async (startIdx: number, outlineObj: Outline, initHtml: string, initCss: string) => {
+      if (!outlineObj.slides.length) return;
+      queuePausedRef.current = false;
+      setQueueRunning(true);
+      let curHtml = initHtml;
+      let curCss = initCss;
+      let completedAll = true;
+      for (let i = startIdx; i < outlineObj.slides.length; i++) {
+        if (queuePausedRef.current) {
+          completedAll = false;
+          break;
+        }
+        const res = await runOutlineSingleSlide(i, outlineObj, curHtml, curCss, { focusWhenStart: i === 0 });
+        curHtml = res.html;
+        curCss = res.headCss;
+        if (!res.ok || queuePausedRef.current) {
+          completedAll = false;
+          break;
+        }
+      }
+      setQueueRunning(false);
+      if (completedAll) {
+        toast(`全部 ${outlineObj.slides.length} 页已按大纲逐页创作完成`);
+      }
+    },
+    [runOutlineSingleSlide],
+  );
+
+  const pauseOutlineQueue = () => {
+    queuePausedRef.current = true;
+    abortRef.current?.abort();
+    setQueueRunning(false);
+    toast('已暂停逐页生成队列，可随时点击「继续逐页生成」');
+  };
+
+  const openOutlineModal = (idx: number) => {
+    if (!outline?.slides[idx]) return;
+    const s = outline.slides[idx];
+    setThumbMenu(null);
+    setOutlineModalIdx(idx);
+    setOutlineDraft({
+      title: s.title || '',
+      subtitle: s.subtitle || '',
+      bulletsText: (s.bullets ?? []).join('\n'),
+      notes: s.notes || '',
+    });
+  };
+
+  const saveOutlineModal = async (redrawAfter: boolean) => {
+    if (outlineModalIdx === null || !outline || !outlineDraft || savingOutline) return;
+    setSavingOutline(true);
+    try {
+      const idx = outlineModalIdx;
+      const prevSlide = outline.slides[idx];
+      const nextBullets = outlineDraft.bulletsText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const nextOutline: Outline = {
+        ...outline,
+        slides: outline.slides.map((s, i) =>
+          i === idx
+            ? {
+                ...prevSlide,
+                title: outlineDraft.title.trim() || prevSlide.title,
+                subtitle: outlineDraft.subtitle.trim() || undefined,
+                bullets: nextBullets.length ? nextBullets : undefined,
+                notes: outlineDraft.notes.trim() || undefined,
+              }
+            : s,
+        ),
+      };
+      await api.updateProject(projectId, { outline: nextOutline });
+      setOutline(nextOutline);
+      setOutlineModalIdx(null);
+      setOutlineDraft(null);
+      toast(`已更新第 ${idx + 1} 页大纲`);
+      if (redrawAfter) {
+        await runOutlineSingleSlide(idx, nextOutline, html, headCss, { focusWhenStart: true });
+      }
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setSavingOutline(false);
+    }
+  };
+
   useEffect(() => {
     let alive = true;
     setLoadingProject(true);
@@ -492,7 +708,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       (p) => {
         if (!alive) return;
         setProject(p);
-        setTitle(p.htmlDeck?.title || p.title || 'AI 直出幻灯片');
+        setTitle(p.htmlDeck?.title || p.outline?.title || p.title || 'AI 直出幻灯片');
+        if (p.outline) setOutline(p.outline);
         if (p.htmlDeck?.html) {
           const css = p.htmlDeck.headCss || '';
           setHtml(p.htmlDeck.html);
@@ -511,6 +728,20 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         }
         setLoadingProject(false);
 
+        let autoOutlineQueue = false;
+        try {
+          const rawQ = window.sessionStorage.getItem('pptw:canvasOutlineQueue');
+          if (rawQ) {
+            const parsedQ = JSON.parse(rawQ) as { projectId: string; autoStart?: boolean };
+            if (parsedQ.projectId === projectId && parsedQ.autoStart) {
+              autoOutlineQueue = true;
+              window.sessionStorage.removeItem('pptw:canvasOutlineQueue');
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+
         let autoPayload: { projectId: string; prompt: string; extraImageUrls?: string[]; extraFileNames?: string[] } | null = null;
         try {
           const rawAuto = window.sessionStorage.getItem('pptw:canvasAutoPrompt');
@@ -527,7 +758,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           /* ignore */
         }
 
-        if (autoPayload) {
+        if (autoOutlineQueue && p.outline?.slides?.length) {
+          const existingCnt = p.htmlDeck?.html ? splitClientSlides(p.htmlDeck.html).length : 0;
+          const startAt = existingCnt < p.outline.slides.length ? existingCnt : 0;
+          void runOutlineQueue(startAt, p.outline, p.htmlDeck?.html || '', p.htmlDeck?.headCss || '');
+        } else if (autoPayload) {
           void runGenerate(autoPayload.prompt, {
             extraImageUrls: autoPayload.extraImageUrls,
             extraFileNames: autoPayload.extraFileNames,
@@ -542,7 +777,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               /* ignore */
             }
           });
-        } else if (!p.htmlDeck?.html) {
+        } else if (!p.htmlDeck?.html && !p.outline?.slides?.length) {
           toast('请先在首页输入需求或附带参考素材后再开始生成');
           navigate('/');
         }
@@ -1284,6 +1519,27 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               {saving ? '保存中…' : savedFlag ? '已保存' : '未保存'}
             </span>
             {modelLabel ? <span className="hc-model-chip">{modelLabel}</span> : null}
+            {outline?.slides?.length ? (
+              queueRunning ? (
+                <button type="button" className="hc-queue-pill running" onClick={pauseOutlineQueue} title="点击暂停逐页生成队列">
+                  <Icon name="loader" size={12} />
+                  <span>
+                    逐页创作 {Math.min(slideHtmlList.length + 1, outline.slides.length)} / {outline.slides.length} · 暂停
+                  </span>
+                </button>
+              ) : slideHtmlList.length < outline.slides.length ? (
+                <button
+                  type="button"
+                  className="hc-queue-pill paused"
+                  disabled={generating}
+                  onClick={() => void runOutlineQueue(slideHtmlList.length, outline, html, headCss)}
+                  title="从剩余大纲继续自动逐页创作"
+                >
+                  <Icon name="sparkles" size={12} />
+                  <span>继续逐页生成（剩 {outline.slides.length - slideHtmlList.length} 页）</span>
+                </button>
+              ) : null
+            ) : null}
           </div>
 
           <div className="hc-wb-top-right">
@@ -1516,7 +1772,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             <div className="hc-left-head">
               <Icon name="slides" size={13} />
               <span>幻灯片</span>
-              <span className="hc-left-cnt">{Math.max(0, slideHtmlList.length)}</span>
+              <span className="hc-left-cnt">
+                {outline?.slides?.length && outline.slides.length > slideHtmlList.length
+                  ? `${slideHtmlList.length}/${outline.slides.length}`
+                  : Math.max(0, slideHtmlList.length)}
+              </span>
             </div>
             <div className="hc-left-list">
               {slideHtmlList.map((sHtml, idx) => (
@@ -1528,7 +1788,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                     total={slideHtmlList.length}
                     active={idx === currentSlide}
                     disabled={generating}
+                    hasOutline={Boolean(outline?.slides[idx])}
                     onSelect={() => goSlide(idx)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setThumbMenu({ x: e.clientX, y: e.clientY, index: idx });
+                    }}
+                    onViewOutline={outline?.slides[idx] ? () => openOutlineModal(idx) : undefined}
                     onMove={(d) => handleMoveSlide(idx, d)}
                     onDuplicate={() => handleDuplicateSlide(idx)}
                     onRedraw={() => handleTriggerRedrawSlide(idx)}
@@ -1536,7 +1802,36 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   />
                 </div>
               ))}
-              {generating && generatingTarget?.mode === 'append' ? (
+              {outline?.slides?.slice(slideHtmlList.length).map((olSlide, offset) => {
+                const idx = slideHtmlList.length + offset;
+                const isThisGenerating = generating && !!generatingTarget && generatingTarget.mode !== 'full' && generatingTarget.slideIndex === idx;
+                return (
+                  <div
+                    key={`ol-q-${idx}`}
+                    className={`hc-thumb-item hc-thumb-pending ${isThisGenerating ? 'hc-thumb-busy' : ''} ${currentSlide === idx ? 'active' : ''}`}
+                    onClick={() => {
+                      if (isThisGenerating) setCurrentSlide(idx);
+                      else openOutlineModal(idx);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setThumbMenu({ x: e.clientX, y: e.clientY, index: idx });
+                    }}
+                    title="左键查看本页大纲，右键可立即生成或编辑大纲"
+                  >
+                    <div className="hc-thumb-num">{String(idx + 1).padStart(2, '0')}</div>
+                    <div className={`hc-thumb-frame ${isThisGenerating ? 'hc-thumb-loading-frame' : 'hc-thumb-queue-frame'}`}>
+                      {isThisGenerating ? <span className="hc-thumb-shimmer" aria-hidden="true" /> : null}
+                      <div className="hc-thumb-queue-title">{olSlide.title}</div>
+                      <span className="hc-thumb-loading-label">
+                        <Icon name={isThisGenerating ? 'loader' : 'fileText'} size={11} />
+                        {isThisGenerating ? '创作中…' : '大纲排队'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+              {generating && generatingTarget?.mode === 'append' && !(outline && generatingTarget.slideIndex < outline.slides.length) ? (
                 <div
                   className={`hc-thumb-item hc-thumb-pending ${currentSlide === generatingTarget.slideIndex ? 'active' : ''}`}
                   onClick={() => goSlide(generatingTarget.slideIndex)}
@@ -2357,6 +2652,210 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           </aside>
         ) : null}
       </div>
+
+      {/* 左侧缩略图右键菜单（支持查看/编辑本页大纲、按大纲重绘与页面编排） */}
+      {thumbMenu ? (
+        <div
+          className="hc-thumb-ctx-menu"
+          style={{ left: Math.min(thumbMenu.x, window.innerWidth - 196), top: Math.min(thumbMenu.y, window.innerHeight - 240) }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {outline?.slides[thumbMenu.index] ? (
+            <>
+              <button type="button" onClick={() => openOutlineModal(thumbMenu.index)}>
+                <Icon name="fileText" size={13} />
+                查看 / 编辑本页大纲
+              </button>
+              <button
+                type="button"
+                disabled={generating}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  if (outline) void runOutlineSingleSlide(idx, outline, html, headCss, { focusWhenStart: true });
+                }}
+              >
+                <Icon name="zap" size={13} />
+                {thumbMenu.index < slideHtmlList.length ? '按大纲重绘本页' : '立即生成本页'}
+              </button>
+              <div className="hc-ctx-sep" />
+            </>
+          ) : null}
+          {thumbMenu.index < slideHtmlList.length ? (
+            <>
+              <button
+                type="button"
+                disabled={generating}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  handleTriggerRedrawSlide(idx);
+                }}
+              >
+                <Icon name="sparkles" size={13} />
+                AI 重绘本页
+              </button>
+              <button
+                type="button"
+                disabled={generating}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  handleDuplicateSlide(idx);
+                }}
+              >
+                <Icon name="copy" size={13} />
+                复制本页
+              </button>
+              <button
+                type="button"
+                disabled={generating || thumbMenu.index === 0}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  handleMoveSlide(idx, -1);
+                }}
+              >
+                <Icon name="arrowUp" size={13} />
+                上移一页
+              </button>
+              <button
+                type="button"
+                disabled={generating || thumbMenu.index >= slideHtmlList.length - 1}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  handleMoveSlide(idx, 1);
+                }}
+              >
+                <Icon name="chevronDown" size={13} />
+                下移一页
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={generating || slideHtmlList.length <= 1}
+                onClick={() => {
+                  const idx = thumbMenu.index;
+                  setThumbMenu(null);
+                  void handleDeleteSlide(idx);
+                }}
+              >
+                <Icon name="trash" size={13} />
+                删除本页
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 查看 / 编辑单页大纲弹窗 */}
+      {outlineModalIdx !== null && outline && outlineDraft ? (
+        <div
+          className="modal-backdrop"
+          onMouseDown={() => {
+            setOutlineModalIdx(null);
+            setOutlineDraft(null);
+          }}
+        >
+          <div className="modal hc-outline-modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                <Icon name="fileText" size={15} />
+                第 {outlineModalIdx + 1} 页大纲
+                <span className="tag brand" style={{ marginLeft: 8, fontSize: 11 }}>
+                  {outline.slides[outlineModalIdx]?.layout || 'content'}
+                </span>
+              </h3>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  setOutlineModalIdx(null);
+                  setOutlineDraft(null);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body hc-outline-modal-body">
+              <label className="hc-ol-field">
+                <span>
+                  <Icon name="type" size={12} />
+                  页面标题
+                </span>
+                <input
+                  className="input"
+                  value={outlineDraft.title}
+                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, title: e.target.value } : d))}
+                />
+              </label>
+              <label className="hc-ol-field">
+                <span>
+                  <Icon name="type" size={12} />
+                  副标题 / 导语
+                </span>
+                <input
+                  className="input"
+                  value={outlineDraft.subtitle}
+                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, subtitle: e.target.value } : d))}
+                  placeholder="可选"
+                />
+              </label>
+              <label className="hc-ol-field">
+                <span>
+                  <Icon name="fileText" size={12} />
+                  核心要点（每行一条）
+                </span>
+                <textarea
+                  className="input"
+                  rows={5}
+                  value={outlineDraft.bulletsText}
+                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, bulletsText: e.target.value } : d))}
+                  placeholder="每行输入一条核心要点…"
+                />
+              </label>
+              <label className="hc-ol-field">
+                <span>
+                  <Icon name="fileText" size={12} />
+                  演讲备注参考
+                </span>
+                <textarea
+                  className="input"
+                  rows={2}
+                  value={outlineDraft.notes}
+                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, notes: e.target.value } : d))}
+                  placeholder="可选"
+                />
+              </label>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setOutlineModalIdx(null);
+                  setOutlineDraft(null);
+                }}
+              >
+                取消
+              </button>
+              <button type="button" className="btn sm" disabled={savingOutline} onClick={() => void saveOutlineModal(false)}>
+                仅保存大纲
+              </button>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={savingOutline || generating}
+                onClick={() => void saveOutlineModal(true)}
+              >
+                <Icon name="zap" size={13} />
+                {outlineModalIdx < slideHtmlList.length ? '保存并按大纲重绘本页' : '保存并立即生成本页'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

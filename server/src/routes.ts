@@ -24,7 +24,13 @@ import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
-import { buildHtmlDeckState, generateHtmlCanvasNotes, generateHtmlCanvasSlides, patchHtmlCanvasElement } from './gen/htmlSlideCanvas';
+import {
+  buildHtmlDeckState,
+  generateHtmlCanvasNotes,
+  generateHtmlCanvasSlides,
+  generateHtmlSlideFromOutline,
+  patchHtmlCanvasElement,
+} from './gen/htmlSlideCanvas';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -1088,6 +1094,92 @@ export async function registerRoutes(app: FastifyInstance) {
     } catch (e) {
       if (!ac.signal.aborted) {
         send({ type: 'error', message: (e as Error).message || '生成失败' });
+      }
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
+  /** 大纲驱动：逐页轻上下文流式生成单页直出幻灯片（页 1 定调，页 2..N 仅传目录+视觉锚点+本页大纲） */
+  app.post('/api/projects/:id/canvas/generate-slide', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        slideIndex: z.number().int().min(0).max(60),
+        outline: z.any().optional(),
+        currentHtml: z.string().max(1600000).optional(),
+        currentHeadCss: z.string().max(200000).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+
+    const outline = (b.data.outline as Outline | undefined) ?? p.outline;
+    if (!outline || !Array.isArray(outline.slides) || outline.slides.length === 0) {
+      return reply.code(400).send({ error: '该项目尚无大纲，无法按大纲逐页生成' });
+    }
+    if (b.data.outline) {
+      Projects.update(id, { outline, title: outline.title || p.title });
+    }
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+    });
+    const send = (ev: Record<string, unknown>) => {
+      if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+    };
+    const ac = new AbortController();
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableEnded) ac.abort();
+    });
+
+    const pageNum = b.data.slideIndex + 1;
+    const slideTitle = outline.slides[b.data.slideIndex]?.title ?? `第 ${pageNum} 页`;
+    const userMsg = {
+      id: `m-${Date.now().toString(36)}-u`,
+      role: 'user' as const,
+      content: `按大纲创作第 ${pageNum} 页：${slideTitle}`,
+      at: new Date().toISOString(),
+    };
+
+    try {
+      send({ type: 'start', slideIndex: b.data.slideIndex });
+      const latestProj = Projects.get(id) ?? p;
+      const { parsed, model, focusSlideIndex, usage } = await generateHtmlSlideFromOutline({
+        project: latestProj,
+        outline,
+        slideIndex: b.data.slideIndex,
+        currentHtml: b.data.currentHtml ?? latestProj.htmlDeck?.html,
+        currentHeadCss: b.data.currentHeadCss ?? latestProj.htmlDeck?.headCss,
+        signal: ac.signal,
+        onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
+      });
+
+      const assistantReply = `已完成第 ${pageNum} / ${outline.slides.length} 页「${slideTitle}」。`;
+      const action = b.data.slideIndex > 0 && b.data.slideIndex >= (latestProj.htmlDeck?.slideCount ?? 0) ? 'append' : 'generate';
+      const nextHtmlDeck = buildHtmlDeckState(latestProj.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
+      // 同步本页大纲里的演讲备注（若用户尚未手写）
+      const prevNotes = latestProj.htmlDeck?.notes ?? [];
+      const nextNotes = Array.from({ length: parsed.slideCount }, (_, i) => prevNotes[i] ?? '');
+      const outlineNote = outline.slides[b.data.slideIndex]?.notes?.trim();
+      if (outlineNote && !nextNotes[b.data.slideIndex]?.trim()) {
+        nextNotes[b.data.slideIndex] = outlineNote;
+      }
+      nextHtmlDeck.notes = nextNotes;
+
+      Projects.update(id, {
+        htmlDeck: nextHtmlDeck,
+        title: parsed.title || latestProj.title,
+        status: 'generated',
+      });
+      send({ type: 'result', data: { ...nextHtmlDeck, focusSlideIndex, slideIndex: b.data.slideIndex, usage } });
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        send({ type: 'error', message: (e as Error).message || '单页生成失败' });
       }
     } finally {
       if (!reply.raw.writableEnded) reply.raw.end();

@@ -317,6 +317,28 @@ export function Home() {
   }, []);
   const [submitting, setSubmitting] = useState(false);
 
+  // 直出画布大纲模式开关：auto(智能判断) | always(先出大纲) | never(直接直出)
+  const [canvasOutlineMode, setCanvasOutlineMode] = useState<'auto' | 'always' | 'never'>(() => {
+    try {
+      const saved = localStorage.getItem('pptw:canvasOutlineMode');
+      if (saved === 'always' || saved === 'never' || saved === 'auto') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'auto';
+  });
+  const cycleCanvasOutlineMode = () => {
+    setCanvasOutlineMode((cur) => {
+      const next = cur === 'auto' ? 'always' : cur === 'always' ? 'never' : 'auto';
+      try {
+        localStorage.setItem('pptw:canvasOutlineMode', next);
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
   // 落雪氛围开关（仅首页 Hero，默认开启，可随时关闭）
   const [snow, setSnow] = useState<boolean>(() => {
     try {
@@ -583,7 +605,35 @@ export function Home() {
     navigate('/new');
   };
 
-  /** Gemini 同款直出入口：零多余中间步骤，直接携原图/文件发给模型生成可编辑 HTML 幻灯片 */
+  /** 判断直出画布是否应先进入大纲确认环节（支持智能判断 + 用户手动开关） */
+  const shouldUseOutlineForCanvas = (text: string, files: File[]): boolean => {
+    if (canvasOutlineMode === 'always') return true;
+    if (canvasOutlineMode === 'never') return false;
+    // 明确只要求 1 页（如“参考这个图生成一页”“做一张架构图”）-> 直接进画布直出
+    if (/(?:生成|制作|做|画|出|还原|来)\s*(?:1|一)\s*(?:页|张)|单页|封面页|只要这一页/i.test(text)) {
+      return false;
+    }
+    // 明确提到多页（>=3页）
+    const mNum = text.match(/(\d+|[三四五六七八九十两二])\s*页/);
+    if (mNum) {
+      const cn: Record<string, number> = { 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+      const n = /^\d+$/.test(mNum[1]) ? parseInt(mNum[1], 10) : (cn[mNum[1]] ?? 1);
+      if (n >= 3) return true;
+      if (n <= 2) return false;
+    }
+    // 附带了非图片文档资料（PDF/Word/MD/TXT）-> 多为多页完整材料，建议先出大纲
+    const hasDocFile = files.some((f) => !f.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name));
+    if (hasDocFile) return true;
+    // 仅贴图片且未要求整套汇报 -> 直接直出还原
+    const hasImgOnly = files.length > 0 && !hasDocFile;
+    if (hasImgOnly && !/整套|整份|完整.*ppt|多页|汇报方案|项目介绍/i.test(text)) return false;
+    // 多页完整演示语义或已选用模板做整份 PPT
+    if (/整套|整份|完整|全套|项目介绍|汇报\s*ppt|方案\s*ppt|答辩|述职|总结报告|商业计划/i.test(text)) return true;
+    if (selectedTplId && text.length >= 16) return true;
+    return false;
+  };
+
+  /** Gemini 同款直出入口：智能判断是否需要先出大纲确认（可忽略），否则零多余步骤直接进入画布直出 */
   const startHtmlCanvasFromComposer = async () => {
     if (submitting) return;
     const text = prompt.trim();
@@ -593,6 +643,7 @@ export function Home() {
       return;
     }
     const effectivePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
+    const goOutline = shouldUseOutlineForCanvas(text, attachedFiles);
     setSubmitting(true);
     try {
       const draftBrief: Brief = {
@@ -616,6 +667,24 @@ export function Home() {
         extraFileNames = uploaded
           .filter((x): x is { id: string; filename: string; kind: string; chars: number; url: string } => 'url' in x && x.kind !== 'image')
           .map((x) => x.filename);
+      }
+      if (goOutline) {
+        try {
+          window.sessionStorage.setItem(
+            'pptw:canvasOutlineFlow',
+            JSON.stringify({
+              projectId: created.id,
+              prompt: effectivePrompt,
+              extraImageUrls,
+              extraFileNames,
+            }),
+          );
+        } catch {
+          /* ignore */
+        }
+        toast('检测到多页/完整演示需求，先为你规划大纲（可随时忽略直接直出）');
+        navigate(`/new/${created.id}`);
+        return;
       }
       try {
         window.sessionStorage.setItem(
@@ -961,10 +1030,19 @@ export function Home() {
                 </button>
                 <button
                   type="button"
+                  className={`composer-pill ${canvasOutlineMode !== 'auto' ? 'active' : ''}`}
+                  onClick={cycleCanvasOutlineMode}
+                  title="点击切换「直出画布」大纲策略：智能判断（多页/文档先出大纲，单页/贴图直接出） / 始终先出大纲 / 始终跳过大纲"
+                >
+                  <Icon name="fileText" size={12} className="pill-ico" />
+                  {canvasOutlineMode === 'auto' ? '大纲：智能' : canvasOutlineMode === 'always' ? '大纲：先出' : '大纲：跳过'}
+                </button>
+                <button
+                  type="button"
                   className="btn sm hc-launch-btn"
                   disabled={submitting}
                   onClick={() => void startHtmlCanvasFromComposer()}
-                  title="跳过大纲，将文字/图片直接发给模型生成 Gemini 同款可编辑 HTML 幻灯片"
+                  title="AI 直出画布（按大纲策略自动判断先出大纲逐页创作或直接单页直出）"
                 >
                   <Icon name="zap" size={13} />
                   {submitting ? '准备中…' : '直出画布'}

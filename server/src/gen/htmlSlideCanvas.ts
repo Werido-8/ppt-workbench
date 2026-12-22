@@ -4,6 +4,7 @@
  * - 模型直接输出 1280×720 自包含 HTML + Flexbox + Font Awesome 图标 + 无文本内联 SVG；
  * - 支持全量/多轮对话生成（流式思考 + 实时输出）与任意 DOM 元素点选后的局部精准 Patch。
  */
+import type { Outline, SlideContent } from '@pptw/core';
 import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
 import { chatJson, getLlm, type ImagePart, type LlmUsage } from '../llm';
@@ -745,6 +746,139 @@ export async function generateHtmlCanvasNotes(opts: {
 
   const nextNotes = slides.map((_, i) => String(res.notes[i] ?? baseNotes[i] ?? '').replace(/\*\*/g, '').trim());
   return { notes: nextNotes, model: llm.label, ...(usage ? { usage } : {}) };
+}
+
+/** 从首页 HTML 中提炼 ~350 字「视觉锚点摘要」（底色/渐变/主色板/字体），供第 2..N 页零冗余保持风格统一 */
+function extractVisualStyleAnchor(slide1Html?: string, headCss?: string): string {
+  if (!slide1Html) return '';
+  const openTag = slide1Html.match(/<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["'][^>]*>/i)?.[0] ?? '';
+  const styleAttr = openTag.match(/style=["']([^"']+)["']/i)?.[1] ?? '';
+  const hexes = Array.from(new Set((slide1Html.match(/#[0-9a-fA-F]{6}/g) ?? []).map((h) => h.toUpperCase()))).slice(0, 10);
+  const parts = [
+    styleAttr ? `首页根容器样式：${styleAttr.slice(0, 320)}` : '',
+    hexes.length ? `首页主色板：${hexes.join(', ')}` : '',
+    headCss?.trim() ? `共用 CSS 片段：\n${headCss.trim().slice(0, 800)}` : '',
+  ].filter(Boolean);
+  return parts.join('\n');
+}
+
+function formatOutlineSlideSpec(s: SlideContent, idx: number, total: number): string {
+  const lines = [
+    `页码：第 ${idx + 1} 页 / 共 ${total} 页`,
+    `推荐版式：${s.layout}`,
+    `页面标题：${s.title}`,
+  ];
+  if (s.subtitle) lines.push(`副标题/导语：${s.subtitle}`);
+  if (s.bullets?.length) lines.push(`核心要点：\n${s.bullets.map((b, i) => `${i + 1}. ${b}`).join('\n')}`);
+  if (s.items?.length) {
+    lines.push(
+      `结构化卡片/指标项：\n${s.items
+        .map((it, i) => `${i + 1}. ${it.title}${it.value ? `（${it.value}）` : ''}${it.body ? `：${it.body}` : ''}`)
+        .join('\n')}`,
+    );
+  }
+  if (s.table?.length) {
+    lines.push(`数据表格：\n${s.table.map((r) => r.join(' | ')).join('\n')}`);
+  }
+  if (s.notes) lines.push(`演讲重点参考：${s.notes.slice(0, 260)}`);
+  return lines.join('\n');
+}
+
+/**
+ * 大纲驱动「轻上下文逐页直出」引擎：
+ * - 第 1 页（封面）：附带参考图/模板视觉 DNA 确立整套视觉风格；
+ * - 第 2..N 页（内页）：绝不传前几页完整 HTML、绝不重复附带封面参考图，仅传「全局极简目录 + 首页视觉锚点 + 本页大纲要点」，
+ *   输入稳定在 ~1.5k–2.5k tokens，既省 Token 又保证每页满血细节与风格统一。
+ */
+export async function generateHtmlSlideFromOutline(opts: {
+  project: ProjectRow;
+  outline: Outline;
+  slideIndex: number;
+  currentHtml?: string;
+  currentHeadCss?: string;
+  signal?: AbortSignal;
+  onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
+}): Promise<{
+  parsed: ParsedHtmlSlides;
+  model: string;
+  focusSlideIndex: number;
+  usage?: LlmUsage;
+  slideTitle: string;
+}> {
+  const llm = getLlm('generate');
+  if (!llm) {
+    throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
+  }
+  const total = opts.outline.slides.length;
+  const idx = Math.max(0, Math.min(total - 1, opts.slideIndex));
+  const slideSpec = opts.outline.slides[idx];
+  if (!slideSpec) throw new Error(`大纲中不存在第 ${idx + 1} 页`);
+
+  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
+  const toc = opts.outline.slides.map((s, i) => `P${i + 1}${i === idx ? '【当前】' : ''}：${s.title} (${s.layout})`).join('\n');
+  const styleAnchor = idx > 0 ? extractVisualStyleAnchor(existingSlides[0], opts.currentHeadCss) : '';
+
+  // 第 1 页带参考图/母版视觉定调；第 2..N 页只带精简文档摘要，绝不重传封面参考图，省 Token 且杜绝文字底图污染
+  const { images: allImages, contextText } = buildProjectCanvasContext(opts.project);
+  const images = idx === 0 ? allImages : [];
+  const trimmedContext = idx === 0 ? contextText : contextText.slice(0, 3200);
+
+  const userParts = [
+    `演示文稿总标题：${opts.outline.title}`,
+    `【整份大纲目录（共 ${total} 页）】\n${toc}`,
+    styleAnchor
+      ? `【视觉风格锚点（严格延续第 1 页配色、字体、卡片质感与留白节奏，但严禁复用包含封面文字的图片作为背景）】\n${styleAnchor}`
+      : '',
+    `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
+    `要求：
+1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
+2. 充分将本页大纲要点视觉化（精致卡片、信息层级、Font Awesome 图标或无文本内联 SVG 示意图），内联 SVG 的 defs/gradient ID 统一加 s${idx + 1}_ 前缀。`,
+    trimmedContext || '',
+  ].filter(Boolean);
+
+  let usage: LlmUsage | undefined;
+  const raw = await llm.chat(
+    [
+      { role: 'system', content: SLIDE_SYSTEM_PROMPT },
+      { role: 'user', content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
+    ],
+    {
+      temperature: 0.45,
+      maxTokens: 16000,
+      signal: opts.signal,
+      onChunk: opts.onChunk ? (delta, kind) => opts.onChunk?.({ kind, text: delta }) : undefined,
+      onUsage: (u) => {
+        usage = u;
+      },
+    },
+  );
+
+  const newParsed = parseHtmlSlides(raw, opts.outline.title || opts.project.title || 'AI 直出幻灯片');
+  const generatedOne = splitBalancedSlides(newParsed.slidesHtml)[0] ?? newParsed.slidesHtml;
+
+  const nextSlides = [...existingSlides];
+  while (nextSlides.length < idx) {
+    const pNum = nextSlides.length + 1;
+    const pTitle = opts.outline.slides[pNum - 1]?.title || `第 ${pNum} 页`;
+    nextSlides.push(
+      `<div class="slide-container" id="slide${pNum}" style="width:1280px;height:720px;margin:0;box-sizing:border-box;overflow:hidden;position:relative;background:#f8fafc;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:20px;"><p contenteditable="true">${pTitle}（待生成）</p></div>`,
+    );
+  }
+  nextSlides[idx] = generatedOne;
+
+  const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');
+  return {
+    parsed: {
+      title: opts.outline.title || opts.project.htmlDeck?.title || newParsed.title,
+      slidesHtml: nextSlides.join('\n\n'),
+      headCss: mergedCss,
+      slideCount: nextSlides.length,
+    },
+    model: llm.label,
+    focusSlideIndex: idx,
+    ...(usage ? { usage } : {}),
+    slideTitle: slideSpec.title,
+  };
 }
 
 export function buildHtmlDeckState(

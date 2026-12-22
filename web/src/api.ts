@@ -411,6 +411,12 @@ export const api = {
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),
+  canvasGenerateSlideStream: (
+    id: string,
+    body: { slideIndex: number; outline?: Outline; currentHtml?: string; currentHeadCss?: string },
+    onEvent: (e: StreamEvent) => void,
+    signal?: AbortSignal,
+  ) => stream(`/api/projects/${id}/canvas/generate-slide`, onEvent, signal, 'POST', body),
   canvasPatchElement: (
     id: string,
     body: { slideHtml: string; elementHtml: string; elementLabel?: string; instruction: string; extraImageUrls?: string[] },

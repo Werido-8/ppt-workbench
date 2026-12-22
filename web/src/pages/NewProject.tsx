@@ -519,6 +519,24 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [focusCurrentSlide, setFocusCurrentSlide] = useState(false);
   const [dbLog, setDbLog] = useState<GenLogEntry[]>([]);
   const [showRawStream, setShowRawStream] = useState(false);
+  const [canvasFlowMeta, setCanvasFlowMeta] = useState<{
+    projectId: string;
+    prompt: string;
+    extraImageUrls?: string[];
+    extraFileNames?: string[];
+  } | null>(() => {
+    if (!initialId) return null;
+    try {
+      const raw = window.sessionStorage.getItem('pptw:canvasOutlineFlow');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { projectId: string; prompt: string; extraImageUrls?: string[]; extraFileNames?: string[] };
+        if (parsed.projectId === initialId) return parsed;
+      }
+    } catch {
+      /* ignore */
+    }
+    return null;
+  });
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -612,6 +630,15 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       ) {
         setStep(3);
         setLeftTab('progress');
+      } else if (canvasFlowMeta && canvasFlowMeta.projectId === p.id) {
+        // 直出画布大纲模式：自动跳过繁琐配置步，直接启动大纲生成
+        setStep(3);
+        setLeftTab('progress');
+        void useGenTasks.getState().startGeneration({
+          projectId: p.id,
+          title: p.brief?.topic?.trim() || p.title || 'AI 演示文稿',
+          phase: 'outline',
+        });
       }
     }, toastError);
     return () => {
@@ -1470,9 +1497,53 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                     ) : null}
                     <button type="button" className="btn sm" onClick={() => setStep(2)}>上一步</button>
                     <button type="button" className="btn sm" disabled={busy} onClick={genOutline}>重新生成</button>
-                    <button type="button" className="btn primary sm" disabled={busy} onClick={genDeck}>
+                    {canvasFlowMeta ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!pid) return;
+                          try {
+                            window.sessionStorage.removeItem('pptw:canvasOutlineFlow');
+                            window.sessionStorage.setItem('pptw:canvasAutoPrompt', JSON.stringify(canvasFlowMeta));
+                          } catch {
+                            /* ignore */
+                          }
+                          setCanvasFlowMeta(null);
+                          navigate(`/canvas/${pid}`);
+                        }}
+                        title="忽略当前大纲，直接将原始需求发给模型自由直出"
+                      >
+                        忽略大纲直接生成
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={`btn sm ${canvasFlowMeta ? 'primary' : 'hc-launch-btn'}`}
+                      disabled={busy || !outline}
+                      onClick={async () => {
+                        if (!pid || !outline) return;
+                        try {
+                          await api.updateProject(pid, { outline });
+                          window.sessionStorage.removeItem('pptw:canvasOutlineFlow');
+                          window.sessionStorage.setItem(
+                            'pptw:canvasOutlineQueue',
+                            JSON.stringify({ projectId: pid, autoStart: true }),
+                          );
+                          navigate(`/canvas/${pid}`);
+                        } catch (e) {
+                          toastError(e);
+                        }
+                      }}
+                      title="按当前大纲逐页直出高审美 HTML 幻灯片（页 1 定调后自动连续画完剩余页，随时可暂停）"
+                    >
+                      <Icon name="zap" size={13} />
+                      确认大纲 · 逐页直出
+                    </button>
+                    <button type="button" className={`btn sm ${canvasFlowMeta ? '' : 'primary'}`} disabled={busy} onClick={genDeck}>
                       <Icon name="sparkles" size={13} />
-                      确认大纲，生成 PPT
+                      {canvasFlowMeta ? '生成经典矢量 PPT' : '确认大纲，生成 PPT'}
                     </button>
                   </div>
                 </div>
