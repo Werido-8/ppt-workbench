@@ -119,6 +119,39 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function AttachedFilePill({ file, onRemove }: { file: File; onRemove: () => void }) {
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+  const [thumb, setThumb] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isImage) {
+      setThumb(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setThumb(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file, isImage]);
+
+  return (
+    <span className={`ctx-pill file ${isImage ? 'img' : ''}`} title={`${file.name} (${fmtBytes(file.size)})`}>
+      {thumb ? (
+        <img className="ctx-thumb" src={thumb} alt={file.name} />
+      ) : (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+        </svg>
+      )}
+      <span className="ctx-fname">{file.name}</span>
+      <span className="ctx-fsize">{fmtBytes(file.size)}</span>
+      <button type="button" className="ctx-x" onClick={onRemove} title="移除文件">
+        ✕
+      </button>
+    </span>
+  );
+}
+
 function ProjectCover({ project, index, tplName }: { project: ProjectSummary; index: number; tplName: string }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const [visible, setVisible] = useState(false);
@@ -394,6 +427,48 @@ export function Home() {
     });
   };
 
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const rawFiles: File[] = [];
+    const seenKeys = new Set<string>();
+    const pushFile = (f: File | null) => {
+      if (!f || f.size === 0) return;
+      const key = `${f.name}:${f.size}:${f.type}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      rawFiles.push(f);
+    };
+    if (cd.items?.length) {
+      for (const item of Array.from(cd.items)) {
+        if (item.kind === 'file') pushFile(item.getAsFile());
+      }
+    }
+    if (cd.files?.length) {
+      for (const f of Array.from(cd.files)) pushFile(f);
+    }
+    if (!rawFiles.length) return;
+
+    const now = new Date();
+    const stamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const normalized = rawFiles.map((f, idx) => {
+      const isGenericImg = f.type.startsWith('image/') && (!f.name || /^image\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name));
+      if (!isGenericImg) return f;
+      const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      const uniqueName = `粘贴图片_${stamp}_${idx + 1}.${ext}`;
+      return new File([f], uniqueName, { type: f.type, lastModified: Date.now() });
+    });
+
+    addFiles(normalized);
+    const allImages = normalized.every((f) => f.type.startsWith('image/'));
+    toast(allImages ? `已从剪贴板粘贴 ${normalized.length} 张图片` : `已从剪贴板粘贴 ${normalized.length} 份文件`);
+
+    const plainText = cd.getData('text/plain');
+    if (!plainText || !plainText.trim()) {
+      e.preventDefault();
+    }
+  };
+
   const applyPromptItem = (content: string, scenarioId?: string, pages?: number) => {
     setPrompt(content);
     if (scenarioId) setSelectedScenario(scenarioId);
@@ -438,7 +513,7 @@ export function Home() {
         const uploaded = await api.uploadFiles(created.id, attachedFiles);
         const errs = uploaded.filter((x) => 'error' in x) as { filename: string; error: string }[];
         if (errs.length) toastError(new Error(errs.map((e) => `${e.filename}：${e.error}`).join('；')));
-        else toast(`已上传 ${attachedFiles.length} 份参考文档`);
+        else toast(`已上传 ${attachedFiles.length} 份参考资料`);
         navigate(`/new/${created.id}`);
       } catch (err) {
         toastError(err);
@@ -584,22 +659,11 @@ export function Home() {
                     </span>
                   ) : null}
                   {attachedFiles.map((f, idx) => (
-                    <span key={`${f.name}-${idx}`} className="ctx-pill file" title={`${f.name} (${fmtBytes(f.size)})`}>
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                        <polyline points="14 2 14 8 20 8" />
-                      </svg>
-                      <span className="ctx-fname">{f.name}</span>
-                      <span className="ctx-fsize">{fmtBytes(f.size)}</span>
-                      <button
-                        type="button"
-                        className="ctx-x"
-                        onClick={() => setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))}
-                        title="移除文件"
-                      >
-                        ✕
-                      </button>
-                    </span>
+                    <AttachedFilePill
+                      key={`${f.name}-${f.size}-${idx}`}
+                      file={f}
+                      onRemove={() => setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    />
                   ))}
                 </div>
               ) : null}
@@ -609,11 +673,12 @@ export function Home() {
                 value={prompt}
                 onChange={handleTextareaChange}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 onClick={(e) => {
                   const caret = (e.target as HTMLTextAreaElement).selectionStart ?? prompt.length;
                   setTrigger(detectTrigger(prompt, caret));
                 }}
-                placeholder="描述你的汇报主题……输入 @ 选用母版，输入 / 唤起命令，或直接拖入参考文档，⌘↵ 生成大纲"
+                placeholder="描述你的汇报主题……输入 @ 选用母版，输入 / 唤起命令，支持拖入或 Ctrl+V 粘贴图片/文档，⌘↵ 生成大纲"
               />
 
               <div className="composer-bar">
