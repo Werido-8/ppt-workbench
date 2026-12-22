@@ -6,7 +6,7 @@
  */
 import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
-import { chatJson, getLlm, type ImagePart } from '../llm';
+import { chatJson, getLlm, type ImagePart, type LlmUsage } from '../llm';
 import { getTemplate } from '../registry';
 import { extractTemplateVisualDNA, loadVisualImagesFromItems } from './templateStyle';
 
@@ -256,7 +256,7 @@ export async function generateHtmlCanvasSlides(opts: {
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
-}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number }> {
+}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number; usage?: LlmUsage }> {
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
@@ -314,11 +314,15 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
     { role: 'user' as const, content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
   ];
 
+  let usage: LlmUsage | undefined;
   const raw = await llm.chat(messages, {
     temperature: 0.45,
     maxTokens: 32000,
     signal: opts.signal,
     onChunk: opts.onChunk ? (delta, kind) => opts.onChunk?.({ kind, text: delta }) : undefined,
+    onUsage: (u) => {
+      usage = u;
+    },
   });
 
   const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
@@ -339,6 +343,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
       action: 'generate',
       focusSlideIndex: intent.pageNumber - 1,
       replacedPage: intent.pageNumber,
+      ...(usage ? { usage } : {}),
     };
   }
 
@@ -350,6 +355,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
         model: llm.label,
         action: 'append',
         focusSlideIndex: Math.max(0, newSlides.length - 1),
+        ...(usage ? { usage } : {}),
       };
     }
     const combinedSlides = [...existingSlides, ...newSlides];
@@ -364,6 +370,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
       model: llm.label,
       action: 'append',
       focusSlideIndex: prevCount,
+      ...(usage ? { usage } : {}),
     };
   }
 
@@ -372,6 +379,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
     model: llm.label,
     action: 'generate',
     focusSlideIndex: 0,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -384,7 +392,7 @@ export async function patchHtmlCanvasElement(opts: {
   instruction: string;
   extraImageUrls?: string[];
   signal?: AbortSignal;
-}): Promise<{ mode: 'element' | 'slide'; html: string; model: string }> {
+}): Promise<{ mode: 'element' | 'slide'; html: string; model: string; usage?: LlmUsage }> {
   const llm = getLlm('edit') ?? getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
@@ -404,12 +412,20 @@ export async function patchHtmlCanvasElement(opts: {
     `请直接返回替换后的目标元素完整 HTML（仅在指令要求全局修改整页时才返回完整的 <div class="slide-container"...>...</div>）。`,
   ].join('\n\n');
 
+  let usage: LlmUsage | undefined;
   const raw = await llm.chat(
     [
       { role: 'system', content: PATCH_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt, ...(extraImages.length ? { images: extraImages } : {}) },
     ],
-    { temperature: 0.35, maxTokens: 10000, signal: opts.signal },
+    {
+      temperature: 0.35,
+      maxTokens: 10000,
+      signal: opts.signal,
+      onUsage: (u) => {
+        usage = u;
+      },
+    },
   );
 
   const html = stripScripts(stripCodeFence(raw));
@@ -420,6 +436,7 @@ export async function patchHtmlCanvasElement(opts: {
     mode: isFullSlide ? 'slide' : 'element',
     html,
     model: llm.label,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -442,7 +459,7 @@ export async function generateHtmlCanvasNotes(opts: {
   slidesHtml: string;
   existingNotes?: string[];
   instruction?: string;
-}): Promise<{ notes: string[]; model: string }> {
+}): Promise<{ notes: string[]; model: string; usage?: LlmUsage }> {
   const llm = getLlm('edit') ?? getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
@@ -455,6 +472,7 @@ export async function generateHtmlCanvasNotes(opts: {
   const baseNotes = Array.from({ length: slides.length }, (_, i) => opts.existingNotes?.[i] ?? '');
   const guidance = opts.instruction?.trim();
 
+  let usage: LlmUsage | undefined;
   if (opts.mode === 'single') {
     const idx = Math.max(0, Math.min(slides.length - 1, opts.slideIndex ?? 0));
     const curNote = baseNotes[idx]?.trim();
@@ -482,10 +500,16 @@ export async function generateHtmlCanvasNotes(opts: {
         },
       ],
       (v) => (!v || typeof v.note !== 'string' || !v.note.trim() ? 'note 必须是非空字符串' : null),
-      { temperature: 0.45, maxTokens: 2000 },
+      {
+        temperature: 0.45,
+        maxTokens: 2000,
+        onUsage: (u) => {
+          usage = u;
+        },
+      },
     );
     baseNotes[idx] = res.note.replace(/\*\*/g, '').trim();
-    return { notes: baseNotes, model: llm.label };
+    return { notes: baseNotes, model: llm.label, ...(usage ? { usage } : {}) };
   }
 
   const res = await chatJson<{ notes: string[] }>(
@@ -508,11 +532,17 @@ export async function generateHtmlCanvasNotes(opts: {
       },
     ],
     (v) => (!v || !Array.isArray(v.notes) || v.notes.length === 0 ? 'notes 必须是非空字符串数组' : null),
-    { temperature: 0.45, maxTokens: 6000 },
+    {
+      temperature: 0.45,
+      maxTokens: 6000,
+      onUsage: (u) => {
+        usage = u;
+      },
+    },
   );
 
   const nextNotes = slides.map((_, i) => String(res.notes[i] ?? baseNotes[i] ?? '').replace(/\*\*/g, '').trim());
-  return { notes: nextNotes, model: llm.label };
+  return { notes: nextNotes, model: llm.label, ...(usage ? { usage } : {}) };
 }
 
 export function buildHtmlDeckState(
@@ -522,6 +552,7 @@ export function buildHtmlDeckState(
   userMsg: HtmlCanvasMessage,
   assistantReply: string,
   action: 'generate' | 'append' = 'generate',
+  usage?: LlmUsage,
 ): HtmlDeckState {
   const now = new Date().toISOString();
   const assistantMsg: HtmlCanvasMessage = {
@@ -529,6 +560,7 @@ export function buildHtmlDeckState(
     role: 'assistant',
     content: assistantReply,
     status: 'done',
+    ...(usage ? { usage } : {}),
     at: now,
   };
   const doneUserMsg: HtmlCanvasMessage = { ...userMsg, status: 'done' };
@@ -546,6 +578,7 @@ export function buildHtmlDeckState(
     headCss: parsed.headCss || undefined,
     slideCount: parsed.slideCount,
     model,
+    ...(usage ? { usage } : {}),
     at: now,
   };
   return {

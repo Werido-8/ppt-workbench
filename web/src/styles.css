@@ -6160,6 +6160,7 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .hc-msg-meta-row {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 0 2px;
 }
@@ -6168,6 +6169,24 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   font-family: var(--font-mono);
   color: var(--muted);
   opacity: 0.82;
+}
+.hc-msg-usage {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  cursor: help;
+}
+.hc-pipe-usage {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: help;
 }
 .hc-notes-bar {
   display: flex;

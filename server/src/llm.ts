@@ -7,6 +7,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MODEL_CONFIG_FILE } from './config';
 import { formatFetchError, proxyFetch } from './httpProxy';
+import {
+  buildAnthropicUsage,
+  buildGeminiUsage,
+  buildOpenAiUsage,
+  type AnthropicUsagePayload,
+  type GeminiUsageMetadata,
+  type LlmUsage,
+  type OpenAiUsagePayload,
+} from './llmPricing';
+
+export type { LlmUsage };
 
 export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'style';
 export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
@@ -54,6 +65,7 @@ export interface ChatOpts {
   reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
   onChunk?: (delta: string, kind: 'thought' | 'text', reset?: boolean) => void;
+  onUsage?: (usage: LlmUsage) => void;
 }
 
 export interface LlmClient {
@@ -445,13 +457,18 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           if (res.ok && ctype.includes('text/event-stream')) {
             let outText = '';
             let finishReason = '';
+            let lastUsageMeta: GeminiUsageMetadata | null = null;
             await readSseLines(
               res,
               timeout,
               o.signal,
               (rawData) => {
                 try {
-                  const chunk = JSON.parse(rawData) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+                  const chunk = JSON.parse(rawData) as {
+                    candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+                    usageMetadata?: GeminiUsageMetadata;
+                  };
+                  if (chunk.usageMetadata) lastUsageMeta = chunk.usageMetadata;
                   const cand = chunk.candidates?.[0];
                   if (cand?.finishReason) finishReason = cand.finishReason;
                   const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
@@ -462,6 +479,8 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
               },
               ctrl,
             );
+            const builtUsage = buildGeminiUsage(cleanModel, lastUsageMeta);
+            if (builtUsage) o.onUsage?.(builtUsage);
             if (!outText.trim() && finishReason === 'MAX_TOKENS') {
               throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
             }
@@ -473,7 +492,12 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           }
           if (res.ok) {
             const textBody = await res.text();
-            const data = JSON.parse(textBody) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+            const data = JSON.parse(textBody) as {
+              candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+              usageMetadata?: GeminiUsageMetadata;
+            };
+            const builtUsage = buildGeminiUsage(cleanModel, data.usageMetadata);
+            if (builtUsage) o.onUsage?.(builtUsage);
             const cand = data.candidates?.[0];
             const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
             if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
@@ -493,6 +517,8 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         timeout,
         o.signal,
       );
+      const builtUsage = buildGeminiUsage(cleanModel, data?.usageMetadata as GeminiUsageMetadata | undefined);
+      if (builtUsage) o.onUsage?.(builtUsage);
       const cand = data.candidates?.[0];
       const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
       if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
@@ -528,13 +554,26 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           const ctype = res.headers.get('content-type') || '';
           if (res.ok && ctype.includes('text/event-stream')) {
             let outText = '';
+            const anthUsage: AnthropicUsagePayload = {};
             await readSseLines(
               res,
               timeout,
               o.signal,
               (rawData) => {
                 try {
-                  const ev = JSON.parse(rawData) as { type?: string; delta?: { type?: string; text?: string; thinking?: string } };
+                  const ev = JSON.parse(rawData) as {
+                    type?: string;
+                    message?: { usage?: AnthropicUsagePayload };
+                    usage?: AnthropicUsagePayload;
+                    delta?: { type?: string; text?: string; thinking?: string };
+                  };
+                  if (ev.type === 'message_start' && ev.message?.usage) {
+                    if (ev.message.usage.input_tokens) anthUsage.input_tokens = ev.message.usage.input_tokens;
+                    if (ev.message.usage.cache_read_input_tokens) anthUsage.cache_read_input_tokens = ev.message.usage.cache_read_input_tokens;
+                  }
+                  if (ev.type === 'message_delta' && ev.usage?.output_tokens) {
+                    anthUsage.output_tokens = ev.usage.output_tokens;
+                  }
                   if (ev.type === 'content_block_delta' && ev.delta) {
                     if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) o.onChunk?.(ev.delta.thinking, 'thought');
                     else if (ev.delta.type === 'text_delta' && ev.delta.text) {
@@ -548,13 +587,20 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
               },
               ctrl,
             );
+            const builtUsage = buildAnthropicUsage(model, anthUsage);
+            if (builtUsage) o.onUsage?.(builtUsage);
             return outText;
           }
           if (!res.ok) {
             const t = await res.text();
             throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
           }
-          const data = (await res.json()) as { content?: { type: string; text?: string; thinking?: string }[] };
+          const data = (await res.json()) as {
+            content?: { type: string; text?: string; thinking?: string }[];
+            usage?: AnthropicUsagePayload;
+          };
+          const builtUsage = buildAnthropicUsage(model, data.usage);
+          if (builtUsage) o.onUsage?.(builtUsage);
           let outText = '';
           for (const c of data.content ?? []) {
             if (c.type === 'thinking' && c.thinking) o.onChunk?.(c.thinking, 'thought');
@@ -575,6 +621,8 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         timeout,
         o.signal,
       );
+      const builtUsage = buildAnthropicUsage(model, data?.usage as AnthropicUsagePayload | undefined);
+      if (builtUsage) o.onUsage?.(builtUsage);
       return (data.content ?? []).filter((c: { type: string }) => c.type === 'text').map((c: { text: string }) => c.text).join('');
     }
 
@@ -601,13 +649,18 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         const ctype = res.headers.get('content-type') || '';
         if (res.ok && ctype.includes('text/event-stream')) {
           let outText = '';
+          let lastOaiUsage: OpenAiUsagePayload | null = null;
           await readSseLines(
             res,
             timeout,
             o.signal,
             (rawData) => {
               try {
-                const chunk = JSON.parse(rawData) as { choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[] };
+                const chunk = JSON.parse(rawData) as {
+                  choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[];
+                  usage?: OpenAiUsagePayload;
+                };
+                if (chunk.usage) lastOaiUsage = chunk.usage;
                 const d = chunk.choices?.[0]?.delta;
                 const r = d?.reasoning_content || d?.reasoning;
                 if (r) o.onChunk?.(r, 'thought');
@@ -621,13 +674,20 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
             },
             ctrl,
           );
+          const builtUsage = buildOpenAiUsage(model, lastOaiUsage);
+          if (builtUsage) o.onUsage?.(builtUsage);
           return outText;
         }
         if (!res.ok) {
           const t = await res.text();
           throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
         }
-        const data = (await res.json()) as { choices?: { message?: { content?: string; reasoning_content?: string } }[] };
+        const data = (await res.json()) as {
+          choices?: { message?: { content?: string; reasoning_content?: string } }[];
+          usage?: OpenAiUsagePayload;
+        };
+        const builtUsage = buildOpenAiUsage(model, data.usage);
+        if (builtUsage) o.onUsage?.(builtUsage);
         const msg = data.choices?.[0]?.message;
         if (msg?.reasoning_content) o.onChunk?.(msg.reasoning_content, 'thought');
         if (msg?.content) o.onChunk?.(msg.content, 'text');
@@ -643,6 +703,8 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       timeout,
       o.signal,
     );
+    const builtUsage = buildOpenAiUsage(model, data?.usage as OpenAiUsagePayload | undefined);
+    if (builtUsage) o.onUsage?.(builtUsage);
     return data.choices?.[0]?.message?.content ?? '';
   };
 

@@ -7,7 +7,7 @@
  * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type Project } from '../api';
+import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type LlmUsage, type Project } from '../api';
 import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
 import { convertHtmlSlidesToDeck } from '../canvas/htmlToDeck';
@@ -56,6 +56,43 @@ function fmtClock(iso?: string): string {
   const ss = String(d.getSeconds()).padStart(2, '0');
   if (sameDay) return `${hh}:${mm}:${ss}`;
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:${mm}`;
+}
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 1 : 2)}k`;
+  return String(n);
+}
+
+function fmtUsd(cost: number): string {
+  if (cost === 0) return '$0.0000';
+  if (cost < 0.0001) return '<$0.0001';
+  if (cost < 0.1) return `$${cost.toFixed(4)}`;
+  if (cost < 1) return `$${cost.toFixed(3)}`;
+  return `$${cost.toFixed(2)}`;
+}
+
+function fmtUsageInline(u: LlmUsage): string {
+  const tk = `${fmtTokens(u.totalTokens)} tk`;
+  return u.estimatedCostUsd !== null ? `~${fmtUsd(u.estimatedCostUsd)} · ${tk}` : tk;
+}
+
+function fmtUsageTooltip(u: LlmUsage): string {
+  const lines = [
+    `模型：${u.model}`,
+    `输入：${u.promptTokens.toLocaleString()} tokens${u.cachedTokens > 0 ? `（含缓存 ${u.cachedTokens.toLocaleString()}）` : ''}`,
+    `输出：${u.textOutputTokens.toLocaleString()} tokens${u.thoughtTokens > 0 ? ` · 思考 ${u.thoughtTokens.toLocaleString()}` : ''}`,
+  ];
+  if (u.imageOutputTokens > 0) {
+    lines.push(`图片输出：${u.imageOutputTokens.toLocaleString()} tokens`);
+  }
+  lines.push(`合计：${u.totalTokens.toLocaleString()} tokens`);
+  lines.push(
+    u.estimatedCostUsd !== null
+      ? `估算费用：约 ${fmtUsd(u.estimatedCostUsd)}（按官方公开单价估算，仅供展示参考）`
+      : '估算费用：当前模型未收录公开单价，仅展示 token 用量',
+  );
+  return lines.join('\n');
 }
 
 function AttachedChip({ file, onRemove }: { file: File; onRemove: () => void }) {
@@ -841,7 +878,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setPatchInput('');
       setPatchFiles([]);
       setSelected(null);
-      toast(res.mode === 'slide' ? '已联动更新当前整页' : `已精准修改「${selected.label}」`);
+      const usageSuffix = res.usage ? `（${fmtUsageInline(res.usage)}）` : '';
+      toast(`${res.mode === 'slide' ? '已联动更新当前整页' : `已精准修改「${selected.label}」`}${usageSuffix}`);
     } catch (e) {
       toastError(e);
     } finally {
@@ -1023,7 +1061,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       });
       setNotes(res.notes);
       setSavedFlag(true);
-      toast(mode === 'all' ? `已为全部 ${res.notes.length} 页生成演讲提示词` : `已更新第 ${currentSlide + 1} 页演讲提示词`);
+      const usageSuffix = res.usage ? `（${fmtUsageInline(res.usage)}）` : '';
+      toast(`${mode === 'all' ? `已为全部 ${res.notes.length} 页生成演讲提示词` : `已更新第 ${currentSlide + 1} 页演讲提示词`}${usageSuffix}`);
     } catch (e) {
       toastError(e);
     } finally {
@@ -1865,6 +1904,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                             <div className="hc-msg-bubble">{m.content}</div>
                             <div className="hc-msg-meta-row">
                               {m.at ? <span className="hc-msg-time">{fmtClock(m.at)}</span> : null}
+                              {m.role === 'assistant' && m.usage ? (
+                                <span className="hc-msg-usage" title={fmtUsageTooltip(m.usage)}>
+                                  {fmtUsageInline(m.usage)}
+                                </span>
+                              ) : null}
                               {m.role === 'user' && inferredStatus ? (
                                 <div className={`hc-msg-status st-${inferredStatus}`} title={m.errorMsg || ''}>
                                   {inferredStatus === 'done' ? (
@@ -2238,7 +2282,15 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                             </div>
                           ) : null}
                           <div className="hc-pipe-foot">
-                            <span className="hc-pipe-summary">{v.summary}</span>
+                            <span className="hc-pipe-summary">
+                              {v.summary}
+                              {v.usage ? (
+                                <span className="hc-pipe-usage" title={fmtUsageTooltip(v.usage)}>
+                                  {' · '}
+                                  {fmtUsageInline(v.usage)}
+                                </span>
+                              ) : null}
+                            </span>
                             {isActive ? (
                               <span className="hc-pipe-cur">当前版本</span>
                             ) : (

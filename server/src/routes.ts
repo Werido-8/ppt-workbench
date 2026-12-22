@@ -1056,7 +1056,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
     try {
       send({ type: 'start' });
-      const { parsed, model, action, focusSlideIndex, replacedPage } = await generateHtmlCanvasSlides({
+      const { parsed, model, action, focusSlideIndex, replacedPage, usage } = await generateHtmlCanvasSlides({
         project: p,
         prompt: b.data.prompt,
         currentHtml: b.data.currentHtml,
@@ -1076,7 +1076,7 @@ export async function registerRoutes(app: FastifyInstance) {
             ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
             : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
 
-      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply, action);
+      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
       Projects.update(id, {
         htmlDeck: nextHtmlDeck,
         title: parsed.title || p.title,

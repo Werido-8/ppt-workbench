@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import type { Deck, Outline } from '@pptw/core';
 import { STORAGE_DIR } from './config';
+import type { LlmUsage } from './llmPricing';
 
 const db = new DatabaseSync(path.join(STORAGE_DIR, 'pptw.sqlite'));
 db.exec(`
@@ -92,6 +93,7 @@ export interface HtmlCanvasMessage {
   files?: string[];
   status?: 'pending' | 'done' | 'error' | 'cancelled';
   errorMsg?: string;
+  usage?: LlmUsage;
   at: string;
 }
 
@@ -106,6 +108,7 @@ export interface HtmlCanvasVersion {
   headCss?: string;
   slideCount: number;
   model?: string;
+  usage?: LlmUsage;
   at: string;
 }
 

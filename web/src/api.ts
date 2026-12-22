@@ -37,6 +37,18 @@ export interface AssetInfo {
   chars: number;
 }
 
+export interface LlmUsage {
+  model: string;
+  promptTokens: number;
+  cachedTokens: number;
+  textOutputTokens: number;
+  imageOutputTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+  pricingMatched: boolean;
+}
+
 export interface HtmlCanvasMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -45,6 +57,7 @@ export interface HtmlCanvasMessage {
   files?: string[];
   status?: 'pending' | 'done' | 'error' | 'cancelled';
   errorMsg?: string;
+  usage?: LlmUsage;
   at: string;
 }
 
@@ -59,6 +72,7 @@ export interface HtmlCanvasVersion {
   headCss?: string;
   slideCount: number;
   model?: string;
+  usage?: LlmUsage;
   at: string;
 }
 
@@ -400,7 +414,7 @@ export const api = {
   canvasPatchElement: (
     id: string,
     body: { slideHtml: string; elementHtml: string; elementLabel?: string; instruction: string; extraImageUrls?: string[] },
-  ) => req<{ ok: boolean; mode: 'element' | 'slide'; html: string; model: string }>('POST', `/api/projects/${id}/canvas/patch`, body),
+  ) => req<{ ok: boolean; mode: 'element' | 'slide'; html: string; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/patch`, body),
   canvasSave: (
     id: string,
     body: {
@@ -418,7 +432,7 @@ export const api = {
   canvasGenerateNotes: (
     id: string,
     body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string },
-  ) => req<{ ok: boolean; notes: string[]; model: string }>('POST', `/api/projects/${id}/canvas/notes`, body),
+  ) => req<{ ok: boolean; notes: string[]; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/notes`, body),
   canvasToDeck: (id: string, deck: Deck) =>
     req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),
   exportCustomDeckPptx: async (id: string, deck: Deck, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {

@@ -33,7 +33,10 @@ beforeAll(async () => {
       if (req.url?.includes(':streamGenerateContent')) {
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
         const thoughtChunk = JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: '分析图片与版式结构…' }] } }] });
-        const textChunk = JSON.stringify({ candidates: [{ content: { parts: [{ text: SAMPLE_SLIDE_HTML }] } }] });
+        const textChunk = JSON.stringify({
+          candidates: [{ content: { parts: [{ text: SAMPLE_SLIDE_HTML }] } }],
+          usageMetadata: { promptTokenCount: 2000, cachedContentTokenCount: 500, candidatesTokenCount: 1000, thoughtsTokenCount: 400, totalTokenCount: 3400 },
+        });
         res.write(`data: ${thoughtChunk}\n\n`);
         res.write(`data: ${textChunk}\n\n`);
         return res.end();
@@ -73,7 +76,7 @@ beforeAll(async () => {
       type: 'gemini',
       baseUrl: mockBaseUrl,
       apiKey: 'AIza-canvas-test',
-      models: ['gemini-4-hydrogen'],
+      models: ['gemini-helium'],
       jsonMode: true,
       setAsDefault: true,
     },
@@ -273,5 +276,46 @@ describe('Gemini 同款 AI 直出 HTML 幻灯片画布闭环', () => {
     });
     expect(expRes.statusCode).toBe(200);
     expect(expRes.rawPayload.slice(0, 2).toString('utf8')).toBe('PK');
+
+    // 6) 验证助手消息记录了真实 token 与费用估算
+    const assistantMsg = projRes.json().htmlDeck.messages.find((m: { role: string }) => m.role === 'assistant');
+    expect(assistantMsg?.usage?.totalTokens).toBe(3400);
+    expect(assistantMsg?.usage?.cachedTokens).toBe(500);
+    expect(assistantMsg?.usage?.thoughtTokens).toBe(400);
+    // gemini-helium: (1500*1.5 + 500*0.075 + (1000+400)*7.5) / 1e6 = 0.012788
+    expect(assistantMsg?.usage?.estimatedCostUsd).toBeCloseTo(0.012788, 6);
+  });
+
+  it('llmPricing 精准处理缓存去重、思考输出、图片输出 4 倍单价与 gemini-3.8-flash 调价规则', async () => {
+    const { buildGeminiUsage } = await import('../src/llmPricing');
+
+    // 1) gemini-nano-banana-3：图片 1120 * $30 + 文本 316 * $7.5 + 思考 872 * $7.5 = $0.04251（仅输出侧）
+    const imgUsage = buildGeminiUsage('gemini:gemini-nano-banana-3', {
+      promptTokenCount: 0,
+      candidatesTokenCount: 1436,
+      thoughtsTokenCount: 872,
+      candidatesTokensDetails: [
+        { modality: 'IMAGE', tokenCount: 1120 },
+        { modality: 'TEXT', tokenCount: 316 },
+      ],
+      totalTokenCount: 2308,
+    });
+    expect(imgUsage?.imageOutputTokens).toBe(1120);
+    expect(imgUsage?.textOutputTokens).toBe(316);
+    expect(imgUsage?.thoughtTokens).toBe(872);
+    expect(imgUsage?.estimatedCostUsd).toBeCloseTo(0.04251, 5);
+
+    // 2) gemini-3.8-flash：2026 年底前 vs 2027-01-01 起单价翻倍
+    const meta = { promptTokenCount: 1_000_000, cachedContentTokenCount: 200_000, candidatesTokenCount: 500_000, thoughtsTokenCount: 500_000 };
+    const u2026 = buildGeminiUsage('gemini-3.8-flash', meta, new Date('2026-12-22T00:00:00Z'));
+    const u2027 = buildGeminiUsage('gemini-3.8-flash', meta, new Date('2027-01-01T00:00:00Z'));
+    expect(u2026?.estimatedCostUsd).toBeCloseTo(0.8 * 0.75 + 0.2 * 0.075 + 1.0 * 3.75, 5);
+    expect(u2027?.estimatedCostUsd).toBeCloseTo(0.8 * 1.5 + 0.2 * 0.15 + 1.0 * 7.5, 5);
+
+    // 3) 未收录单价的模型仍保留 token 明细，但不强行估算错误价格
+    const unknown = buildGeminiUsage('custom-local-model', { promptTokenCount: 1000, candidatesTokenCount: 500 });
+    expect(unknown?.totalTokens).toBe(1500);
+    expect(unknown?.pricingMatched).toBe(false);
+    expect(unknown?.estimatedCostUsd).toBeNull();
   });
 });
