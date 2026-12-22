@@ -112,12 +112,26 @@ export function buildInteractiveIframeDoc(
     html.present #pptw-hover-tag {
       display: none !important;
     }
-    /* 演示模式零 Token 宿主级入场动效（淡入 / 错峰浮现） */
+    /* 演示模式零 Token 宿主级入场动效（淡入 / 错峰浮现 / 横向推入 / 景深聚焦） */
     html.present[data-motion="fade"] .slide-container.active {
       animation: pptwSlideFade 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
+    html.present[data-motion="slide"] .slide-container.active {
+      animation: pptwSlidePush 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html.present[data-motion="zoom"] .slide-container.active {
+      animation: pptwSlideZoom 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
     @keyframes pptwSlideFade {
       from { opacity: 0; transform: scale(0.988); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    @keyframes pptwSlidePush {
+      from { opacity: 0; transform: translateX(48px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes pptwSlideZoom {
+      from { opacity: 0; transform: scale(0.94); }
       to { opacity: 1; transform: scale(1); }
     }
     html.present[data-motion="stagger"] .slide-container.active .pptw-rev {

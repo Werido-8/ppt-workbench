@@ -219,6 +219,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
 
   // 在线演示分享链接 & 零 Token 宿主级入场动效状态
   const [presentMotion, setPresentMotion] = useState<PresentMotion>('stagger');
+  const [motionOpen, setMotionOpen] = useState(false);
+  const motionWrapRef = useRef<HTMLDivElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareCfg, setShareCfg] = useState<ShareConfig | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
@@ -328,11 +330,14 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   // 拆分当前每页 HTML 供左侧缩略图栏使用
   const slideHtmlList = useMemo(() => (html ? splitClientSlides(html) : []), [html]);
 
-  // 点击外部关闭导出下拉与缩略图右键菜单
+  // 点击外部关闭导出下拉、动效下拉与缩略图右键菜单
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (exportWrapRef.current && !exportWrapRef.current.contains(e.target as Node)) {
         setExportOpen(false);
+      }
+      if (motionWrapRef.current && !motionWrapRef.current.contains(e.target as Node)) {
+        setMotionOpen(false);
       }
       setThumbMenu(null);
     };
@@ -1027,12 +1032,17 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     }
   };
 
-  const cyclePresentMotion = () => {
-    const order: PresentMotion[] = ['stagger', 'fade', 'none'];
-    const next = order[(order.indexOf(presentMotion) + 1) % order.length];
+  const selectPresentMotion = (next: PresentMotion) => {
     setPresentMotion(next);
+    setMotionOpen(false);
     sendToIframe({ type: 'pptw:set-motion', motion: next });
     void api.canvasUpdateShare(projectId, { motion: next }).catch(() => {});
+  };
+
+  const cyclePresentMotion = () => {
+    const order: PresentMotion[] = ['stagger', 'fade', 'slide', 'zoom', 'none'];
+    const next = order[(order.indexOf(presentMotion) + 1) % order.length];
+    selectPresentMotion(next);
   };
 
   // 外层窗口键盘上下/左右/PageUp/PageDown 翻页（点击缩略图或空白区域时同样生效，输入框内不拦截）
@@ -1658,6 +1668,54 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </button>
             <span className="hc-top-sep" />
             <ThemeSwitcher variant="pill" />
+            <div className="hc-export-wrap" ref={motionWrapRef}>
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={!html || generating}
+                onClick={() => setMotionOpen((o) => !o)}
+                title="配置演示翻页与元素入场动画（本地演示与分享链接同步生效）"
+              >
+                <Icon name="sparkles" size={13} />
+                动效：
+                {presentMotion === 'stagger'
+                  ? '错峰'
+                  : presentMotion === 'fade'
+                    ? '淡入'
+                    : presentMotion === 'slide'
+                      ? '推入'
+                      : presentMotion === 'zoom'
+                        ? '聚焦'
+                        : '关闭'}
+                <Icon name="chevronDown" size={12} />
+              </button>
+              {motionOpen ? (
+                <div className="hc-export-menu" style={{ minWidth: 230 }}>
+                  {(
+                    [
+                      ['stagger', '错峰浮现（推荐）', '标题与卡片按 75ms 递进浮现'],
+                      ['fade', '轻盈淡入', '整页柔和缩放淡入切换'],
+                      ['slide', '横向推入', '现代幻灯片左右平顺推入'],
+                      ['zoom', '景深聚焦', '轻柔放大景深聚焦过渡'],
+                      ['none', '关闭动效', '瞬间切换，无过渡动画'],
+                    ] as const
+                  ).map(([k, label, desc]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={presentMotion === k ? 'active' : ''}
+                      onClick={() => selectPresentMotion(k)}
+                    >
+                      <Icon name={presentMotion === k ? 'check' : 'sparkles'} size={14} />
+                      <div>
+                        <b>{label}</b>
+                        <span>{desc}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => void openShareModal()} title="生成只读在线演示分享链接（拿链接即可大屏/手机演示）">
               <Icon name="arrowUp" size={13} />
               分享
@@ -1987,10 +2045,19 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 type="button"
                 className="btn sm"
                 onClick={cyclePresentMotion}
-                title="切换入场动效（错峰浮现 / 轻盈淡入 / 无动效）"
+                title="切换入场动效（错峰 / 淡入 / 推入 / 聚焦 / 关闭）"
               >
                 <Icon name="sparkles" size={13} />
-                {presentMotion === 'stagger' ? '动效：错峰' : presentMotion === 'fade' ? '动效：淡入' : '动效：关闭'}
+                动效：
+                {presentMotion === 'stagger'
+                  ? '错峰'
+                  : presentMotion === 'fade'
+                    ? '淡入'
+                    : presentMotion === 'slide'
+                      ? '推入'
+                      : presentMotion === 'zoom'
+                        ? '聚焦'
+                        : '关闭'}
               </button>
               <button type="button" className="btn sm" onClick={exitFullscreen}>
                 <Icon name="minimize" size={14} />
@@ -3059,6 +3126,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                       [
                         ['stagger', '错峰浮现（推荐）'],
                         ['fade', '轻盈淡入'],
+                        ['slide', '横向推入'],
+                        ['zoom', '景深聚焦'],
                         ['none', '关闭动效'],
                       ] as const
                     ).map(([k, label]) => (

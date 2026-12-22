@@ -76,7 +76,7 @@ export interface HtmlCanvasVersion {
   at: string;
 }
 
-export type PresentMotion = 'none' | 'fade' | 'stagger';
+export type PresentMotion = 'none' | 'fade' | 'stagger' | 'slide' | 'zoom';
 
 export interface ShareConfig {
   enabled: boolean;

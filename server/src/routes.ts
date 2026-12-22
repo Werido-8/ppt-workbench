@@ -1363,7 +1363,7 @@ export async function registerRoutes(app: FastifyInstance) {
         enabled: z.boolean().optional(),
         regenerate: z.boolean().optional(),
         passcode: z.string().max(40).nullable().optional(),
-        motion: z.enum(['none', 'fade', 'stagger']).optional(),
+        motion: z.enum(['none', 'fade', 'stagger', 'slide', 'zoom']).optional(),
       })
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });

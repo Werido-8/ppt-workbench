@@ -141,12 +141,26 @@ export function renderSharePresentationPage(opts: {
     }
     .slide-container:not(.active) { display: none !important; }
 
-    /* 零 Token 宿主级演示入场动效（淡入 / 错峰浮现） */
+    /* 零 Token 宿主级演示入场动效（淡入 / 错峰浮现 / 横向推入 / 景深聚焦） */
     html[data-motion="fade"] .slide-container.active {
       animation: pptwSlideFade 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
+    html[data-motion="slide"] .slide-container.active {
+      animation: pptwSlidePush 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html[data-motion="zoom"] .slide-container.active {
+      animation: pptwSlideZoom 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
     @keyframes pptwSlideFade {
       from { opacity: 0; transform: scale(0.988); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    @keyframes pptwSlidePush {
+      from { opacity: 0; transform: translateX(48px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes pptwSlideZoom {
+      from { opacity: 0; transform: scale(0.94); }
       to { opacity: 1; transform: scale(1); }
     }
     html[data-motion="stagger"] .slide-container.active .pptw-rev {
@@ -318,8 +332,8 @@ export function renderSharePresentationPage(opts: {
     const detailBody = document.getElementById('detail-body');
     const detailClose = document.getElementById('detail-close');
 
-    const MOTIONS = ['stagger', 'fade', 'none'];
-    const MOTION_TEXT = { stagger: '错峰', fade: '淡入', none: '无动效' };
+    const MOTIONS = ['stagger', 'fade', 'slide', 'zoom', 'none'];
+    const MOTION_TEXT = { stagger: '错峰', fade: '淡入', slide: '推入', zoom: '聚焦', none: '无动效' };
     let motion = document.documentElement.getAttribute('data-motion') || 'stagger';
     let current = 0;
 
