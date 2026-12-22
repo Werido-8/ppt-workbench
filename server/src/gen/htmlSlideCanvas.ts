@@ -492,15 +492,18 @@ ${styleSnippet ? `\n共用样式参考：\n<style>\n${styleSnippet}\n</style>` :
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
+    const refInnerSlide = existingSlides.length >= 2 ? existingSlides[1] : undefined;
+    const headerChromeRef = refInnerSlide ? extractInnerSlideChrome(refInnerSlide) : '';
     const openingHeader = (existingSlides[0] ?? '').slice(0, 1200);
     userParts.push(
       `【增量追加模式（重要）】：当前演示文稿已有 ${prevCount} 页，系统会自动保留前 ${prevCount} 页不变。
 请你**只输出新增的第 ${nextIdx} 页（或新增的多页）完整 <div class="slide-container" id="slide${nextIdx}" ...>...</div>**，切勿重复输出前 ${prevCount} 页！
 要求：
-1. 严格延续前页的配色、字体与精致设计水准，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节，不要遗漏任何区域；
-2. 新页内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${nextIdx}_ 前缀，避免与前页 ID 冲突。
+1. **页眉标题区与页脚风格严格一致（重要）**：除非用户明确要求改变标题样式，否则请直接沿用前序内页同一套页眉结构（左侧装饰竖条/眉标胶囊/英文副标/主标题字号与字重/副标题位置、右上角版本与页码徽章样式）以及页脚样式，只替换本页的章节编号、标题文案与页码数字（如 ${String(nextIdx).padStart(2, '0')}），避免相邻页面标题风格各异；
+2. 严格延续前页的配色、字体与精致设计水准，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节；
+3. 新页内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${nextIdx}_ 前缀，避免与前页 ID 冲突。
 ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
-前页根容器样式参考：\n${openingHeader}`,
+${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（请复用其标题区及周边徽章样式）：\n${headerChromeRef}` : `\n前页根容器样式参考：\n${openingHeader}`}`,
     );
   } else if (existingSlides.length > 0) {
     userParts.push(
@@ -748,6 +751,29 @@ export async function generateHtmlCanvasNotes(opts: {
   return { notes: nextNotes, model: llm.label, ...(usage ? { usage } : {}) };
 }
 
+/** 从前序内页（通常为第 2 页）提取精简的页眉标题区（含装饰竖条/眉标胶囊/H1/副标题/右上角页码徽章）与页脚片段，供后续内页保持 100% 统一标题风格 */
+export function extractInnerSlideChrome(innerSlideHtml?: string): string {
+  if (!innerSlideHtml) return '';
+  const noSvg = innerSlideHtml.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '<!-- svg -->').trim();
+  const h1Idx = noSvg.search(/<h1\b/i);
+  const headerEnd = h1Idx >= 0 ? Math.min(noSvg.length, h1Idx + 1250) : Math.min(noSvg.length, 2200);
+  const headerSnippet = noSvg.slice(0, Math.min(headerEnd, 2600)).trim();
+
+  const footerMatch = noSvg.match(/<footer\b[\s\S]*?<\/footer>/i);
+  const footerSnippet = footerMatch
+    ? footerMatch[0].slice(0, 700)
+    : noSvg.length > headerEnd + 400
+      ? noSvg.slice(-520).trim()
+      : '';
+
+  return [
+    `<!-- 页眉与标题区结构 -->\n${headerSnippet}`,
+    footerSnippet ? `<!-- 页脚结构 -->\n${footerSnippet}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /** 从首页 HTML 中提炼 ~350 字「视觉锚点摘要」（底色/渐变/主色板/字体），供第 2..N 页零冗余保持风格统一 */
 function extractVisualStyleAnchor(slide1Html?: string, headCss?: string): string {
   if (!slide1Html) return '';
@@ -817,6 +843,7 @@ export async function generateHtmlSlideFromOutline(opts: {
   const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
   const toc = opts.outline.slides.map((s, i) => `P${i + 1}${i === idx ? '【当前】' : ''}：${s.title} (${s.layout})`).join('\n');
   const styleAnchor = idx > 0 ? extractVisualStyleAnchor(existingSlides[0], opts.currentHeadCss) : '';
+  const innerChromeRef = idx >= 2 && existingSlides[1] ? extractInnerSlideChrome(existingSlides[1]) : '';
 
   // 第 1 页带参考图/母版视觉定调；第 2..N 页只带精简文档摘要，绝不重传封面参考图，省 Token 且杜绝文字底图污染
   const { images: allImages, contextText } = buildProjectCanvasContext(opts.project);
@@ -829,6 +856,11 @@ export async function generateHtmlSlideFromOutline(opts: {
     styleAnchor
       ? `【视觉风格锚点（严格延续第 1 页配色、字体、卡片质感与留白节奏，但严禁复用包含封面文字的图片作为背景）】\n${styleAnchor}`
       : '',
+    innerChromeRef
+      ? `【前序内页（第 2 页）页眉标题区与页脚规范（极其重要：除非大纲明确要求改变风格，否则请直接复用同一套页眉结构——包括左侧装饰竖条/眉标胶囊/英文副标/主标题字号与字重/副标题位置、右上角版本与页码徽章样式及页脚，仅替换本页章节号、标题文案与页码 ${String(idx + 1).padStart(2, '0')}）】\n${innerChromeRef}`
+      : idx === 1
+        ? `【内页版式定调提示】：本页是全套演示的第 1 个内页，请设计一套克制统一、适合后续第 3..${total} 页直接复用的顶部页眉标题区（含左侧装饰条/眉标胶囊/主标题/副标题/右上角页码徽章）与简洁页脚，呼应封面配色与视觉语言。`
+        : '',
     `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
     `要求：
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
