@@ -382,6 +382,14 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);
     if (!p) return notFound(reply);
+    if (p.htmlDeck?.html) {
+      return {
+        kind: 'html' as const,
+        html: p.htmlDeck.html,
+        headCss: p.htmlDeck.headCss ?? '',
+        slideCount: p.htmlDeck.slideCount ?? 1,
+      };
+    }
     if (p.deck?.slides?.length) {
       return { ...p.deck, slides: [p.deck.slides[0]] };
     }

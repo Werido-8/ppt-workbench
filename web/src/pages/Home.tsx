@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, Template } from '@pptw/core';
-import { api, type Brief, type ProjectSummary } from '../api';
+import { api, type Brief, type HtmlCoverData, type ProjectCoverData, type ProjectSummary } from '../api';
+import { FA_CDN_LINK } from '../canvas/iframeShell';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { SlideView } from '../render/SlideView';
@@ -152,10 +153,18 @@ function AttachedFilePill({ file, onRemove }: { file: File; onRemove: () => void
   );
 }
 
+function buildHtmlCoverSrcDoc(cover: HtmlCoverData): string {
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />${FA_CDN_LINK}<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:1280px;height:720px;overflow:hidden;background:#fff;font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif}.slide-container{width:1280px;height:720px;position:relative;overflow:hidden}.slide-container:not(:first-of-type){display:none!important}${cover.headCss || ''}</style></head><body>${cover.html}</body></html>`;
+}
+
+function isHtmlCover(c: ProjectCoverData | undefined): c is HtmlCoverData {
+  return !!c && typeof c === 'object' && 'kind' in c && c.kind === 'html';
+}
+
 function ProjectCover({ project, index, tplName }: { project: ProjectSummary; index: number; tplName: string }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const [visible, setVisible] = useState(false);
-  const [cover, setCover] = useState<Deck | null | undefined>(undefined);
+  const [cover, setCover] = useState<ProjectCoverData | undefined>(undefined);
 
   useEffect(() => {
     const el = ref.current;
@@ -183,9 +192,28 @@ function ProjectCover({ project, index, tplName }: { project: ProjectSummary; in
     return () => {
       alive = false;
     };
-  }, [visible, project.id, project.updatedAt, project.templateId, project.slides]);
+  }, [visible, project.id, project.updatedAt, project.templateId, project.slides, project.isHtmlCanvas]);
 
-  if (cover && cover.slides[0] && w > 0) {
+  // 1) AI 直出画布：实时首图等比缩略预览
+  if (isHtmlCover(cover) && w > 0) {
+    const scale = w / 1280;
+    const count = project.slides || cover.slideCount || 1;
+    return (
+      <div className="deck-cover-live deck-cover-html" ref={ref}>
+        <iframe
+          className="deck-cover-html-frame"
+          title={project.title}
+          sandbox=""
+          srcDoc={buildHtmlCoverSrcDoc(cover)}
+          style={{ transform: `scale(${scale})` }}
+        />
+        <span className="deck-cover-count">{count} 页</span>
+      </div>
+    );
+  }
+
+  // 2) 标准矢量画布首图
+  if (cover && !isHtmlCover(cover) && cover.slides[0] && w > 0) {
     return (
       <div className="deck-cover-live" ref={ref}>
         <SlideView deck={cover} slide={cover.slides[0]} index={0} width={w} />
@@ -194,10 +222,33 @@ function ProjectCover({ project, index, tplName }: { project: ProjectSummary; in
     );
   }
 
-  if (cover === undefined && (project.slides > 0 || project.templateId)) {
+  if (cover === undefined && (project.slides > 0 || project.templateId || project.isHtmlCanvas)) {
     return (
       <div className="deck-cover-live" ref={ref}>
         <div className="tpl-cover-skel" />
+      </div>
+    );
+  }
+
+  // 3) AI 直出画布尚未出图时的专属高质感占位封面
+  if (project.isHtmlCanvas) {
+    return (
+      <div className="deck-cover deck-cover-ai-placeholder" ref={ref}>
+        <div className="deck-ai-ph-grid" aria-hidden="true" />
+        <div className="deck-ai-ph-orb" aria-hidden="true" />
+        <div className="deck-ai-ph-top">
+          <span className="deck-ai-ph-badge">
+            <Icon name="sparkles" size={11} />
+            AI 直出画布
+          </span>
+          <span className="deck-ai-ph-ratio">16 : 9</span>
+        </div>
+        <div className="deck-ai-ph-title">{project.title}</div>
+        <div className="deck-ai-ph-wire" aria-hidden="true">
+          <span className="w1" />
+          <span className="w2" />
+          <span className="w3" />
+        </div>
       </div>
     );
   }
