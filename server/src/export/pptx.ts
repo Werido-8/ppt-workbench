@@ -106,7 +106,10 @@ async function addElement(pptx: PptxGenJS, slide: PptxGenJS.Slide, el: SlideElem
       const s = el as ShapeElement;
       const fill = s.fill ? { color: resolveColor(s.fill, theme), transparency: s.fillOpacity != null ? Math.round((1 - s.fillOpacity) * 100) : 0 } : { type: 'none' as const };
       const dashType = s.stroke?.dash ? DASH_MAP[s.stroke.dash] : undefined;
-      const line = s.stroke ? { color: resolveColor(s.stroke.color, theme), width: s.stroke.width, dashType } : { type: 'none' as const };
+      const strokeTransp = s.stroke?.opacity != null ? Math.round((1 - Math.max(0, Math.min(1, s.stroke.opacity))) * 100) : undefined;
+      const line = s.stroke
+        ? { color: resolveColor(s.stroke.color, theme), width: s.stroke.width, dashType, ...(strokeTransp ? { transparency: strokeTransp } : {}) }
+        : { type: 'none' as const };
       const shapeName = SHAPE_MAP[s.shape] as PptxGenJS.ShapeType;
       const shadow = toPptxShadow(s.shadow, theme);
       const common = {

@@ -177,7 +177,7 @@ export interface ShapeElement extends BaseElement {
   fill?: ColorRef | null; // null = 无填充
   fillOpacity?: number; // 0-1
   gradient?: GradientFill | null;
-  stroke?: { color: ColorRef; width: number; dash?: 'solid' | 'dash' | 'dot' | 'dashDot' } | null; // width pt
+  stroke?: { color: ColorRef; width: number; dash?: 'solid' | 'dash' | 'dot' | 'dashDot'; opacity?: number } | null; // width pt
   shadow?: ShadowSpec | null;
   radius?: number; // roundRect 圆角，px
   /** 连接线端点箭头或自定义方向 */

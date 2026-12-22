@@ -86,6 +86,7 @@ export function buildInteractiveIframeDoc(
       position: relative;
       width: 1280px;
       height: 720px;
+      flex-shrink: 0;
       border-radius: 12px;
       overflow: hidden;
       box-shadow: 0 12px 36px rgba(15, 23, 42, 0.10), 0 1px 4px rgba(15, 23, 42, 0.06);
@@ -542,7 +543,10 @@ export function buildInteractiveIframeDoc(
       const availH = Math.max(120, holder.clientHeight - padY);
       const fitScale = Math.min(availW / 1280, availH / 720, 1.25);
       currentZoom = manualZoom !== null ? manualZoom : fitScale;
-      wrapper.style.zoom = String(currentZoom);
+      // 使用 transform: scale 替代 CSS zoom，避免 Chromium 在小数 zoom + GPU 图层合成时丢失 img 的 -webkit-mask-image
+      wrapper.style.zoom = '';
+      wrapper.style.transform = 'scale(' + currentZoom + ')';
+      wrapper.style.transformOrigin = 'center center';
       if (selectedEl) {
         const rect = updateSelectBox();
         if (rect) window.parent.postMessage({ type: 'pptw:rect', rect }, '*');
