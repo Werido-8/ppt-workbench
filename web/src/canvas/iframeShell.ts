@@ -884,13 +884,46 @@ export function buildInteractiveIframeDoc(
         }
       }
 
-      if (e.key === 'ArrowRight') {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
         const slides = getSlides();
-        if (currentSlide < slides.length - 1) { currentSlide++; updateUi(); }
-      } else if (e.key === 'ArrowLeft') {
-        if (currentSlide > 0) { currentSlide--; updateUi(); }
+        if (currentSlide < slides.length - 1) {
+          e.preventDefault();
+          currentSlide++;
+          updateUi();
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+        if (currentSlide > 0) {
+          e.preventDefault();
+          currentSlide--;
+          updateUi();
+        }
       }
     });
+
+    // 画布内鼠标滚轮上下翻页（带 280ms 节流防连跳，Ctrl/Meta 滚轮与文字编辑态不拦截）
+    let lastWheelAt = 0;
+    document.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey || editingEl) return;
+      if (Math.abs(e.deltaY) < 18 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      const slides = getSlides();
+      if (slides.length <= 1) return;
+      const now = Date.now();
+      if (now - lastWheelAt < 280) {
+        e.preventDefault();
+        return;
+      }
+      if (e.deltaY > 0 && currentSlide < slides.length - 1) {
+        e.preventDefault();
+        lastWheelAt = now;
+        currentSlide++;
+        updateUi();
+      } else if (e.deltaY < 0 && currentSlide > 0) {
+        e.preventDefault();
+        lastWheelAt = now;
+        currentSlide--;
+        updateUi();
+      }
+    }, { passive: false });
 
     window.addEventListener('message', (e) => {
       const msg = e.data;

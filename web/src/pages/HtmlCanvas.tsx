@@ -681,6 +681,9 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     iframeRef.current?.contentWindow?.postMessage(payload, '*');
   };
 
+  const goSlideRef = useRef<(idx: number) => void>(() => {});
+  const wheelStampRef = useRef(0);
+
   const goSlide = (idx: number) => {
     const maxIdx =
       generating && generatingTarget?.mode === 'append'
@@ -693,6 +696,31 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       sendToIframe({ type: 'pptw:set-slide', index: next });
     }
   };
+  goSlideRef.current = goSlide;
+
+  // 外层窗口键盘上下/左右/PageUp/PageDown 翻页（点击缩略图或空白区域时同样生效，输入框内不拦截）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') {
+        if (currentSlide < Math.max(slideCount - 1, generating && generatingTarget?.mode === 'append' ? generatingTarget.slideIndex : 0)) {
+          e.preventDefault();
+          goSlideRef.current(currentSlide + 1);
+        }
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (currentSlide > 0) {
+          e.preventDefault();
+          goSlideRef.current(currentSlide - 1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentSlide, slideCount, generating, generatingTarget]);
 
   const toggleDarkStage = () => {
     setDarkStage((v) => {
@@ -1560,10 +1588,18 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             className="hc-wb-stage"
             ref={stageRef}
             onWheel={(e) => {
-              // 在舞台空白边缘滚轮上下翻页
-              if (e.target === stageRef.current && Math.abs(e.deltaY) > 24 && slideCount > 1) {
-                if (e.deltaY > 0 && currentSlide < slideCount - 1) goSlide(currentSlide + 1);
-                else if (e.deltaY < 0 && currentSlide > 0) goSlide(currentSlide - 1);
+              // 在舞台空白边缘滚轮上下翻页（带 280ms 节流）
+              if (e.ctrlKey || e.metaKey) return;
+              if (e.target === stageRef.current && Math.abs(e.deltaY) >= 18 && slideCount > 1) {
+                const now = Date.now();
+                if (now - wheelStampRef.current < 280) return;
+                if (e.deltaY > 0 && currentSlide < slideCount - 1) {
+                  wheelStampRef.current = now;
+                  goSlide(currentSlide + 1);
+                } else if (e.deltaY < 0 && currentSlide > 0) {
+                  wheelStampRef.current = now;
+                  goSlide(currentSlide - 1);
+                }
               }
             }}
           >
