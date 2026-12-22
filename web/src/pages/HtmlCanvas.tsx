@@ -28,7 +28,7 @@ import {
   splitClientSlides,
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
-import { confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
+import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
 
 interface SelectedElState {
   slideIndex: number;
@@ -2938,85 +2938,22 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
 
       {/* 查看 / 编辑单页大纲弹窗 */}
       {outlineModalIdx !== null && outline && outlineDraft ? (
-        <div
-          className="modal-backdrop"
-          onMouseDown={() => {
+        <Modal
+          title={
+            <>
+              第 {outlineModalIdx + 1} 页大纲
+              <span className="tag brand" style={{ marginLeft: 8, fontSize: 11 }}>
+                {outline.slides[outlineModalIdx]?.layout || 'content'}
+              </span>
+            </>
+          }
+          icon="fileText"
+          onClose={() => {
             setOutlineModalIdx(null);
             setOutlineDraft(null);
           }}
-        >
-          <div className="modal hc-outline-modal" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>
-                <Icon name="fileText" size={15} />
-                第 {outlineModalIdx + 1} 页大纲
-                <span className="tag brand" style={{ marginLeft: 8, fontSize: 11 }}>
-                  {outline.slides[outlineModalIdx]?.layout || 'content'}
-                </span>
-              </h3>
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => {
-                  setOutlineModalIdx(null);
-                  setOutlineDraft(null);
-                }}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="modal-body hc-outline-modal-body">
-              <label className="hc-ol-field">
-                <span>
-                  <Icon name="type" size={12} />
-                  页面标题
-                </span>
-                <input
-                  className="input"
-                  value={outlineDraft.title}
-                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, title: e.target.value } : d))}
-                />
-              </label>
-              <label className="hc-ol-field">
-                <span>
-                  <Icon name="type" size={12} />
-                  副标题 / 导语
-                </span>
-                <input
-                  className="input"
-                  value={outlineDraft.subtitle}
-                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, subtitle: e.target.value } : d))}
-                  placeholder="可选"
-                />
-              </label>
-              <label className="hc-ol-field">
-                <span>
-                  <Icon name="fileText" size={12} />
-                  核心要点（每行一条）
-                </span>
-                <textarea
-                  className="input"
-                  rows={5}
-                  value={outlineDraft.bulletsText}
-                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, bulletsText: e.target.value } : d))}
-                  placeholder="每行输入一条核心要点…"
-                />
-              </label>
-              <label className="hc-ol-field">
-                <span>
-                  <Icon name="fileText" size={12} />
-                  演讲备注参考
-                </span>
-                <textarea
-                  className="input"
-                  rows={2}
-                  value={outlineDraft.notes}
-                  onChange={(e) => setOutlineDraft((d) => (d ? { ...d, notes: e.target.value } : d))}
-                  placeholder="可选"
-                />
-              </label>
-            </div>
-            <div className="modal-foot">
+          footer={
+            <>
               <button
                 type="button"
                 className="btn sm"
@@ -3025,6 +2962,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   setOutlineDraft(null);
                 }}
               >
+                <Icon name="x" size={13} />
                 取消
               </button>
               <button type="button" className="btn sm" disabled={savingOutline} onClick={() => void saveOutlineModal(false)}>
@@ -3039,157 +2977,202 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 <Icon name="zap" size={13} />
                 {outlineModalIdx < slideHtmlList.length ? '保存并按大纲重绘本页' : '保存并立即生成本页'}
               </button>
-            </div>
+            </>
+          }
+        >
+          <div className="hc-outline-modal-body">
+            <label className="hc-ol-field">
+              <span>
+                <Icon name="type" size={12} />
+                页面标题
+              </span>
+              <input
+                className="input"
+                value={outlineDraft.title}
+                onChange={(e) => setOutlineDraft((d) => (d ? { ...d, title: e.target.value } : d))}
+              />
+            </label>
+            <label className="hc-ol-field">
+              <span>
+                <Icon name="type" size={12} />
+                副标题 / 导语
+              </span>
+              <input
+                className="input"
+                value={outlineDraft.subtitle}
+                onChange={(e) => setOutlineDraft((d) => (d ? { ...d, subtitle: e.target.value } : d))}
+                placeholder="可选"
+              />
+            </label>
+            <label className="hc-ol-field">
+              <span>
+                <Icon name="fileText" size={12} />
+                核心要点（每行一条）
+              </span>
+              <textarea
+                className="input"
+                rows={5}
+                value={outlineDraft.bulletsText}
+                onChange={(e) => setOutlineDraft((d) => (d ? { ...d, bulletsText: e.target.value } : d))}
+                placeholder="每行输入一条核心要点…"
+              />
+            </label>
+            <label className="hc-ol-field">
+              <span>
+                <Icon name="fileText" size={12} />
+                演讲备注参考
+              </span>
+              <textarea
+                className="input"
+                rows={2}
+                value={outlineDraft.notes}
+                onChange={(e) => setOutlineDraft((d) => (d ? { ...d, notes: e.target.value } : d))}
+                placeholder="可选"
+              />
+            </label>
           </div>
-        </div>
+        </Modal>
       ) : null}
 
       {/* 在线只读演示分享弹窗 */}
       {shareOpen ? (
-        <div className="modal-backdrop" onMouseDown={() => setShareOpen(false)}>
-          <div className="modal hc-share-modal" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>
-                <Icon name="arrowUp" size={15} />
-                在线演示分享链接
-              </h3>
-              <button type="button" className="btn ghost sm" onClick={() => setShareOpen(false)}>
-                ✕
+        <Modal
+          title="在线演示分享链接"
+          icon="arrowUp"
+          onClose={() => setShareOpen(false)}
+          footer={
+            <button type="button" className="btn primary sm" onClick={() => setShareOpen(false)}>
+              完成
+            </button>
+          }
+        >
+          <div className="hc-share-body">
+            <div className="hc-share-row">
+              <div>
+                <b>开启只读在线演示</b>
+                <p>开启后，任何拿到链接的人都可在浏览器、会议室大屏或手机直接全屏放映（只读，不可改稿）。</p>
+              </div>
+              <button
+                type="button"
+                className={`btn sm ${shareCfg?.enabled ? 'primary' : ''}`}
+                disabled={shareBusy}
+                onClick={() => void updateShare({ enabled: !shareCfg?.enabled })}
+              >
+                {shareCfg?.enabled ? '已开启' : '点击开启'}
               </button>
             </div>
-            <div className="modal-body hc-share-body">
-              <div className="hc-share-row">
-                <div>
-                  <b>开启只读在线演示</b>
-                  <p>开启后，任何拿到链接的人都可在浏览器、会议室大屏或手机直接全屏放映（只读，不可改稿）。</p>
-                </div>
+
+            {shareCfg?.enabled && shareCfg.url ? (
+              <div className="hc-share-link-box">
+                <input
+                  className="input"
+                  readOnly
+                  value={`${window.location.origin}${shareCfg.url}`}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
                 <button
                   type="button"
-                  className={`btn sm ${shareCfg?.enabled ? 'primary' : ''}`}
-                  disabled={shareBusy}
-                  onClick={() => void updateShare({ enabled: !shareCfg?.enabled })}
+                  className="btn primary sm"
+                  onClick={() => {
+                    const full = `${window.location.origin}${shareCfg.url}`;
+                    void navigator.clipboard?.writeText(full).then(
+                      () => toast('已复制在线演示链接'),
+                      () => toastError(new Error('复制失败，请手动选中复制')),
+                    );
+                  }}
                 >
-                  {shareCfg?.enabled ? '已开启' : '点击开启'}
+                  <Icon name="copy" size={13} />
+                  复制链接
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => window.open(`${window.location.origin}${shareCfg.url}`, '_blank', 'noopener')}
+                >
+                  <Icon name="play" size={13} />
+                  打开预览
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={shareBusy}
+                  onClick={() => void updateShare({ regenerate: true })}
+                  title="生成全新链接并作废旧链接"
+                >
+                  重置
                 </button>
               </div>
+            ) : null}
 
-              {shareCfg?.enabled && shareCfg.url ? (
-                <div className="hc-share-link-box">
-                  <input
-                    className="input"
-                    readOnly
-                    value={`${window.location.origin}${shareCfg.url}`}
-                    onFocus={(e) => e.currentTarget.select()}
-                  />
-                  <button
-                    type="button"
-                    className="btn primary sm"
-                    onClick={() => {
-                      const full = `${window.location.origin}${shareCfg.url}`;
-                      void navigator.clipboard?.writeText(full).then(
-                        () => toast('已复制在线演示链接'),
-                        () => toastError(new Error('复制失败，请手动选中复制')),
-                      );
-                    }}
-                  >
-                    <Icon name="copy" size={13} />
-                    复制链接
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => window.open(`${window.location.origin}${shareCfg.url}`, '_blank', 'noopener')}
-                  >
-                    <Icon name="play" size={13} />
-                    打开预览
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={shareBusy}
-                    onClick={() => void updateShare({ regenerate: true })}
-                    title="生成全新链接并作废旧链接"
-                  >
-                    重置
-                  </button>
+            <div className="hc-share-section">
+              <label className="hc-ol-field">
+                <span>
+                  <Icon name="sparkles" size={12} />
+                  演示入场动效（本地全屏与在线分享同步生效，零额外 Token 消耗）
+                </span>
+                <div className="hc-motion-group">
+                  {(
+                    [
+                      ['stagger', '错峰浮现（推荐）'],
+                      ['fade', '轻盈淡入'],
+                      ['slide', '横向推入'],
+                      ['zoom', '景深聚焦'],
+                      ['none', '关闭动效'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`btn sm ${presentMotion === k ? 'primary' : ''}`}
+                      disabled={shareBusy}
+                      onClick={() => void updateShare({ motion: k })}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
-              ) : null}
+              </label>
+            </div>
 
+            {shareCfg?.enabled ? (
               <div className="hc-share-section">
                 <label className="hc-ol-field">
                   <span>
-                    <Icon name="sparkles" size={12} />
-                    演示入场动效（本地全屏与在线分享同步生效，零额外 Token 消耗）
+                    <Icon name="shieldCheck" size={12} />
+                    访问口令保护（可选{shareCfg.hasPasscode ? ' · 当前已启用口令' : ' · 当前公开只读'}）
                   </span>
-                  <div className="hc-motion-group">
-                    {(
-                      [
-                        ['stagger', '错峰浮现（推荐）'],
-                        ['fade', '轻盈淡入'],
-                        ['slide', '横向推入'],
-                        ['zoom', '景深聚焦'],
-                        ['none', '关闭动效'],
-                      ] as const
-                    ).map(([k, label]) => (
+                  <div className="hc-share-pass-row">
+                    <input
+                      className="input"
+                      type="password"
+                      value={sharePassInput}
+                      onChange={(e) => setSharePassInput(e.target.value)}
+                      placeholder={shareCfg.hasPasscode ? '输入新口令可覆盖…' : '留空则免口令直接访问…'}
+                    />
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={shareBusy || !sharePassInput.trim()}
+                      onClick={() => void updateShare({ passcode: sharePassInput.trim() })}
+                    >
+                      设置口令
+                    </button>
+                    {shareCfg.hasPasscode ? (
                       <button
-                        key={k}
                         type="button"
-                        className={`btn sm ${presentMotion === k ? 'primary' : ''}`}
+                        className="btn ghost sm danger"
                         disabled={shareBusy}
-                        onClick={() => void updateShare({ motion: k })}
+                        onClick={() => void updateShare({ passcode: null })}
                       >
-                        {label}
+                        清除
                       </button>
-                    ))}
+                    ) : null}
                   </div>
                 </label>
               </div>
-
-              {shareCfg?.enabled ? (
-                <div className="hc-share-section">
-                  <label className="hc-ol-field">
-                    <span>
-                      <Icon name="shieldCheck" size={12} />
-                      访问口令保护（可选{shareCfg.hasPasscode ? ' · 当前已启用口令' : ' · 当前公开只读'}）
-                    </span>
-                    <div className="hc-share-pass-row">
-                      <input
-                        className="input"
-                        type="password"
-                        value={sharePassInput}
-                        onChange={(e) => setSharePassInput(e.target.value)}
-                        placeholder={shareCfg.hasPasscode ? '输入新口令可覆盖…' : '留空则免口令直接访问…'}
-                      />
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={shareBusy || !sharePassInput.trim()}
-                        onClick={() => void updateShare({ passcode: sharePassInput.trim() })}
-                      >
-                        设置口令
-                      </button>
-                      {shareCfg.hasPasscode ? (
-                        <button
-                          type="button"
-                          className="btn ghost sm danger"
-                          disabled={shareBusy}
-                          onClick={() => void updateShare({ passcode: null })}
-                        >
-                          清除
-                        </button>
-                      ) : null}
-                    </div>
-                  </label>
-                </div>
-              ) : null}
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn primary sm" onClick={() => setShareOpen(false)}>
-                完成
-              </button>
-            </div>
+            ) : null}
           </div>
-        </div>
+        </Modal>
       ) : null}
     </div>
   );
