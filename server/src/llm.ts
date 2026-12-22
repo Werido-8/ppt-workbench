@@ -410,10 +410,24 @@ function looksLikeVisionUnsupported(err: unknown): boolean {
   return /\b(400|415|422)\b/.test(msg) && /(image|vision|multimodal|inlineData|image_url|content.*string|unsupported)/i.test(msg);
 }
 
+function normalizeOpenAiBase(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '').replace(/\/(?:chat\/completions|models)$/i, '');
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if ((!u.pathname || u.pathname === '/') && (host === 'api.siliconflow.cn' || host === 'api.deepseek.com' || host === 'api.openai.com')) {
+      return `${trimmed}/v1`;
+    }
+  } catch {
+    /* ignore */
+  }
+  return trimmed;
+}
+
 function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?: ReasoningEffort): LlmClient {
   const label = `${p.id}:${model}`;
   const timeout = p.timeoutMs ?? 120_000;
-  const base = p.baseUrl.replace(/\/+$/, '');
+  const base = p.type === 'openai' ? normalizeOpenAiBase(p.baseUrl) : p.baseUrl.replace(/\/+$/, '');
   const effort = resolveEffort(p, globalEffort);
 
   const runOnce = async (messages: ChatMessage[], o: ChatOpts): Promise<string> => {
@@ -627,11 +641,26 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
     }
 
     const baseMax = o.maxTokens ?? 8000;
-    const bumpedMax = callEffort !== 'auto' && callEffort !== 'none' ? Math.max(baseMax, 16384) : baseMax;
+    const isOpenAiReasoningModel = /(?:^|\/)(?:o1|o3|o4|gpt-5)(?:[-_.]|$)/i.test(model);
+    const explicitProviderEffort = Boolean(p.reasoningEffort && p.reasoningEffort !== 'auto');
+    const shouldSendReasoningEffort =
+      callEffort !== 'auto' && callEffort !== 'none' && (isOpenAiReasoningModel || explicitProviderEffort);
+    // 仅对明确支持高推理的 OpenAI 推理模型在长输出场景抬高 max_tokens；硅基流动等兼容接口常限 4096/8192，避免测试或常规调用 400
+    const bumpedMax = shouldSendReasoningEffort && baseMax >= 1000 ? Math.max(baseMax, 16384) : baseMax;
     const oaiMessages = messages.map((m) => ({ role: m.role, content: openAiUserContent(m) }));
-    const body: Record<string, unknown> = { model, messages: oaiMessages, temperature: o.temperature ?? 0.4, max_tokens: bumpedMax };
-    if (o.json && p.jsonMode) body.response_format = { type: 'json_object' };
-    if (callEffort !== 'auto') body.reasoning_effort = callEffort;
+    const buildOaiBody = (safeFallback = false): Record<string, unknown> => {
+      const b: Record<string, unknown> = {
+        model,
+        messages: oaiMessages,
+        temperature: o.temperature ?? 0.4,
+        max_tokens: safeFallback ? Math.min(baseMax, 4096) : bumpedMax,
+      };
+      if (o.json && p.jsonMode && !safeFallback) b.response_format = { type: 'json_object' };
+      if (shouldSendReasoningEffort && !safeFallback) b.reasoning_effort = callEffort;
+      return b;
+    };
+    const isOaiParamReject = (status: number, text: string) =>
+      (status === 400 || status === 422) && /(max_tokens|reasoning_effort|response_format|invalid|unsupported|range|exceed)/i.test(text);
     const reqHeaders = { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers ?? {}) };
     if (o.onChunk) {
       const ctrl = new AbortController();
@@ -639,12 +668,25 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       o.signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(() => ctrl.abort(new Error(`模型请求超时（${timeout / 1000}s）`)), timeout);
       try {
-        const res = await netFetch(`${base}/chat/completions`, {
+        let res = await netFetch(`${base}/chat/completions`, {
           method: 'POST',
           headers: reqHeaders,
-          body: JSON.stringify({ ...body, stream: true }),
+          body: JSON.stringify({ ...buildOaiBody(false), stream: true }),
           signal: ctrl.signal,
         });
+        if (!res.ok) {
+          const errText = await res.text();
+          if (isOaiParamReject(res.status, errText)) {
+            res = await netFetch(`${base}/chat/completions`, {
+              method: 'POST',
+              headers: reqHeaders,
+              body: JSON.stringify({ ...buildOaiBody(true), stream: true }),
+              signal: ctrl.signal,
+            });
+          } else {
+            throw new Error(`模型接口返回 ${res.status}: ${errText.slice(0, 300)}`);
+          }
+        }
         clearTimeout(timer);
         const ctype = res.headers.get('content-type') || '';
         if (res.ok && ctype.includes('text/event-stream')) {
@@ -691,21 +733,37 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         const msg = data.choices?.[0]?.message;
         if (msg?.reasoning_content) o.onChunk?.(msg.reasoning_content, 'thought');
         if (msg?.content) o.onChunk?.(msg.content, 'text');
-        return msg?.content ?? '';
+        return msg?.content || msg?.reasoning_content || '';
       } finally {
         clearTimeout(timer);
         o.signal?.removeEventListener('abort', onAbort);
       }
     }
-    const data = await fetchJson(
-      `${base}/chat/completions`,
-      { method: 'POST', headers: reqHeaders, body: JSON.stringify(body) },
-      timeout,
-      o.signal,
-    );
+    let data: { choices?: { message?: { content?: string; reasoning_content?: string } }[]; usage?: OpenAiUsagePayload };
+    try {
+      data = await fetchJson(
+        `${base}/chat/completions`,
+        { method: 'POST', headers: reqHeaders, body: JSON.stringify(buildOaiBody(false)) },
+        timeout,
+        o.signal,
+      );
+    } catch (firstErr) {
+      const em = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (/\b(400|422)\b/.test(em) && /(max_tokens|reasoning_effort|response_format|invalid|unsupported|range|exceed)/i.test(em)) {
+        data = await fetchJson(
+          `${base}/chat/completions`,
+          { method: 'POST', headers: reqHeaders, body: JSON.stringify(buildOaiBody(true)) },
+          timeout,
+          o.signal,
+        );
+      } else {
+        throw firstErr;
+      }
+    }
     const builtUsage = buildOpenAiUsage(model, data?.usage as OpenAiUsagePayload | undefined);
     if (builtUsage) o.onUsage?.(builtUsage);
-    return data.choices?.[0]?.message?.content ?? '';
+    const msg = data.choices?.[0]?.message;
+    return msg?.content || msg?.reasoning_content || '';
   };
 
   return {
@@ -768,7 +826,7 @@ export async function discoverModels(input: {
   apiKeyEnv?: string | null;
   noAuth?: boolean;
 }): Promise<DiscoveredModel[]> {
-  const base = input.baseUrl.trim().replace(/\/+$/, '');
+  const base = input.type === 'openai' ? normalizeOpenAiBase(input.baseUrl) : input.baseUrl.trim().replace(/\/+$/, '');
   if (!/^https?:\/\/.+/i.test(base)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
   const cfg = loadModelConfig();
   const existing = input.id ? cfg.providers.find((p) => p.id === input.id) : undefined;

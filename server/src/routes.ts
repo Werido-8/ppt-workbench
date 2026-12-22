@@ -171,7 +171,10 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!llm) return reply.code(400).send({ error: '该模型未配置有效密钥' });
     const t0 = Date.now();
     try {
-      const out = await llm.chat([{ role: 'user', content: '只回复两个字：正常' }], { maxTokens: 20, temperature: 0 });
+      const out = await llm.chat([{ role: 'user', content: '只回复两个字：正常' }], {
+        maxTokens: 64,
+        temperature: 0,
+      });
       return { ok: true, reply: out.slice(0, 50), ms: Date.now() - t0 };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
