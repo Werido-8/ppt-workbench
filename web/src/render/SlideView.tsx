@@ -206,10 +206,15 @@ function ShapeView({ el, theme }: { el: ShapeElement; theme: Theme }) {
           style={{
             position: 'absolute',
             inset: 0,
-            padding: el.padding ? `${el.padding.top}px ${el.padding.right}px ${el.padding.bottom}px ${el.padding.left}px` : '2px 6px',
+            padding: el.padding
+              ? `${el.padding.top}px ${el.padding.right}px ${el.padding.bottom}px ${el.padding.left}px`
+              : el.w <= 64 && el.text.trim().length <= 4
+                ? '0px'
+                : '2px 8px',
             display: 'flex',
             flexDirection: 'column',
             justifyContent: VALIGN[el.style.valign ?? 'middle'],
+            whiteSpace: el.w <= 64 && el.text.trim().length <= 4 ? 'nowrap' : undefined,
             ...textCss(el.style, theme, el.role),
           }}
         >

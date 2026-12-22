@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GradientFill, Slide, Template, Theme } from '@pptw/core';
+import type { GradientFill, NativeTemplateSlide, Slide, Template, Theme } from '@pptw/core';
 import { ASSET_DIR } from '../config';
 import { imageSize } from '../export/imageSize';
 import type { ImagePart } from '../llm';
@@ -308,6 +308,49 @@ function inferStyleKeywords(template: Template): string {
   if (/暖|橙|金|warm|gold/i.test(raw)) cues.push('warm amber/gold accent lighting');
   if (!cues.length) cues.push(`enterprise presentation visual style matching "${template.name}"`);
   return cues.join(', ');
+}
+
+/**
+ * 提取单个原生模板页的结构化视觉设计蓝图（卡片圆角、阴影、渐变主卡、错落节奏、本页实际用到的模板图片 URL 与坐标），
+ * 让自由设计模型真正“照着该模板页的审美与素材复用方式”来排版，而不是画平庸的直角线框。
+ */
+export function describeNativeSlideBlueprint(proto: NativeTemplateSlide): string {
+  const s = proto.slide;
+  const shapes = s.elements.filter((e) => e.type === 'shape');
+  const images = s.elements.filter((e) => e.type === 'image' && !(e.w >= 1120 && e.h >= 620));
+  const charts = s.elements.filter((e) => e.type === 'chart');
+  const tables = s.elements.filter((e) => e.type === 'table');
+
+  const roundCards = shapes.filter((e) => e.type === 'shape' && e.shape === 'roundRect' && e.w >= 140 && e.h >= 70);
+  const gradCards = shapes.filter((e) => e.type === 'shape' && !!e.gradient && e.w >= 100 && e.h >= 60);
+  const circles = shapes.filter((e) => e.type === 'shape' && e.shape === 'ellipse');
+  const hasShadow = shapes.some((e) => e.type === 'shape' && !!e.shadow);
+  const avgRadius = roundCards.length
+    ? Math.round(roundCards.reduce((acc, e) => acc + (e.type === 'shape' ? (e.radius ?? 14) : 14), 0) / roundCards.length)
+    : 14;
+
+  // 检测是否存在高低错落卡片节奏（如 06 五阶段敏捷实施路径）
+  const cardYs = roundCards.filter((e) => e.h >= 160).map((e) => Math.round(e.y));
+  const uniqueYs = [...new Set(cardYs)];
+  const isStaggered = uniqueYs.length >= 2 && Math.max(...uniqueYs) - Math.min(...uniqueYs) >= 24 && Math.max(...uniqueYs) - Math.min(...uniqueYs) <= 120;
+
+  const lines: string[] = [
+    `本页参考模板原型：「${proto.name}」（页型：${proto.archetype}）`,
+    `- 卡片与质感特征：圆角 roundRect（radius≈${avgRadius}px）${hasShadow ? ' + 柔和弥散阴影（无生硬灰边框）' : ''}${gradCards.length ? `，包含 ${gradCards.length} 块主题渐变高亮主卡（白字）与白色悬浮卡形成强视觉对比` : ''}${isStaggered ? '，采用高低错落排列节奏（相邻卡片 y 坐标错开约 36px）' : ''}${circles.length >= 4 ? `，运用 ${circles.length} 个圆形徽章/辐射节点` : ''}`,
+  ];
+
+  if (images.length > 0) {
+    const imgLines = images.slice(0, 6).map((img) => {
+      if (img.type !== 'image') return '';
+      const role = img.w >= 200 && img.h >= 100 && img.h <= 220 ? '卡片顶部横幅视觉图' : img.w >= 260 && img.h >= 240 ? '主视觉立体插图（无边框悬浮展示）' : '模板装饰/图标素材';
+      return `  * url="${img.src}" (${Math.round(img.w)}x${Math.round(img.h)} at x=${Math.round(img.x)},y=${Math.round(img.y)}) -> ${role}`;
+    });
+    lines.push(`- 【强烈建议直接复用本参考页的真实模板图片素材】（请用 type="image" 直接引用以下 url，无需套灰色边框）：\n${imgLines.filter(Boolean).join('\n')}`);
+  }
+  if (charts.length > 0) lines.push(`- 本参考页包含原生图表，如本页有真实数值请优先使用 type="chart" 呈现`);
+  if (tables.length > 0) lines.push(`- 本参考页包含原生表格，如本页为清单/对比请优先使用 type="table" 呈现`);
+
+  return lines.join('\n');
 }
 
 export function extractTemplateVisualDNA(

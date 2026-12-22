@@ -427,4 +427,57 @@ describe('AI 自由视觉设计引擎与零配置生图素材', () => {
     expect(activeRes.statusCode).toBe(200);
     expect(Array.isArray(activeRes.json())).toBe(true);
   });
+
+  it('审美抛光自动升级直角线框卡片为柔和圆角浮雕卡、防 01 徽章折行，并能提取原生母版页蓝图', async () => {
+    const { normalizeDesignedSlide } = await import('../src/gen/aiSlideDesigner');
+    const { describeNativeSlideBlueprint } = await import('../src/gen/templateStyle');
+
+    const { slide } = normalizeDesignedSlide(
+      {
+        elements: [
+          { type: 'shape', shape: 'rect', x: 56, y: 150, w: 360, h: 220, fill: 'FFFFFF', stroke: { color: 'E2E8F0', width: 1.5 } },
+          { type: 'shape', shape: 'roundRect', x: 72, y: 168, w: 28, h: 28, fill: 'theme:primary', text: '01', style: { fontSize: 16, color: 'FFFFFF', bold: true } },
+        ],
+      },
+      { layout: 'cards', slideIndex: 2, totalSlides: 10, deckTitle: '测试演示' },
+    );
+
+    const card = slide.elements[0];
+    expect(card.type).toBe('shape');
+    if (card.type === 'shape') {
+      expect(card.shape).toBe('roundRect');
+      expect(card.radius).toBeGreaterThanOrEqual(8);
+      expect(card.stroke?.width).toBeLessThanOrEqual(0.75);
+      expect(card.shadow).toBeTruthy();
+    }
+
+    const badge = slide.elements[1];
+    expect(badge.type).toBe('shape');
+    if (badge.type === 'shape') {
+      expect(badge.w).toBeGreaterThanOrEqual(38);
+      expect(badge.h).toBeGreaterThanOrEqual(36);
+      expect(badge.style?.fontSize).toBeLessThanOrEqual(13);
+      expect(badge.style?.align).toBe('center');
+    }
+
+    const bp = describeNativeSlideBlueprint({
+      index: 6,
+      name: '四大核心业务场景',
+      archetype: 'workflow',
+      description: '图文沉浸式四列卡片展示',
+      repeatable: true,
+      slots: [],
+      slide: {
+        id: 'proto-7',
+        layout: 'cards',
+        elements: [
+          { id: 'c1', type: 'shape', shape: 'roundRect', x: 60, y: 180, w: 260, h: 360, fill: 'FFFFFF', radius: 16, shadow: { color: '0F172A', opacity: 0.08, blur: 16, offsetX: 0, offsetY: 6 } },
+          { id: 'c2', type: 'shape', shape: 'roundRect', x: 340, y: 220, w: 260, h: 360, fill: null, gradient: { type: 'linear', angle: 135, stops: [{ pos: 0, color: '1D4ED8' }, { pos: 1, color: '0EA5E9' }] }, radius: 16 },
+          { id: 'img1', type: 'image', x: 60, y: 180, w: 260, h: 140, src: '/assets/tpl-01/image5.jpg', fit: 'cover' },
+        ],
+      },
+    });
+    expect(bp).toContain('/assets/tpl-01/image5.jpg');
+    expect(bp).toContain('四大核心业务场景');
+  });
 });
