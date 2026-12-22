@@ -91,6 +91,269 @@ function escapeHtmlAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/**
+ * 零内联 <script> 的纯 HTML+CSS 沙箱骨架（100% 兼容严格 CSP `script-src 'self'`）：
+ * 幻灯片挂载与所有交互逻辑由父级同源模块 `attachIframeRuntime` 直接驱动 `iframe.contentDocument`。
+ */
+export function buildScriptlessIframeDoc(
+  headCss = '',
+  opts: { darkBackdrop?: boolean } = {},
+): string {
+  const darkClass = opts.darkBackdrop ? 'dark' : '';
+  const safeCss = sanitizeHeadCss(headCss);
+  return `<!DOCTYPE html>
+<html lang="zh-CN" class="${darkClass}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  ${FA_CDN_LINK}
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #ffffff;
+      transition: background-color 0.25s ease;
+    }
+    html.dark, html.dark body {
+      background: #1a1b1e;
+    }
+    #slideshow-holder {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px 24px 24px;
+      overflow: hidden;
+    }
+    #slideshow-wrapper {
+      position: relative;
+      width: 1280px;
+      height: 720px;
+      flex-shrink: 0;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.10), 0 1px 4px rgba(15, 23, 42, 0.06);
+      background: #ffffff;
+    }
+    html.dark #slideshow-wrapper {
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    html.present, html.present body {
+      background: #0b0f17;
+      user-select: none;
+    }
+    html.present #slideshow-holder {
+      padding: 0 !important;
+    }
+    html.present #slideshow-wrapper {
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      cursor: pointer;
+    }
+    html.present #pptw-hover-box,
+    html.present #pptw-select-box,
+    html.present #pptw-hover-tag {
+      display: none !important;
+    }
+    html.present[data-motion="fade"] .slide-container.active {
+      animation: pptwSlideFade 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html.present[data-motion="slide"] .slide-container.active {
+      animation: pptwSlidePush 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html.present[data-motion="zoom"] .slide-container.active {
+      animation: pptwSlideZoom 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes pptwSlideFade {
+      from { opacity: 0; transform: scale(0.988); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    @keyframes pptwSlidePush {
+      from { opacity: 0; transform: translateX(48px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes pptwSlideZoom {
+      from { opacity: 0; transform: scale(0.94); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    html.present[data-motion="stagger"] .slide-container.active .pptw-rev {
+      opacity: 0;
+      transform: translateY(16px);
+      animation: pptwRevealUp 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      animation-delay: var(--rev-delay, 0ms);
+    }
+    @keyframes pptwRevealUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html.present .slide-container.active,
+      html.present .slide-container.active .pptw-rev {
+        animation: none !important; opacity: 1 !important; transform: none !important;
+      }
+    }
+    html.present [data-pptw-modal],
+    html.present [data-pptw-detail],
+    html.present [data-pptw-tab],
+    html.present [data-pptw-focus] {
+      cursor: pointer !important;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.22s ease, filter 0.22s ease;
+    }
+    html.present [data-pptw-modal]:hover,
+    html.present [data-pptw-detail]:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 30px rgba(37, 99, 235, 0.18) !important;
+    }
+    html.present .pptw-focus-dim { opacity: 0.32 !important; filter: saturate(0.5); }
+    html.present .pptw-focus-active { transform: translateY(-3px) scale(1.015); box-shadow: 0 16px 36px rgba(37, 99, 235, 0.22) !important; }
+    html.present .pptw-tab-hidden { display: none !important; }
+    html.present [data-pptw-tab].pptw-tab-active {
+      background: #2563eb !important; color: #ffffff !important; border-color: #2563eb !important;
+    }
+    #pptw-present-modal {
+      position: fixed; inset: 0; z-index: 12000; display: none; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.62); backdrop-filter: blur(8px); padding: 24px;
+    }
+    #pptw-present-modal.open { display: flex; }
+    #pptw-present-card {
+      width: min(560px, 100%); max-height: 78vh; display: flex; flex-direction: column;
+      border-radius: 16px; background: #ffffff; color: #0f172a;
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.45); overflow: hidden;
+    }
+    #pptw-present-card .pm-hd {
+      display: flex; align-items: center; justify-content: space-between; padding: 15px 20px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    #pptw-present-card .pm-hd h3 { margin: 0; font-size: 16px; font-weight: 750; color: #0f172a; }
+    #pptw-present-card .pm-close {
+      width: 28px; height: 28px; border: 0; border-radius: 999px; background: #f1f5f9;
+      color: #475569; cursor: pointer; font-size: 14px;
+    }
+    #pptw-present-card .pm-bd {
+      padding: 18px 20px 22px; font-size: 14px; line-height: 1.7; color: #334155;
+      overflow-y: auto; white-space: pre-wrap; user-select: text;
+    }
+    .slide-container {
+      width: 1280px;
+      height: 720px;
+      position: relative;
+      overflow: hidden;
+    }
+    html.pptw-ready .slide-container:not(.active) {
+      display: none !important;
+    }
+    #pptw-hover-box, #pptw-select-box {
+      position: fixed;
+      pointer-events: none;
+      z-index: 9998;
+      border-radius: 6px;
+      display: none;
+      transition: left 0.06s ease, top 0.06s ease, width 0.06s ease, height 0.06s ease;
+    }
+    #pptw-hover-box {
+      border: 1.5px dashed rgba(37, 99, 235, 0.55);
+      background: rgba(37, 99, 235, 0.035);
+    }
+    #pptw-select-box {
+      z-index: 9999;
+      border: 2px solid #2563eb;
+      background: rgba(37, 99, 235, 0.04);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+      transition: none;
+    }
+    #pptw-select-box.editing-text {
+      border-style: dashed;
+      border-color: #059669;
+      background: rgba(5, 150, 105, 0.03);
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
+    }
+    #pptw-select-box.editing-text .pptw-drag-grip { background: #059669; }
+    #pptw-select-box.editing-text .pptw-handle { display: none; }
+    .pptw-handle {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #2563eb;
+      pointer-events: auto;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.2);
+    }
+    .pptw-handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
+    .pptw-handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
+    .pptw-handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+    .pptw-handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+    .pptw-drag-grip {
+      position: absolute;
+      top: -22px;
+      left: 50%;
+      transform: translateX(-50%);
+      height: 18px;
+      padding: 0 8px;
+      border-radius: 999px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 18px;
+      white-space: nowrap;
+      cursor: grab;
+      pointer-events: auto;
+      user-select: none;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+    }
+    .pptw-drag-grip:active { cursor: grabbing; }
+    #pptw-hover-tag {
+      position: fixed;
+      pointer-events: none;
+      z-index: 10000;
+      display: none;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: #1e293b;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.2);
+    }
+    [contenteditable="true"]:focus { outline: none !important; }
+    ${safeCss}
+  </style>
+</head>
+<body tabindex="-1">
+  <div id="slideshow-holder">
+    <div id="slideshow-wrapper"></div>
+  </div>
+  <div id="pptw-hover-box"></div>
+  <div id="pptw-select-box">
+    <span class="pptw-drag-grip" data-pptw-drag="1" title="按住拖动移动位置">⋮⋮ 拖动</span>
+    <span class="pptw-handle nw" data-pptw-resize="nw" title="缩放"></span>
+    <span class="pptw-handle ne" data-pptw-resize="ne" title="缩放"></span>
+    <span class="pptw-handle sw" data-pptw-resize="sw" title="缩放"></span>
+    <span class="pptw-handle se" data-pptw-resize="se" title="缩放"></span>
+  </div>
+  <div id="pptw-hover-tag"></div>
+  <div id="pptw-present-modal">
+    <div id="pptw-present-card" role="dialog" aria-modal="true">
+      <div class="pm-hd">
+        <h3 id="pptw-pm-title">详细说明</h3>
+        <button type="button" class="pm-close" id="pptw-pm-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="pm-bd" id="pptw-pm-body"></div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
 export function buildInteractiveIframeDoc(
   slidesHtml: string,
   headCss = '',

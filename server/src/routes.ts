@@ -65,7 +65,7 @@ const BriefSchema = z.object({
   purpose: z.string().max(500).optional(),
   audience: z.string().max(200).optional(),
   requirements: z.string().max(8000).optional(),
-  pageCount: z.coerce.number().int().min(3).max(40).optional(),
+  pageCount: z.coerce.number().int().min(1).max(40).optional(),
   templateId: z.string().nullable().optional(),
   designMode: z.enum(['ai-freeform', 'template-fill']).optional(),
   styleDescription: z.string().max(500).optional(),

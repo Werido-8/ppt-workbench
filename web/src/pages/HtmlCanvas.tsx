@@ -22,12 +22,13 @@ import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
 import { convertHtmlSlidesToDeck } from '../canvas/htmlToDeck';
 import {
-  buildInteractiveIframeDoc,
+  buildScriptlessIframeDoc,
   buildSlideThumbDoc,
   buildStandaloneExportHtml,
   splitClientSlides,
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
+import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
 
 interface SelectedElState {
@@ -321,6 +322,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const runtimeRef = useRef<IframeRuntimeController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -839,139 +841,182 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  // 监听 iframe 内部元素点选、样式同步与原地编辑
-  useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
-      const msg = e.data;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'pptw:iframe-ready') {
-        if (typeof msg.totalSlides === 'number' && msg.totalSlides > 0) setSlideCount(msg.totalSlides);
-        sendToIframe({ type: 'pptw:set-slide', index: latestStateRef.current.currentSlide });
-        sendToIframe({
-          type: 'pptw:set-present',
-          active: latestStateRef.current.fullscreen,
-          motion: latestStateRef.current.presentMotion,
-        });
-        sendToIframe({ type: 'pptw:set-dark', dark: latestStateRef.current.darkStage });
-      } else if (msg.type === 'pptw:slide-state') {
-        setCurrentSlide(msg.currentSlide ?? 0);
-        if (typeof msg.totalSlides === 'number' && msg.totalSlides > 0) setSlideCount(msg.totalSlides);
-      } else if (msg.type === 'pptw:select') {
-        setSelected({
-          slideIndex: msg.slideIndex ?? 0,
-          elId: msg.elId ?? '',
-          tag: msg.tag ?? 'div',
-          label: msg.label ?? '选中元素',
-          isText: !!msg.isText,
-          outerHtml: msg.outerHtml ?? '',
-          slideHtml: msg.slideHtml ?? '',
-          rect: msg.rect ?? { left: 100, top: 100, width: 200, height: 40 },
-          hasParent: !!msg.hasParent,
-          computedStyle: msg.computedStyle ?? {
-            fontSize: 16,
-            bold: false,
-            italic: false,
-            underline: false,
-            color: '#0f172a',
-            textAlign: 'left',
-            lineHeight: 1.35,
-            backgroundColor: '',
-            borderRadius: 0,
-            borderWidth: 0,
-            borderColor: '#cbd5e1',
-            opacity: 1,
-            hasShadow: false,
-          },
-        });
-        setPatchInput('');
-        setPatchFiles([]);
-        setAiImgVariants([]);
-      } else if (msg.type === 'pptw:rect' && msg.rect) {
-        setSelected((prev) => (prev ? { ...prev, rect: msg.rect } : prev));
-      } else if (msg.type === 'pptw:clear') {
-        setSelected(null);
-      } else if (msg.type === 'pptw:exit-present') {
-        setFullscreen(false);
-        if (document.fullscreenElement) {
-          void document.exitFullscreen?.().catch(() => {});
-        }
-      } else if (msg.type === 'pptw:undo') {
-        setHistoryIdx((idx) => {
-          if (idx <= 0) return idx;
-          setHistory((hist) => {
-            const snap = hist[idx - 1];
-            if (snap) {
-              setHtml(snap.html);
-              setHeadCss(snap.headCss);
-              setSlideCount(snap.slideCount);
-              setSelected(null);
-              docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
-              initSlideRef.current = Math.min(currentSlide, Math.max(0, snap.slideCount - 1));
-              setDocEpoch((n) => n + 1);
-              schedulePersist(snap.html, snap.headCss, snap.slideCount);
-            }
-            return hist;
-          });
-          return idx - 1;
-        });
-      } else if (msg.type === 'pptw:redo') {
-        setHistoryIdx((idx) => {
-          let nextIdx = idx;
-          setHistory((hist) => {
-            if (idx >= 0 && idx < hist.length - 1) {
-              nextIdx = idx + 1;
-              const snap = hist[nextIdx];
+  // 同源无内联脚本运行时挂载：彻底免疫生产构建 CSP `script-src 'self'` 对 srcdoc 内联脚本的拦截
+  const mountIframeRuntime = useCallback(() => {
+    const iframe = iframeRef.current;
+    if (!iframe || !docHtmlRef.current.html) return;
+    runtimeRef.current?.destroy();
+    runtimeRef.current = null;
+    const slidesArr = splitClientSlides(docHtmlRef.current.html);
+    runtimeRef.current = attachIframeRuntime(
+      iframe,
+      slidesArr,
+      {
+        activeIndex: initSlideRef.current,
+        darkBackdrop: latestStateRef.current.darkStage,
+        presentMode: latestStateRef.current.fullscreen,
+        presentMotion: latestStateRef.current.presentMotion,
+        manualZoom: zoom,
+      },
+      {
+        onSlideState: (cur, total) => {
+          setCurrentSlide(cur);
+          if (total > 0) setSlideCount(total);
+        },
+        onSelect: (sel) => {
+          setSelected(sel);
+          setPatchInput('');
+          setPatchFiles([]);
+          setAiImgVariants([]);
+        },
+        onRect: (rect) => {
+          setSelected((prev) => (prev ? { ...prev, rect } : prev));
+        },
+        onClear: () => {
+          setSelected(null);
+        },
+        onExitPresent: () => {
+          setFullscreen(false);
+          if (document.fullscreenElement) {
+            void document.exitFullscreen?.().catch(() => {});
+          }
+        },
+        onUndo: () => {
+          setHistoryIdx((idx) => {
+            if (idx <= 0) return idx;
+            setHistory((hist) => {
+              const snap = hist[idx - 1];
               if (snap) {
                 setHtml(snap.html);
                 setHeadCss(snap.headCss);
                 setSlideCount(snap.slideCount);
                 setSelected(null);
                 docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
-                initSlideRef.current = Math.min(currentSlide, Math.max(0, snap.slideCount - 1));
+                initSlideRef.current = Math.min(latestStateRef.current.currentSlide, Math.max(0, snap.slideCount - 1));
                 setDocEpoch((n) => n + 1);
                 schedulePersist(snap.html, snap.headCss, snap.slideCount);
               }
-            }
-            return hist;
+              return hist;
+            });
+            return idx - 1;
           });
-          return nextIdx;
-        });
-      } else if (msg.type === 'pptw:html-changed' && typeof msg.slidesHtml === 'string') {
-        const nextCount = typeof msg.slideCount === 'number' && msg.slideCount > 0 ? msg.slideCount : slideCount || 1;
-        setHtml(msg.slidesHtml);
-        setSlideCount(nextCount);
-        docHtmlRef.current = { html: msg.slidesHtml, headCss: latestStateRef.current.headCss };
-        pushHistory({ html: msg.slidesHtml, headCss: latestStateRef.current.headCss, slideCount: nextCount });
-        const patchMeta = msg.reason === 'patch' ? pendingPatchMetaRef.current : null;
-        if (patchMeta) pendingPatchMetaRef.current = null;
-        schedulePersist(msg.slidesHtml, latestStateRef.current.headCss, nextCount, {
-          recordVersion: patchMeta
-            ? {
-                action: 'patch',
-                prompt: patchMeta.instruction,
-                summary: `精改「${patchMeta.label}」· ${nextCount} 页`,
-                images: patchMeta.images,
+        },
+        onRedo: () => {
+          setHistoryIdx((idx) => {
+            let nextIdx = idx;
+            setHistory((hist) => {
+              if (idx >= 0 && idx < hist.length - 1) {
+                nextIdx = idx + 1;
+                const snap = hist[nextIdx];
+                if (snap) {
+                  setHtml(snap.html);
+                  setHeadCss(snap.headCss);
+                  setSlideCount(snap.slideCount);
+                  setSelected(null);
+                  docHtmlRef.current = { html: snap.html, headCss: snap.headCss };
+                  initSlideRef.current = Math.min(latestStateRef.current.currentSlide, Math.max(0, snap.slideCount - 1));
+                  setDocEpoch((n) => n + 1);
+                  schedulePersist(snap.html, snap.headCss, snap.slideCount);
+                }
               }
-            : undefined,
-        });
-      }
+              return hist;
+            });
+            return nextIdx;
+          });
+        },
+        onHtmlChanged: (slidesHtml, count, reason) => {
+          const nextCount = count > 0 ? count : latestStateRef.current.slideCount || 1;
+          setHtml(slidesHtml);
+          setSlideCount(nextCount);
+          docHtmlRef.current = { html: slidesHtml, headCss: latestStateRef.current.headCss };
+          pushHistory({ html: slidesHtml, headCss: latestStateRef.current.headCss, slideCount: nextCount });
+          const patchMeta = reason === 'patch' ? pendingPatchMetaRef.current : null;
+          if (patchMeta) pendingPatchMetaRef.current = null;
+          schedulePersist(slidesHtml, latestStateRef.current.headCss, nextCount, {
+            recordVersion: patchMeta
+              ? {
+                  action: 'patch',
+                  prompt: patchMeta.instruction,
+                  summary: `精改「${patchMeta.label}」· ${nextCount} 页`,
+                  images: patchMeta.images,
+                }
+              : undefined,
+          });
+        },
+      },
+    );
+  }, [pushHistory, schedulePersist, zoom]);
+
+  useEffect(() => {
+    return () => {
+      runtimeRef.current?.destroy();
+      runtimeRef.current = null;
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [pushHistory, schedulePersist, slideCount]);
+  }, []);
 
   const iframeSrcDoc = useMemo(() => {
     if (!docHtmlRef.current.html) return '';
-    return buildInteractiveIframeDoc(docHtmlRef.current.html, docHtmlRef.current.headCss, {
-      activeIndex: initSlideRef.current,
+    return buildScriptlessIframeDoc(docHtmlRef.current.headCss, {
       darkBackdrop: darkStage,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docEpoch]);
 
   const sendToIframe = (payload: Record<string, unknown>) => {
-    iframeRef.current?.contentWindow?.postMessage(payload, '*');
+    const rt = runtimeRef.current;
+    if (!rt) return;
+    switch (payload.type) {
+      case 'pptw:set-slide':
+        if (typeof payload.index === 'number') rt.setSlide(payload.index);
+        break;
+      case 'pptw:set-dark':
+        rt.setDark(!!payload.dark);
+        break;
+      case 'pptw:set-present':
+        rt.setPresent(!!payload.active, typeof payload.motion === 'string' ? payload.motion : undefined);
+        break;
+      case 'pptw:set-motion':
+        if (typeof payload.motion === 'string') rt.setMotion(payload.motion);
+        break;
+      case 'pptw:clear-select':
+        rt.clearSelect();
+        break;
+      case 'pptw:select-parent':
+        rt.selectParent();
+        break;
+      case 'pptw:apply-patch':
+        rt.applyPatch({
+          html: String(payload.html ?? ''),
+          mode: payload.mode === 'slide' ? 'slide' : 'element',
+          elId: typeof payload.elId === 'string' ? payload.elId : undefined,
+        });
+        break;
+      case 'pptw:set-zoom':
+        rt.setZoom(typeof payload.zoom === 'number' ? payload.zoom : null);
+        break;
+      case 'pptw:update-style':
+        if (payload.style && typeof payload.style === 'object') {
+          rt.updateStyle(payload.style as Record<string, string | number | null | undefined>);
+        }
+        break;
+      case 'pptw:delete-el':
+        rt.deleteEl();
+        break;
+      case 'pptw:duplicate-el':
+        rt.duplicateEl();
+        break;
+      case 'pptw:insert-el':
+        rt.insertEl({
+          kind: payload.kind === 'image' ? 'image' : 'text',
+          src: typeof payload.src === 'string' ? payload.src : undefined,
+          alt: typeof payload.alt === 'string' ? payload.alt : undefined,
+          text: typeof payload.text === 'string' ? payload.text : undefined,
+        });
+        break;
+      case 'pptw:replace-image':
+        if (typeof payload.src === 'string') rt.replaceImage(payload.src);
+        break;
+    }
   };
 
   const goSlideRef = useRef<(idx: number) => void>(() => {});
@@ -2295,12 +2340,14 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             ) : null}
             {html ? (
               <iframe
+                key={docEpoch}
                 ref={iframeRef}
                 className="hc-iframe"
                 style={isViewingLoadingSlide ? { visibility: 'hidden' } : undefined}
                 title={title}
                 sandbox="allow-scripts allow-same-origin"
                 srcDoc={iframeSrcDoc}
+                onLoad={mountIframeRuntime}
               />
             ) : !isViewingLoadingSlide ? (
               <div className="hc-aurora-stage">
