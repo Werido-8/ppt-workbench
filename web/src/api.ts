@@ -76,6 +76,16 @@ export interface HtmlCanvasVersion {
   at: string;
 }
 
+export type PresentMotion = 'none' | 'fade' | 'stagger';
+
+export interface ShareConfig {
+  enabled: boolean;
+  token: string | null;
+  url: string | null;
+  hasPasscode: boolean;
+  motion: PresentMotion;
+}
+
 export interface HtmlDeckState {
   title: string;
   html: string;
@@ -86,6 +96,7 @@ export interface HtmlDeckState {
   versions?: HtmlCanvasVersion[];
   activeVersionId?: string;
   focusSlideIndex?: number;
+  presentMotion?: PresentMotion;
   model?: string;
   updatedAt: string;
 }
@@ -439,6 +450,11 @@ export const api = {
     id: string,
     body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string },
   ) => req<{ ok: boolean; notes: string[]; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/notes`, body),
+  canvasGetShare: (id: string) => req<ShareConfig>('GET', `/api/projects/${id}/canvas/share`),
+  canvasUpdateShare: (
+    id: string,
+    body: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion },
+  ) => req<ShareConfig>('POST', `/api/projects/${id}/canvas/share`, body),
   canvasToDeck: (id: string, deck: Deck) =>
     req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),
   exportCustomDeckPptx: async (id: string, deck: Deck, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {

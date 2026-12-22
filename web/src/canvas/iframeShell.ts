@@ -112,6 +112,30 @@ export function buildInteractiveIframeDoc(
     html.present #pptw-hover-tag {
       display: none !important;
     }
+    /* 演示模式零 Token 宿主级入场动效（淡入 / 错峰浮现） */
+    html.present[data-motion="fade"] .slide-container.active {
+      animation: pptwSlideFade 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes pptwSlideFade {
+      from { opacity: 0; transform: scale(0.988); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    html.present[data-motion="stagger"] .slide-container.active .pptw-rev {
+      opacity: 0;
+      transform: translateY(16px);
+      animation: pptwRevealUp 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      animation-delay: var(--rev-delay, 0ms);
+    }
+    @keyframes pptwRevealUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html.present .slide-container.active,
+      html.present .slide-container.active .pptw-rev {
+        animation: none !important; opacity: 1 !important; transform: none !important;
+      }
+    }
     .slide-container {
       width: 1280px;
       height: 720px;
@@ -236,6 +260,7 @@ export function buildInteractiveIframeDoc(
     let editingEl = null;
     let currentZoom = 1;
     let presentMode = false;
+    let presentMotion = 'stagger';
     const dragGrip = selectBox.querySelector('.pptw-drag-grip');
 
     function isEditableTextEl(el) {
@@ -542,11 +567,39 @@ export function buildInteractiveIframeDoc(
       }, '*');
     }
 
+    function applyPresentMotion(slide) {
+      if (!slide) return;
+      slide.querySelectorAll('.pptw-rev').forEach((el) => {
+        el.classList.remove('pptw-rev');
+        el.style.removeProperty('--rev-delay');
+      });
+      if (!presentMode || presentMotion !== 'stagger') return;
+      const targets = [];
+      const walk = (root, depth) => {
+        for (const ch of Array.from(root.children)) {
+          const st = getComputedStyle(ch);
+          if (st.pointerEvents === 'none' || (st.position === 'absolute' && ch.tagName === 'IMG')) continue;
+          if (depth === 0 && ch.children.length >= 2 && ch.children.length <= 6 && ch.getBoundingClientRect().height > 460) {
+            walk(ch, depth + 1);
+          } else {
+            targets.push(ch);
+          }
+          if (targets.length >= 12) return;
+        }
+      };
+      walk(slide, 0);
+      targets.forEach((el, i) => {
+        el.style.setProperty('--rev-delay', (i * 75) + 'ms');
+        el.classList.add('pptw-rev');
+      });
+    }
+
     function updateUi() {
       const slides = getSlides();
       if (!slides.length) return;
       currentSlide = Math.max(0, Math.min(slides.length - 1, currentSlide));
       slides.forEach((s, i) => s.classList.toggle('active', i === currentSlide));
+      if (presentMode) applyPresentMotion(slides[currentSlide]);
       if (selectedEl && !slides[currentSlide].contains(selectedEl)) {
         notifySelection(null);
       }
@@ -997,15 +1050,26 @@ export function buildInteractiveIframeDoc(
         document.documentElement.classList.toggle('dark', !!msg.dark);
       } else if (msg.type === 'pptw:set-present') {
         presentMode = !!msg.active;
+        if (typeof msg.motion === 'string') presentMotion = msg.motion;
+        document.documentElement.setAttribute('data-motion', presentMotion);
         document.documentElement.classList.toggle('present', presentMode);
         if (presentMode) {
           exitTextEdit(false);
           notifySelection(null);
           hoverBox.style.display = 'none';
           hoverTag.style.display = 'none';
+          const slides = getSlides();
+          applyPresentMotion(slides[currentSlide]);
         }
         updateScale();
         try { window.focus(); document.body.focus(); } catch {}
+      } else if (msg.type === 'pptw:set-motion' && typeof msg.motion === 'string') {
+        presentMotion = msg.motion;
+        document.documentElement.setAttribute('data-motion', presentMotion);
+        if (presentMode) {
+          const slides = getSlides();
+          applyPresentMotion(slides[currentSlide]);
+        }
       } else if (msg.type === 'pptw:clear-select') {
         notifySelection(null);
       } else if (msg.type === 'pptw:select-parent' && selectedEl) {

@@ -8,7 +8,16 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Outline } from '@pptw/core';
-import { api, type HtmlCanvasMessage, type HtmlCanvasVersion, type HtmlDeckState, type LlmUsage, type Project } from '../api';
+import {
+  api,
+  type HtmlCanvasMessage,
+  type HtmlCanvasVersion,
+  type HtmlDeckState,
+  type LlmUsage,
+  type PresentMotion,
+  type Project,
+  type ShareConfig,
+} from '../api';
 import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
 import { convertHtmlSlidesToDeck } from '../canvas/htmlToDeck';
@@ -207,6 +216,13 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [outlineModalIdx, setOutlineModalIdx] = useState<number | null>(null);
   const [outlineDraft, setOutlineDraft] = useState<{ title: string; subtitle: string; bulletsText: string; notes: string } | null>(null);
   const [savingOutline, setSavingOutline] = useState(false);
+
+  // 在线演示分享链接 & 零 Token 宿主级入场动效状态
+  const [presentMotion, setPresentMotion] = useState<PresentMotion>('stagger');
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareCfg, setShareCfg] = useState<ShareConfig | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [sharePassInput, setSharePassInput] = useState('');
 
   // 右侧三合一面板状态（默认加宽至 428px，支持左边缘拖拽自由调宽）
   const [rightTab, setRightTab] = useState<RightTab>('ai');
@@ -720,6 +736,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           setVersions(p.htmlDeck.versions ?? []);
           setActiveVersionId(p.htmlDeck.activeVersionId);
           setModelLabel(p.htmlDeck.model ?? null);
+          if (p.htmlDeck.presentMotion) setPresentMotion(p.htmlDeck.presentMotion);
           docHtmlRef.current = { html: p.htmlDeck.html, headCss: css };
           initSlideRef.current = 0;
           setDocEpoch((n) => n + 1);
@@ -968,13 +985,55 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // 将演示模式状态同步到画布 iframe（演示时禁用元素选择与悬停，支持点击/滚轮/方向键翻页）
+  // 将演示模式与入场动效状态同步到画布 iframe（演示时禁用元素选择与悬停，支持点击/滚轮/方向键翻页与错峰动效）
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      sendToIframe({ type: 'pptw:set-present', active: fullscreen });
+      sendToIframe({ type: 'pptw:set-present', active: fullscreen, motion: presentMotion });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [fullscreen, docEpoch]);
+  }, [fullscreen, docEpoch, presentMotion]);
+
+  const openShareModal = async () => {
+    setShareOpen(true);
+    setShareBusy(true);
+    try {
+      const cfg = await api.canvasGetShare(projectId);
+      setShareCfg(cfg);
+      setPresentMotion(cfg.motion);
+      setSharePassInput('');
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const updateShare = async (patch: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion }) => {
+    setShareBusy(true);
+    try {
+      const cfg = await api.canvasUpdateShare(projectId, patch);
+      setShareCfg(cfg);
+      setPresentMotion(cfg.motion);
+      if (patch.passcode !== undefined) setSharePassInput('');
+      if (patch.enabled === true && cfg.url) toast('已开启在线演示分享链接');
+      else if (patch.enabled === false) toast('已关闭在线演示分享链接');
+      else if (patch.regenerate) toast('已重置分享链接，旧链接自动失效');
+      else if (patch.passcode === null) toast('已清除访问口令');
+      else if (patch.passcode) toast('已设置访问口令');
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const cyclePresentMotion = () => {
+    const order: PresentMotion[] = ['stagger', 'fade', 'none'];
+    const next = order[(order.indexOf(presentMotion) + 1) % order.length];
+    setPresentMotion(next);
+    sendToIframe({ type: 'pptw:set-motion', motion: next });
+    void api.canvasUpdateShare(projectId, { motion: next }).catch(() => {});
+  };
 
   // 外层窗口键盘上下/左右/PageUp/PageDown 翻页（点击缩略图或空白区域时同样生效，输入框内不拦截）
   useEffect(() => {
@@ -1599,6 +1658,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             </button>
             <span className="hc-top-sep" />
             <ThemeSwitcher variant="pill" />
+            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => void openShareModal()} title="生成只读在线演示分享链接（拿链接即可大屏/手机演示）">
+              <Icon name="arrowUp" size={13} />
+              分享
+            </button>
             <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={enterFullscreen} title="全屏演示（单击/滚轮/方向键翻页，Esc 退出）">
               <Icon name="play" size={13} />
               演示
@@ -1920,6 +1983,15 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <Icon name="chevronRight" size={15} />
                 </button>
               </div>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={cyclePresentMotion}
+                title="切换入场动效（错峰浮现 / 轻盈淡入 / 无动效）"
+              >
+                <Icon name="sparkles" size={13} />
+                {presentMotion === 'stagger' ? '动效：错峰' : presentMotion === 'fade' ? '动效：淡入' : '动效：关闭'}
+              </button>
               <button type="button" className="btn sm" onClick={exitFullscreen}>
                 <Icon name="minimize" size={14} />
                 退出全屏
@@ -2899,6 +2971,152 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               >
                 <Icon name="zap" size={13} />
                 {outlineModalIdx < slideHtmlList.length ? '保存并按大纲重绘本页' : '保存并立即生成本页'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 在线只读演示分享弹窗 */}
+      {shareOpen ? (
+        <div className="modal-backdrop" onMouseDown={() => setShareOpen(false)}>
+          <div className="modal hc-share-modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                <Icon name="arrowUp" size={15} />
+                在线演示分享链接
+              </h3>
+              <button type="button" className="btn ghost sm" onClick={() => setShareOpen(false)}>
+                ✕
+              </button>
+            </div>
+            <div className="modal-body hc-share-body">
+              <div className="hc-share-row">
+                <div>
+                  <b>开启只读在线演示</b>
+                  <p>开启后，任何拿到链接的人都可在浏览器、会议室大屏或手机直接全屏放映（只读，不可改稿）。</p>
+                </div>
+                <button
+                  type="button"
+                  className={`btn sm ${shareCfg?.enabled ? 'primary' : ''}`}
+                  disabled={shareBusy}
+                  onClick={() => void updateShare({ enabled: !shareCfg?.enabled })}
+                >
+                  {shareCfg?.enabled ? '已开启' : '点击开启'}
+                </button>
+              </div>
+
+              {shareCfg?.enabled && shareCfg.url ? (
+                <div className="hc-share-link-box">
+                  <input
+                    className="input"
+                    readOnly
+                    value={`${window.location.origin}${shareCfg.url}`}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    onClick={() => {
+                      const full = `${window.location.origin}${shareCfg.url}`;
+                      void navigator.clipboard?.writeText(full).then(
+                        () => toast('已复制在线演示链接'),
+                        () => toastError(new Error('复制失败，请手动选中复制')),
+                      );
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    复制链接
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => window.open(`${window.location.origin}${shareCfg.url}`, '_blank', 'noopener')}
+                  >
+                    <Icon name="play" size={13} />
+                    打开预览
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={shareBusy}
+                    onClick={() => void updateShare({ regenerate: true })}
+                    title="生成全新链接并作废旧链接"
+                  >
+                    重置
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="hc-share-section">
+                <label className="hc-ol-field">
+                  <span>
+                    <Icon name="sparkles" size={12} />
+                    演示入场动效（本地全屏与在线分享同步生效，零额外 Token 消耗）
+                  </span>
+                  <div className="hc-motion-group">
+                    {(
+                      [
+                        ['stagger', '错峰浮现（推荐）'],
+                        ['fade', '轻盈淡入'],
+                        ['none', '关闭动效'],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`btn sm ${presentMotion === k ? 'primary' : ''}`}
+                        disabled={shareBusy}
+                        onClick={() => void updateShare({ motion: k })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+              </div>
+
+              {shareCfg?.enabled ? (
+                <div className="hc-share-section">
+                  <label className="hc-ol-field">
+                    <span>
+                      <Icon name="shieldCheck" size={12} />
+                      访问口令保护（可选{shareCfg.hasPasscode ? ' · 当前已启用口令' : ' · 当前公开只读'}）
+                    </span>
+                    <div className="hc-share-pass-row">
+                      <input
+                        className="input"
+                        type="password"
+                        value={sharePassInput}
+                        onChange={(e) => setSharePassInput(e.target.value)}
+                        placeholder={shareCfg.hasPasscode ? '输入新口令可覆盖…' : '留空则免口令直接访问…'}
+                      />
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={shareBusy || !sharePassInput.trim()}
+                        onClick={() => void updateShare({ passcode: sharePassInput.trim() })}
+                      >
+                        设置口令
+                      </button>
+                      {shareCfg.hasPasscode ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm danger"
+                          disabled={shareBusy}
+                          onClick={() => void updateShare({ passcode: null })}
+                        >
+                          清除
+                        </button>
+                      ) : null}
+                    </div>
+                  </label>
+                </div>
+              ) : null}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn primary sm" onClick={() => setShareOpen(false)}>
+                完成
               </button>
             </div>
           </div>

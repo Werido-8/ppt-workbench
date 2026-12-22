@@ -55,6 +55,21 @@ try {
 } catch {
   /* column already exists */
 }
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN share_token TEXT`);
+} catch {
+  /* column already exists */
+}
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN share_enabled INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  /* column already exists */
+}
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN share_passcode TEXT`);
+} catch {
+  /* column already exists */
+}
 
 const now = () => new Date().toISOString();
 const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
@@ -112,6 +127,8 @@ export interface HtmlCanvasVersion {
   at: string;
 }
 
+export type PresentMotion = 'none' | 'fade' | 'stagger';
+
 export interface HtmlDeckState {
   title: string;
   html: string;
@@ -121,6 +138,7 @@ export interface HtmlDeckState {
   messages: HtmlCanvasMessage[];
   versions?: HtmlCanvasVersion[];
   activeVersionId?: string;
+  presentMotion?: PresentMotion;
   model?: string;
   updatedAt: string;
 }
@@ -136,6 +154,9 @@ export interface ProjectRow {
   genLog: GenLogEntry[];
   templateId: string | null;
   pipelineId: string | null;
+  shareToken: string | null;
+  shareEnabled: boolean;
+  sharePasscode: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -152,6 +173,9 @@ function rowToProject(r: Record<string, unknown>): ProjectRow {
     genLog: j<GenLogEntry[]>(r.gen_log_json) ?? [],
     templateId: (r.template_id as string) ?? null,
     pipelineId: (r.pipeline_id as string) ?? null,
+    shareToken: (r.share_token as string) ?? null,
+    shareEnabled: Boolean(r.share_enabled),
+    sharePasscode: (r.share_passcode as string) ?? null,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -181,6 +205,31 @@ export const Projects = {
   get(id: string): ProjectRow | null {
     const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     return r ? rowToProject(r as Record<string, unknown>) : null;
+  },
+  getByShareToken(token: string): ProjectRow | null {
+    const r = db.prepare('SELECT * FROM projects WHERE share_token = ? AND share_enabled = 1').get(token);
+    return r ? rowToProject(r as Record<string, unknown>) : null;
+  },
+  setShare(id: string, opts: { enabled?: boolean; token?: string | null; passcode?: string | null }) {
+    const sets: string[] = [];
+    const vals: (string | number | null)[] = [];
+    if (opts.enabled !== undefined) {
+      sets.push('share_enabled = ?');
+      vals.push(opts.enabled ? 1 : 0);
+    }
+    if (opts.token !== undefined) {
+      sets.push('share_token = ?');
+      vals.push(opts.token);
+    }
+    if (opts.passcode !== undefined) {
+      sets.push('share_passcode = ?');
+      vals.push(opts.passcode ? opts.passcode : null);
+    }
+    if (!sets.length) return this.get(id);
+    sets.push('updated_at = ?');
+    vals.push(now());
+    db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    return this.get(id);
   },
   create(id: string, title: string, brief: Brief | null) {
     const t = now();

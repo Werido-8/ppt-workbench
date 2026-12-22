@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -31,6 +32,7 @@ import {
   generateHtmlSlideFromOutline,
   patchHtmlCanvasElement,
 } from './gen/htmlSlideCanvas';
+import { renderSharePasscodePage, renderSharePresentationPage } from './gen/sharePage';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
 
@@ -1336,6 +1338,98 @@ export async function registerRoutes(app: FastifyInstance) {
       const msg = (e as Error).message;
       return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
     }
+  });
+
+  /** 在线只读演示分享配置（开启/关闭、口令保护、重置链接、默认入场动效） */
+  app.get('/api/projects/:id/canvas/share', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    return {
+      enabled: p.shareEnabled,
+      token: p.shareToken,
+      url: p.shareToken ? `/s/${p.shareToken}` : null,
+      hasPasscode: Boolean(p.sharePasscode),
+      motion: p.htmlDeck?.presentMotion ?? 'stagger',
+    };
+  });
+
+  app.post('/api/projects/:id/canvas/share', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const p = Projects.get(id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        enabled: z.boolean().optional(),
+        regenerate: z.boolean().optional(),
+        passcode: z.string().max(40).nullable().optional(),
+        motion: z.enum(['none', 'fade', 'stagger']).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+
+    const nextEnabled = b.data.enabled ?? p.shareEnabled;
+    const needNewToken = b.data.regenerate || (nextEnabled && !p.shareToken);
+    const nextToken = needNewToken ? crypto.randomBytes(8).toString('base64url') : p.shareToken;
+    const updated = Projects.setShare(id, {
+      enabled: nextEnabled,
+      ...(needNewToken ? { token: nextToken } : {}),
+      ...(b.data.passcode !== undefined ? { passcode: b.data.passcode?.trim() || null } : {}),
+    });
+    if (b.data.motion && updated?.htmlDeck) {
+      Projects.update(id, {
+        htmlDeck: { ...updated.htmlDeck, presentMotion: b.data.motion, updatedAt: new Date().toISOString() },
+      });
+    }
+    return {
+      enabled: updated?.shareEnabled ?? false,
+      token: updated?.shareToken ?? null,
+      url: updated?.shareToken ? `/s/${updated.shareToken}` : null,
+      hasPasscode: Boolean(updated?.sharePasscode),
+      motion: b.data.motion ?? updated?.htmlDeck?.presentMotion ?? 'stagger',
+    };
+  });
+
+  /** 公开在线只读演示页（拿到链接即可大屏/桌面/手机打开演示，无需登录工作台） */
+  app.get('/s/:token', async (req, reply) => {
+    const token = (req.params as { token: string }).token;
+    const p = Projects.getByShareToken(token);
+    if (!p || !p.htmlDeck?.html) {
+      return reply.code(404).type('text/html; charset=utf-8').send(
+        '<!DOCTYPE html><html lang="zh-CN"><meta charset="UTF-8"><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#94a3b8;font-family:sans-serif;">该在线演示链接不存在或已被作者关闭。</body></html>',
+      );
+    }
+    if (p.sharePasscode) {
+      const cookieKey = `pptw_s_${token.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      const match = new RegExp(`(?:^|;\\s*)${cookieKey}=([^;]+)`).exec(req.headers.cookie ?? '');
+      const expected = crypto.createHash('sha256').update(`${token}:${p.sharePasscode}`).digest('hex').slice(0, 24);
+      if (match?.[1] !== expected) {
+        return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token));
+      }
+    }
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(renderSharePresentationPage({ title: p.htmlDeck.title || p.title, htmlDeck: p.htmlDeck }));
+  });
+
+  app.post('/s/:token/unlock', async (req, reply) => {
+    const token = (req.params as { token: string }).token;
+    const p = Projects.getByShareToken(token);
+    if (!p || !p.htmlDeck?.html) return reply.code(404).send('链接无效');
+    const rawBody = req.body as Record<string, unknown> | string | undefined;
+    let passcode = '';
+    if (typeof rawBody === 'string') {
+      passcode = new URLSearchParams(rawBody).get('passcode') ?? '';
+    } else if (rawBody && typeof rawBody === 'object' && typeof rawBody.passcode === 'string') {
+      passcode = rawBody.passcode;
+    }
+    if (p.sharePasscode && passcode.trim() !== p.sharePasscode) {
+      return reply.code(401).send({ error: '访问口令不正确，请重试' });
+    }
+    const cookieKey = `pptw_s_${token.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const expected = crypto.createHash('sha256').update(`${token}:${p.sharePasscode ?? ''}`).digest('hex').slice(0, 24);
+    reply.header('set-cookie', `${cookieKey}=${expected}; Path=/s/${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Max-Age=86400`);
+    return { ok: true };
   });
 
   /** 将前端 DOM 提取出的 Deck 内联 data:image 落盘为项目资产，保持 deck_json 轻巧 */
