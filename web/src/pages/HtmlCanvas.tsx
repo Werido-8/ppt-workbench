@@ -2014,7 +2014,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <button type="button" disabled={generating} onClick={() => void submitChatFollowup(`第 ${currentSlide + 1} 页重新生成，优化信息层级与视觉美感`)}>
                     优化本页排版
                   </button>
-                  <button type="button" disabled={generating} onClick={() => void submitChatFollowup(`第 ${currentSlide + 1} 页重新生成，精简文案保留核心观点`)}>
+                  <button type="button" disabled={generating} onClick={() => void submitChatFollowup(`精简第 ${currentSlide + 1} 页文案，保留核心观点`)}>
                     精简本页文案
                   </button>
                   <button type="button" disabled={generating} onClick={handleTriggerAppendSlide}>

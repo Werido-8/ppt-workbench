@@ -52,7 +52,8 @@ export type CanvasGenIntent =
   | { mode: 'full' }
   | { mode: 'append' }
   | { mode: 'replace'; pageNumber: number }
-  | { mode: 'background'; pageNumber: number };
+  | { mode: 'background'; pageNumber: number }
+  | { mode: 'text-patch'; pageNumber: number };
 
 const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 
@@ -62,7 +63,7 @@ function parsePageNumber(raw: string): number | null {
   return null;
 }
 
-/** 精准识别用户意图：整份生成 / 纯换单页背景图（走低价无字生图） / 定向重绘第 N 页 / 增量追加新页 */
+/** 精准识别用户意图：整份生成 / 纯改文案（极速极省 token JSON 补丁） / 纯换背景图 / 定向重绘第 N 页 / 增量追加新页 */
 export function detectCanvasIntent(prompt: string, prevSlideCount: number, currentSlideIndex = 0): CanvasGenIntent {
   if (prevSlideCount <= 0) return { mode: 'full' };
   if (/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(prompt)) return { mode: 'full' };
@@ -88,6 +89,17 @@ export function detectCanvasIntent(prompt: string, prevSlideCount: number, curre
       ? targetPage
       : Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
     return { mode: 'background', pageNumber: pageNum };
+  }
+
+  // 识别纯文案/标题微调请求（不涉及排版/配色/视觉重绘）：走轻量 JSON 补丁，输出仅 ~100 tokens，省 95% 费用
+  const isTextOnly =
+    /(?:标题|副标题|文案|文字|措辞|字数|精简|润色|改写|换个说法|错别字|改名|页脚)/i.test(prompt) &&
+    !/排版|布局|配色|颜色|风格|背景|图片|插图|图标|矢量|图表|重绘|重画|重做|重新生成|视觉|卡片|模块|结构|深色|浅色/i.test(prompt);
+  if (isTextOnly) {
+    const pageNum = targetPage && targetPage >= 1 && targetPage <= prevSlideCount
+      ? targetPage
+      : Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
+    return { mode: 'text-patch', pageNumber: pageNum };
   }
 
   // 明确指定已存在的第 N 页（无论用“换/改/调/优化/重新生成/去掉”等任意动词）-> 定向重绘该页，不再误走全量重跑
@@ -332,19 +344,138 @@ export async function generateHtmlCanvasSlides(opts: {
     }
   }
 
+interface SlideTextSlot {
+  index: number;
+  tag: string;
+  start: number;
+  end: number;
+  rawInner: string;
+  plainText: string;
+}
+
+function escapeHtmlText(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+}
+
+/** 抽取单页 HTML 中的叶子文本槽位（h1-h4/p/span/li/td/th），供超轻量 JSON 文案补丁使用 */
+function extractSlideTextSlots(slideHtml: string): SlideTextSlot[] {
+  const slots: SlideTextSlot[] = [];
+  const tagRe = /<(h[1-4]|p|span|li|td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(slideHtml)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2] || '';
+    const inner = m[3] || '';
+    // 跳过包含嵌套块级元素或 SVG 的节点，仅保留纯文字/简单 br/strong 节点
+    if (/<(div|svg|img|table|ul|ol|h[1-4]|p)\b/i.test(inner)) continue;
+    const plain = inner
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain) continue;
+    const openLen = m[0].indexOf('>') + 1;
+    const start = m.index + openLen;
+    const end = start + inner.length;
+    if (attrs.includes('contenteditable') || tag.startsWith('h') || tag === 'p' || tag === 'li' || plain.length >= 2) {
+      slots.push({ index: slots.length, tag, start, end, rawInner: inner, plainText: plain });
+    }
+  }
+  return slots;
+}
+
+function applySlideTextEdits(slideHtml: string, slots: SlideTextSlot[], edits: { index: number; newText: string }[]): string {
+  const valid = edits
+    .filter((e) => Number.isInteger(e.index) && e.index >= 0 && e.index < slots.length && typeof e.newText === 'string' && e.newText.trim())
+    .sort((a, b) => b.index - a.index);
+  let out = slideHtml;
+  const seen = new Set<number>();
+  for (const e of valid) {
+    if (seen.has(e.index)) continue;
+    seen.add(e.index);
+    const slot = slots[e.index];
+    out = out.slice(0, slot.start) + escapeHtmlText(e.newText.trim()) + out.slice(slot.end);
+  }
+  return out;
+}
+
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   }
 
-  const { images, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  // 纯文案/标题微调极速省钱通道：只发本页文本列表（~600 tokens），输出极简 JSON 补丁（~100 tokens），费用降低 95%+
+  if (intent.mode === 'text-patch' && !opts.extraImageUrls?.length) {
+    const targetIdx = intent.pageNumber;
+    const targetSlide = existingSlides[targetIdx - 1];
+    if (targetSlide) {
+      const slots = extractSlideTextSlots(targetSlide);
+      if (slots.length > 0) {
+        opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯文案微调（共 ${slots.length} 处文本），正在生成极简文本补丁…` });
+        const slotList = slots.map((s) => `[${s.index}] <${s.tag}>: ${s.plainText}`).join('\n');
+        let patchUsage: LlmUsage | undefined;
+        const patchRes = await chatJson<{ edits: { index: number; newText: string }[] }>(
+          llm,
+          [
+            {
+              role: 'system',
+              content: `你是精准的 PPT 文案编辑专家。根据用户指令，只修改需要变动的文本槽位，返回严格 JSON：{"edits":[{"index":0,"newText":"修改后的新文案"}]}。
+规则：
+1. 只输出需要改动的槽位，未要求改动的槽位不要出现在 edits 中；
+2. 保持原字数规模相近，确保不会破坏原版式；
+3. 纯文本输出，不要带 Markdown 符号（**、# 等）。`,
+            },
+            {
+              role: 'user',
+              content: `用户修改要求：${opts.prompt}\n\n当前第 ${targetIdx} 页文本槽位列表：\n${slotList}`,
+            },
+          ],
+          (v) => (!v || !Array.isArray(v.edits) || v.edits.length === 0 ? 'edits 必须是非空数组' : null),
+          {
+            temperature: 0.4,
+            maxTokens: 1500,
+            reasoningEffort: 'low',
+            signal: opts.signal,
+            onUsage: (u) => {
+              patchUsage = u;
+            },
+          },
+        );
+        const updatedSlide = applySlideTextEdits(targetSlide, slots, patchRes.edits);
+        const nextSlides = [...existingSlides];
+        nextSlides[targetIdx - 1] = updatedSlide;
+        return {
+          parsed: {
+            title: targetIdx === 1 ? (extractTagText(updatedSlide, 'h1') || opts.project.htmlDeck?.title || opts.project.title) : (opts.project.htmlDeck?.title || opts.project.title),
+            slidesHtml: nextSlides.join('\n\n'),
+            headCss: opts.currentHeadCss || '',
+            slideCount: nextSlides.length,
+          },
+          model: llm.label,
+          action: 'generate',
+          focusSlideIndex: targetIdx - 1,
+          replacedPage: targetIdx,
+          ...(patchUsage ? { usage: patchUsage } : {}),
+        };
+      }
+    }
+  }
+
+  // 非首次生成且未新上传图片、也未显式提及“参考图/原图/素材”时，不重复挂载历史图片，避免每轮白白多花 2,500+ 图像输入 token
+  const needHistoricalImages =
+    existingSlides.length === 0 ||
+    Boolean(opts.extraImageUrls?.length) ||
+    /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt);
+  const { images: allImages, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  const images = needHistoricalImages ? allImages : [];
   const historyMemo = formatHistoryMemo(opts.prevMessages);
 
   const userParts: string[] = [];
   if (historyMemo) userParts.push(historyMemo);
   userParts.push(`本次用户需求：${opts.prompt}`);
 
-  if (intent.mode === 'replace' || intent.mode === 'background') {
+  if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
     const targetIdx = intent.pageNumber;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
     const currentTargetHtml = existingSlides[targetIdx - 1] ?? '';
@@ -399,7 +530,7 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
   const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
   const newSlides = splitBalancedSlides(newParsed.slidesHtml);
 
-  if (intent.mode === 'replace' || intent.mode === 'background') {
+  if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
     const nextSlides = [...existingSlides];
     nextSlides[intent.pageNumber - 1] = newSlides[0] ?? newParsed.slidesHtml;
     const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');
