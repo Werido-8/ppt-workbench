@@ -47,10 +47,73 @@ function stripCodeFence(raw: string): string {
   return trimmed.replace(/^```(?:html|xml)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
 }
 
+export type CanvasGenIntent =
+  | { mode: 'full' }
+  | { mode: 'append' }
+  | { mode: 'replace'; pageNumber: number };
+
+const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+function parsePageNumber(raw: string): number | null {
+  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  if (CN_NUM[raw]) return CN_NUM[raw];
+  return null;
+}
+
+/** 精准识别用户意图：整份生成 / 替换重写指定第 N 页 / 增量追加新页 */
+export function detectCanvasIntent(prompt: string, prevSlideCount: number): CanvasGenIntent {
+  if (prevSlideCount <= 0) return { mode: 'full' };
+  if (/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(prompt)) return { mode: 'full' };
+
+  const pageMatch = prompt.match(/第\s*(\d+|[一二两三四五六七八九十])\s*页/);
+  const targetPage = pageMatch ? parsePageNumber(pageMatch[1]) : null;
+  const isRewrite = /重新生成|重做|重写|重画|替换|修改|重排|优化|调整|改一下/i.test(prompt);
+
+  // 明确指定已存在的第 N 页且包含重新生成/修改语义 -> 替换该页而非追加
+  if (targetPage && targetPage >= 1 && targetPage <= prevSlideCount && isRewrite) {
+    return { mode: 'replace', pageNumber: targetPage };
+  }
+  // 明确指定新页码（> prevSlideCount）或包含追加/新增/下一页语义 -> 增量追加
+  if ((targetPage && targetPage > prevSlideCount) || /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(prompt)) {
+    return { mode: 'append' };
+  }
+  return { mode: 'full' };
+}
+
 export function detectAppendIntent(prompt: string, hasCurrentHtml: boolean): boolean {
-  if (!hasCurrentHtml) return false;
-  if (/重做|重写|重新生成整份|替换全部|清空重来|只保留一页/i.test(prompt)) return false;
-  return /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页|第\s*[2-9一二三四五六七八九十]+\s*页/i.test(prompt);
+  return detectCanvasIntent(prompt, hasCurrentHtml ? 1 : 0).mode === 'append';
+}
+
+/**
+ * 将已有 HTML 干净拆分为独立的 .slide-container 片段，并自动剔除历史残留的 ```html 围栏与补齐未闭合 div，
+ * 防止某一页曾被截断时把后续追加页“吞进”同一个容器里造成重叠。
+ */
+export function splitBalancedSlides(rawHtml: string): string[] {
+  const cleaned = stripScripts(rawHtml)
+    .replace(/```(?:html|xml)?/gi, '')
+    .trim();
+  if (!cleaned) return [];
+
+  const starts: number[] = [];
+  const startRe = /<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["'][^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = startRe.exec(cleaned)) !== null) {
+    starts.push(m.index);
+  }
+  if (!starts.length) return [cleaned];
+
+  const parts: string[] = [];
+  for (let i = 0; i < starts.length; i++) {
+    let seg = cleaned.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : cleaned.length).trim();
+    // 平衡 div 标签深度，防止截断页面缺少 </div> 导致后续页嵌套
+    const opens = (seg.match(/<div\b/gi) ?? []).length;
+    const closes = (seg.match(/<\/div>/gi) ?? []).length;
+    if (opens > closes) {
+      seg += '</div>'.repeat(opens - closes);
+    }
+    parts.push(seg);
+  }
+  return parts;
 }
 
 function stripScripts(html: string): string {
@@ -182,7 +245,7 @@ function formatHistoryMemo(messages?: HtmlCanvasMessage[]): string {
   return `【历史对话上下文（请延续之前已确定的风格与要求）】\n${lines.join('\n')}`;
 }
 
-/** 全量直出 / 增量追加新页 / 多轮对话更新 HTML 幻灯片（支持流式思考与正文推送） */
+/** 全量直出 / 增量追加新页 / 定向重绘第 N 页（支持流式思考与正文推送） */
 export async function generateHtmlCanvasSlides(opts: {
   project: ProjectRow;
   prompt: string;
@@ -193,17 +256,16 @@ export async function generateHtmlCanvasSlides(opts: {
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
-}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number }> {
+}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number }> {
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   }
 
-  const hasCurrent = !!opts.currentHtml?.trim();
-  const isAppend = detectAppendIntent(opts.prompt, hasCurrent);
-  const prevCount = hasCurrent ? Math.max(1, opts.prevSlideCount || countSlides(opts.currentHtml!)) : 0;
+  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
+  const prevCount = existingSlides.length;
+  const intent = detectCanvasIntent(opts.prompt, prevCount);
 
-  // 追加新页且本次新贴了参考图时，把本次新图排在最前面，避免被旧图干扰
   const { images, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
   const historyMemo = formatHistoryMemo(opts.prevMessages);
 
@@ -211,10 +273,23 @@ export async function generateHtmlCanvasSlides(opts: {
   if (historyMemo) userParts.push(historyMemo);
   userParts.push(`本次用户需求：${opts.prompt}`);
 
-  if (isAppend && opts.currentHtml) {
+  if (intent.mode === 'replace') {
+    const targetIdx = intent.pageNumber;
+    const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
+    const openingHeader = (existingSlides[0] ?? '').slice(0, 1200);
+    userParts.push(
+      `【定向重绘第 ${targetIdx} 页模式（重要）】：当前演示文稿共 ${prevCount} 页，系统会自动保留其余页面不变，只替换第 ${targetIdx} 页。
+请你**只输出重绘后的第 ${targetIdx} 页完整 <div class="slide-container" id="slide${targetIdx}" ...>...</div>**，切勿输出其他页！
+要求：
+1. 延续整份演示文稿的视觉风格与配色，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节；
+2. 内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${targetIdx}_ 前缀，避免与其他页 ID 冲突。
+${styleSnippet ? `\n共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
+首页面容器样式参考：\n${openingHeader}`,
+    );
+  } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
-    const openingHeader = opts.currentHtml.slice(0, 1200);
+    const openingHeader = (existingSlides[0] ?? '').slice(0, 1200);
     userParts.push(
       `【增量追加模式（重要）】：当前演示文稿已有 ${prevCount} 页，系统会自动保留前 ${prevCount} 页不变。
 请你**只输出新增的第 ${nextIdx} 页（或新增的多页）完整 <div class="slide-container" id="slide${nextIdx}" ...>...</div>**，切勿重复输出前 ${prevCount} 页！
@@ -224,9 +299,9 @@ export async function generateHtmlCanvasSlides(opts: {
 ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
 前页根容器样式参考：\n${openingHeader}`,
     );
-  } else if (opts.currentHtml?.trim()) {
+  } else if (existingSlides.length > 0) {
     userParts.push(
-      `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${opts.currentHtml}`,
+      `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${existingSlides.join('\n\n')}`,
     );
   }
 
@@ -247,28 +322,44 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
   });
 
   const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
+  const newSlides = splitBalancedSlides(newParsed.slidesHtml);
 
-  if (isAppend && opts.currentHtml) {
-    // 若模型仍不小心把前页也一起输出了（总页数 > prevCount 且包含 id="slide1"），则直接采用全量结果；否则干净拼接到已有幻灯片之后
-    const modelReturnedAll = newParsed.slideCount > prevCount && /id=["']slide1["']/i.test(newParsed.slidesHtml);
-    if (modelReturnedAll) {
-      return {
-        parsed: newParsed,
-        model: llm.label,
-        action: 'append',
-        focusSlideIndex: Math.max(0, newParsed.slideCount - 1),
-      };
-    }
-    // 去掉新增页上的 active 类冲突，确保宿主脚本统一控制 active
-    const appendedHtml = `${opts.currentHtml.trim()}\n\n${newParsed.slidesHtml.trim()}`;
+  if (intent.mode === 'replace') {
+    const nextSlides = [...existingSlides];
+    nextSlides[intent.pageNumber - 1] = newSlides[0] ?? newParsed.slidesHtml;
     const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');
-    const totalCount = prevCount + newParsed.slideCount;
     return {
       parsed: {
         title: opts.project.htmlDeck?.title || opts.project.title || newParsed.title,
-        slidesHtml: appendedHtml,
+        slidesHtml: nextSlides.join('\n\n'),
         headCss: mergedCss,
-        slideCount: totalCount,
+        slideCount: nextSlides.length,
+      },
+      model: llm.label,
+      action: 'generate',
+      focusSlideIndex: intent.pageNumber - 1,
+      replacedPage: intent.pageNumber,
+    };
+  }
+
+  if (intent.mode === 'append') {
+    const modelReturnedAll = newSlides.length > prevCount && /id=["']slide1["']/i.test(newSlides[0] ?? '');
+    if (modelReturnedAll) {
+      return {
+        parsed: { ...newParsed, slidesHtml: newSlides.join('\n\n'), slideCount: newSlides.length },
+        model: llm.label,
+        action: 'append',
+        focusSlideIndex: Math.max(0, newSlides.length - 1),
+      };
+    }
+    const combinedSlides = [...existingSlides, ...newSlides];
+    const mergedCss = [opts.currentHeadCss?.trim(), newParsed.headCss?.trim()].filter(Boolean).join('\n');
+    return {
+      parsed: {
+        title: opts.project.htmlDeck?.title || opts.project.title || newParsed.title,
+        slidesHtml: combinedSlides.join('\n\n'),
+        headCss: mergedCss,
+        slideCount: combinedSlides.length,
       },
       model: llm.label,
       action: 'append',
@@ -276,7 +367,12 @@ ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</sty
     };
   }
 
-  return { parsed: newParsed, model: llm.label, action: 'generate', focusSlideIndex: 0 };
+  return {
+    parsed: { ...newParsed, slidesHtml: newSlides.join('\n\n'), slideCount: newSlides.length || 1 },
+    model: llm.label,
+    action: 'generate',
+    focusSlideIndex: 0,
+  };
 }
 
 /** 局部元素点选修改：只改选中的 DOM 节点（或整页回退） */

@@ -107,10 +107,19 @@ describe('Gemini 同款 AI 直出 HTML 幻灯片画布闭环', () => {
     expect(unclosed.slideCount).toBe(1);
   });
 
-  it('追加第二页走增量拼接、自动记录 V1/V2 版本流水线并支持一键回退', async () => {
-    const { detectAppendIntent } = await import('../src/gen/htmlSlideCanvas');
-    expect(detectAppendIntent('我需要继续生成第二页，参考这个图吧', true)).toBe(true);
-    expect(detectAppendIntent('重新生成整份幻灯片', true)).toBe(false);
+  it('追加第二页走增量拼接、指定第N页重绘走定向替换，自动修复未闭合截断页并支持版本回退', async () => {
+    const { detectCanvasIntent, splitBalancedSlides } = await import('../src/gen/htmlSlideCanvas');
+    expect(detectCanvasIntent('我需要继续生成第二页，参考这个图吧', 1)).toEqual({ mode: 'append' });
+    expect(detectCanvasIntent('第二页ppt重新生成，参考配图', 2)).toEqual({ mode: 'replace', pageNumber: 2 });
+    expect(detectCanvasIntent('重新生成整份幻灯片', 2)).toEqual({ mode: 'full' });
+
+    // 验证即使历史数据里混入了 ```html 且第 2 页未闭合 </div>，拆分器也能自动清理并补齐闭合
+    const repaired = splitBalancedSlides(
+      '```html\n<div class="slide-container" id="slide1"><div>第一页</div></div>\n<div class="slide-container" id="slide2"><div>半截第二页',
+    );
+    expect(repaired).toHaveLength(2);
+    expect(repaired[0]).not.toContain('```');
+    expect(repaired[1].endsWith('</div></div>')).toBe(true);
 
     const cr = await app.inject({
       method: 'POST',

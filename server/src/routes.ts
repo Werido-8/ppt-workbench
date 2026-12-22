@@ -1056,7 +1056,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
     try {
       send({ type: 'start' });
-      const { parsed, model, action, focusSlideIndex } = await generateHtmlCanvasSlides({
+      const { parsed, model, action, focusSlideIndex, replacedPage } = await generateHtmlCanvasSlides({
         project: p,
         prompt: b.data.prompt,
         currentHtml: b.data.currentHtml,
@@ -1068,8 +1068,9 @@ export async function registerRoutes(app: FastifyInstance) {
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
       });
 
-      const assistantReply =
-        action === 'append'
+      const assistantReply = replacedPage
+        ? `已为你重新生成第 ${replacedPage} 页（当前共 ${parsed.slideCount} 页）。`
+        : action === 'append'
           ? `已为你追加新页面，当前共 ${parsed.slideCount} 页。`
           : b.data.currentHtml
             ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`

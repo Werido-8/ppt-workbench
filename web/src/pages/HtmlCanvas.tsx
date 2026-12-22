@@ -864,10 +864,37 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               </div>
 
               <div className="hc-loader-center">
-                <div className="hc-orb-loader" aria-hidden="true">
-                  <div className="hc-orb-col"><i className="hc-orb o1" /><em className="hc-orb-shadow s1" /></div>
-                  <div className="hc-orb-col"><i className="hc-orb o2" /><em className="hc-orb-shadow s2" /></div>
-                  <div className="hc-orb-col"><i className="hc-orb o3" /><em className="hc-orb-shadow s3" /></div>
+                <div className="hc-draft-loader" aria-hidden="true">
+                  <svg className="hc-draft-svg" viewBox="0 0 128 84" width="128" height="84" fill="none">
+                    <defs>
+                      <linearGradient id="hcDraftFrame" x1="0" y1="0" x2="128" y2="84" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
+                        <stop offset="100%" stopColor="#F1F5F9" stopOpacity="0.88" />
+                      </linearGradient>
+                      <linearGradient id="hcDraftAccent" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#0F766E" />
+                        <stop offset="100%" stopColor="#2563EB" />
+                      </linearGradient>
+                    </defs>
+                    {/* 16:9 精致毛玻璃幻灯片底板 */}
+                    <rect x="6" y="6" width="116" height="72" rx="10" fill="url(#hcDraftFrame)" stroke="rgba(15,23,42,0.12)" strokeWidth="1.2" />
+                    {/* 顶部逐笔绘出的标题条 */}
+                    <rect className="dl-title" x="16" y="16" width="48" height="5.5" rx="2.75" fill="#0F172A" opacity="0.82" />
+                    <rect className="dl-sub" x="16" y="25" width="32" height="3" rx="1.5" fill="#64748B" opacity="0.5" />
+                    {/* 左侧动态生长柱状图卡片 */}
+                    <rect x="16" y="34" width="44" height="34" rx="5" fill="#F8FAFC" stroke="rgba(15,23,42,0.08)" strokeWidth="1" />
+                    <rect className="dl-bar b1" x="23" y="52" width="6" height="11" rx="2" fill="#94A3B8" opacity="0.55" />
+                    <rect className="dl-bar b2" x="33" y="45" width="6" height="18" rx="2" fill="url(#hcDraftAccent)" opacity="0.82" />
+                    <rect className="dl-bar b3" x="43" y="40" width="6" height="23" rx="2" fill="#0F766E" />
+                    {/* 右侧结构化卡片流 */}
+                    <rect className="dl-card c1" x="66" y="34" width="46" height="15" rx="4.5" fill="#EFF6FF" stroke="rgba(37,99,235,0.22)" strokeWidth="1" />
+                    <rect className="dl-card c2" x="66" y="53" width="46" height="15" rx="4.5" fill="#ECFDF5" stroke="rgba(15,118,110,0.22)" strokeWidth="1" />
+                    {/* 精致扫光绘制线 + 笔尖星芒 */}
+                    <line className="dl-scan" x1="16" y1="12" x2="16" y2="72" stroke="url(#hcDraftAccent)" strokeWidth="1.4" strokeLinecap="round" opacity="0.65" />
+                    <g className="dl-spark">
+                      <path d="M0 -5 L1.4 -1.4 L5 0 L1.4 1.4 L0 5 L-1.4 1.4 L-5 0 L-1.4 -1.4 Z" fill="url(#hcDraftAccent)" />
+                    </g>
+                  </svg>
                 </div>
                 <div className="hc-loader-pill">
                   <span>
