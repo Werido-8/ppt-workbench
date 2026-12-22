@@ -290,7 +290,6 @@ export async function convertHtmlSlidesToDeck(
       height: 720px !important;
       position: relative;
       overflow: hidden;
-      display: flex !important;
     }
     ${headCss || ''}
   </style>

@@ -63,18 +63,14 @@ export function buildInteractiveIframeDoc(
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
     }
     .slide-container {
-      display: none !important;
       width: 1280px;
       height: 720px;
       position: relative;
       overflow: hidden;
     }
-    .slide-container.active {
-      display: flex !important;
+    .slide-container:not(.active) {
+      display: none !important;
     }
-    /* 允许任意自定义块级布局在 active 时保持其内联 display（若原元素设为 block/grid 则保留） */
-    .slide-container.active[data-orig-display="block"] { display: block !important; }
-    .slide-container.active[data-orig-display="grid"] { display: grid !important; }
 
     /* 交互高亮覆层（放在 slideshow-wrapper 之外，不污染导出 DOM） */
     #pptw-hover-box, #pptw-select-box {
@@ -508,15 +504,17 @@ export function buildStandaloneExportHtml(slidesHtml: string, headCss = '', titl
       width: 1280px; height: 720px; border-radius: 12px; overflow: hidden;
       box-shadow: 0 14px 40px rgba(15,23,42,0.12); background: #ffffff;
     }
-    .slide-container { display: none !important; width: 1280px; height: 720px; position: relative; overflow: hidden; }
-    .slide-container.active { display: flex !important; }
+    .slide-container { width: 1280px; height: 720px; position: relative; overflow: hidden; }
+    @media screen {
+      .slide-container:not(.active) { display: none !important; }
+    }
     @page { size: 1280px 720px; margin: 0; }
     @media print {
       html, body { background: #ffffff !important; height: auto !important; overflow: visible !important; display: block !important; }
       #nav-controls { display: none !important; }
       #slideshow-holder { display: block !important; padding: 0 !important; }
       #slideshow-wrapper { zoom: 1 !important; width: 1280px !important; height: auto !important; box-shadow: none !important; border-radius: 0 !important; overflow: visible !important; }
-      .slide-container { display: flex !important; page-break-after: always; break-after: page; }
+      .slide-container { page-break-after: always; break-after: page; }
       .slide-container:last-child { page-break-after: auto; break-after: auto; }
       * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     }
