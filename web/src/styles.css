@@ -1724,108 +1724,352 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   gap: 8px;
 }
 
+.gen-tab-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--accent);
+  color: #fff;
+}
+
 .ochat-pane {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-.ochat-guard {
-  padding: 8px 12px;
-  font-size: 11.5px;
-  color: var(--muted);
-  background: var(--panel-muted);
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-.ochat-guard svg { color: var(--accent); flex: none; }
-.ochat-guard span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ochat-pending {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 196px;
-  overflow-y: auto;
-  flex: none;
-  background: var(--bg-elev);
-}
-.ochat-pending-h { font-size: 11px; color: var(--faint); font-weight: 600; flex: none; }
-.ochat-q-chip {
-  flex: none;
-  width: 100%;
-  text-align: left;
-  font-size: 11.5px;
-  line-height: 1.45;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
   background: var(--panel);
-  color: var(--text);
-  cursor: pointer;
-  word-break: break-word;
-  transition: border-color 0.14s ease, background 0.14s ease;
 }
-.ochat-q-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
-.ochat-msgs {
+.ochat-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ochat-clarify-wrap {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  overflow: hidden;
+  flex: none;
+}
+.ochat-clarify-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text);
+}
+.ochat-clarify-toggle:hover {
+  background: var(--panel-muted);
+}
+.ochat-clarify-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ochat-clarify-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.ochat-clarify-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 0 8px 8px;
 }
-.ochat-empty {
-  margin: auto 0;
-  padding: 14px 12px;
-  border-radius: 10px;
-  border: 1px dashed var(--line-strong);
+.ochat-clarify-card {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ochat-clarify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ochat-clarify-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.ochat-clarify-dismiss {
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  display: inline-flex;
+}
+.ochat-clarify-dismiss:hover {
+  color: var(--text);
+  background: var(--panel-muted);
+}
+.ochat-clarify-body {
+  font-size: 11.5px;
+  line-height: 1.5;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.65;
-  text-align: center;
+  word-break: break-word;
+}
+.ochat-clarify-acts {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+.ochat-clarify-acts .btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ochat-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+  margin-bottom: auto;
+  padding: 6px 0;
+}
+.ochat-hero-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 2px;
+}
+.ochat-hero-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.ochat-hero-head b {
+  font-size: 13px;
+  color: var(--text);
+}
+.ochat-action-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.ochat-action-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.ochat-action-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+.ochat-action-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.ochat-action-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ochat-action-txt b {
+  font-size: 11.5px;
+  color: var(--text);
+}
+.ochat-action-txt span {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.ochat-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .ochat-bubble {
-  max-width: 92%;
+  max-width: 90%;
   padding: 8px 11px;
-  border-radius: 10px;
+  border-radius: 11px;
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
 }
 .ochat-bubble.user {
-  align-self: flex-end;
   background: var(--cta);
   color: var(--cta-text);
+  border-bottom-right-radius: 4px;
 }
 .ochat-bubble.assistant {
-  align-self: flex-start;
   background: var(--panel-muted);
   color: var(--text);
   border: 1px solid var(--line);
+  border-bottom-left-radius: 4px;
 }
 .ochat-bubble.assistant.refused {
   background: var(--warn-bg);
   border-color: transparent;
   color: var(--warn);
 }
-.ochat-pages { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-.ochat-input-box {
-  padding: 10px 12px;
+.ochat-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.ochat-page-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-glow);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ochat-page-pill:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+.ochat-foot {
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--line);
+  background: var(--panel);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  background: var(--panel);
+  gap: 7px;
   flex: none;
 }
-.ochat-input-box .textarea { min-height: 54px; font-size: 12.5px; padding: 6px 10px; }
-.ochat-input-box .btn { align-self: flex-end; }
+.ochat-quick-row {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ochat-quick-row button {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ochat-quick-row button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ochat-composer {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ochat-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ochat-scope-bar {
+  display: flex;
+  gap: 5px;
+}
+.ochat-scope-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ochat-scope-pill.active {
+  border-color: var(--accent-glow);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ochat-composer textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 0;
+}
+.ochat-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ochat-hint-txt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.ochat-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.ochat-clear-btn:hover {
+  color: var(--text);
+}
 
 .outline-bar {
   display: flex;

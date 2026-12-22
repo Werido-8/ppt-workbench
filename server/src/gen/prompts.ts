@@ -1,6 +1,6 @@
 import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import type { Brief } from '../db';
-import { getScenario, skillInstructions } from '../registry';
+import { getScenario, getTemplate, skillInstructions } from '../registry';
 
 export const LAYOUT_GUIDE = LAYOUT_IDS.map((id) => `- ${id}（${LAYOUT_INFO[id].name}）：${LAYOUT_INFO[id].use}`).join('\n');
 
@@ -30,6 +30,7 @@ export const SLIDE_SCHEMA = `每页 JSON 结构：
 
 export function briefText(b: Brief): string {
   const sc = getScenario(b.scenario);
+  const tpl = b.templateId ? getTemplate(b.templateId) : null;
   const t = b.topic?.trim();
   const isCmd = !t || /^(请)?(帮我|替我|给我)?(生成|制作|做|写|整理|设计)|的?\s*ppt(吧|呀|啊)?[。！!？?]?$/i.test(t);
   return [
@@ -37,6 +38,7 @@ export function briefText(b: Brief): string {
       ? `主题：${t ? `（用户原始输入「${t}」为口语指令，请自主提炼正式首页大标题）` : '（未指定，请根据内容要求与参考资料自主提炼正式首页大标题）'}`
       : `主题：${t}`,
     sc ? `场景：${sc.name}（${sc.description}）` : '',
+    tpl ? `已选 PPT 模板：${tpl.name}（平台已绑定该模板及视觉素材，无需再向用户索要模板）` : b.styleDescription ? `视觉风格要求：${b.styleDescription}` : '',
     b.purpose ? `用途/目标：${b.purpose}` : '',
     b.audience ? `目标受众：${b.audience}` : '',
     b.requirements ? `内容要求：\n${b.requirements}` : '',

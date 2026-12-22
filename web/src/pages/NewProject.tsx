@@ -415,13 +415,16 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const styleFileRef = useRef<HTMLInputElement>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  // Step 3 一屏联动与大纲互动助手状态
+  // Step 3 一屏联动与 AI 大纲助手状态
   const [leftTab, setLeftTab] = useState<'progress' | 'chat'>('progress');
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [highlightPages, setHighlightPages] = useState<number[]>([]);
   const [chatMsgs, setChatMsgs] = useState<{ role: 'user' | 'assistant'; text: string; refused?: boolean; updatedPages?: number[] }[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
+  const [dismissedQs, setDismissedQs] = useState<number[]>([]);
+  const [pendingOpen, setPendingOpen] = useState(true);
+  const [focusCurrentSlide, setFocusCurrentSlide] = useState(false);
   const [dbLog, setDbLog] = useState<GenLogEntry[]>([]);
   const [showRawStream, setShowRawStream] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -648,8 +651,13 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   };
 
   const sendOutlineChat = async (textOverride?: string) => {
-    const msg = (textOverride ?? chatInput).trim();
-    if (!pid || !msg || chatBusy) return;
+    const raw = (textOverride ?? chatInput).trim();
+    if (!pid || !raw || chatBusy) return;
+    const focusedTitle = outline?.slides[activeSlideIdx]?.title;
+    const msg =
+      focusCurrentSlide && !textOverride && outline && !/第\s*\d+\s*页/.test(raw)
+        ? `（针对第 ${activeSlideIdx + 1} 页「${focusedTitle || '当前页'}」）${raw}`
+        : raw;
     if (busy) await abortGeneration();
     setChatBusy(true);
     setChatMsgs((m) => [...m, { role: 'user', text: msg }]);
@@ -697,6 +705,42 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const pendingQuestions = useMemo(
     () => extractPendingQuestions(log.find((l) => l.stage === 'understand')?.detail),
     [log],
+  );
+  const activePending = useMemo(
+    () => pendingQuestions.map((q, idx) => ({ idx, text: q })).filter((x) => !dismissedQs.includes(x.idx)),
+    [pendingQuestions, dismissedQs],
+  );
+  const currentOutlineSlide = outline?.slides[Math.min(activeSlideIdx, (outline?.slides.length ?? 1) - 1)];
+  const outlineQuickActions = useMemo(
+    () => [
+      {
+        icon: 'type' as const,
+        title: '结论式标题',
+        desc: '将各页标题润色为结论先行',
+        prompt: '把所有页面标题润色为结论先行的专业汇报句式，保持字数精炼',
+      },
+      {
+        icon: 'sparkles' as const,
+        title: outline ? `深化第 ${activeSlideIdx + 1} 页` : '丰富论证细节',
+        desc: currentOutlineSlide?.title ? `扩展「${currentOutlineSlide.title.slice(0, 10)}…」` : '充实要点与业务价值',
+        prompt: outline
+          ? `请重点深化第 ${activeSlideIdx + 1} 页「${currentOutlineSlide?.title || ''}」的要点结构与具体阐述`
+          : '请丰富每页的核心要点与逻辑衔接',
+      },
+      {
+        icon: 'layers' as const,
+        title: '对比与图谱版式',
+        desc: '增加双栏对比与流程/卡片页',
+        prompt: '减少纯列表页，适当调整为双栏对比、流程步骤和架构卡片版式，提升视觉丰富度',
+      },
+      {
+        icon: 'sliders' as const,
+        title: '精简至 8 页',
+        desc: '合并冗余页，聚焦核心主线',
+        prompt: '保持核心汇报主线不变，将整份大纲结构精简至 8 页左右',
+      },
+    ],
+    [outline, activeSlideIdx, currentOutlineSlide?.title],
   );
   const runningOutlineStage = [...log].reverse().find((l) => l.status === 'running');
   const runningDeckStage = [...deckLog].reverse().find((l) => l.status === 'running');
@@ -1070,103 +1114,242 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
             <div className="gen-left-tabs">
               <button type="button" className={leftTab === 'chat' ? 'active' : ''} onClick={() => setLeftTab('chat')}>
                 <Icon name="sparkles" size={14} />
-                互动调大纲
-                {pendingQuestions.length > 0 && outline ? <span className="gen-tab-dot" title="有待补充问题" /> : null}
+                AI 大纲助手
+                {activePending.length > 0 && outline ? (
+                  <span className="gen-tab-badge" title="有待补充建议">{activePending.length}</span>
+                ) : null}
               </button>
               <button type="button" className={leftTab === 'progress' ? 'active' : ''} onClick={() => setLeftTab('progress')}>
                 <Icon name="workflow" size={14} />
-                生成进度
+                执行步骤
               </button>
             </div>
 
             {leftTab === 'progress' ? (
               <div className="gen-left-scroll">
                 {log.length ? <Timeline log={log} /> : <div className="muted small">{busy ? '启动中…' : '尚未生成'}</div>}
-                {pendingQuestions.length > 0 ? (
+                {activePending.length > 0 ? (
                   <div className="gen-pending-hint">
-                    <div className="small" style={{ fontWeight: 600 }}>阶段一梳理了 {pendingQuestions.length} 项待确认点</div>
+                    <div className="small" style={{ fontWeight: 600 }}>阶段一梳理了 {activePending.length} 项待确认建议</div>
                     <button type="button" className="btn sm primary" onClick={() => setLeftTab('chat')}>
                       <Icon name="sparkles" size={12} />
-                      回复补充并调整大纲
+                      前往 AI 大纲助手处理
                     </button>
                   </div>
                 ) : null}
               </div>
             ) : (
               <div className="ochat-pane">
-                <div className="ochat-guard">
-                  <Icon name="shieldCheck" size={13} />
-                  <span>仅限围绕《{brief.topic || '当前演示'}》及 PPT 大纲沟通</span>
-                </div>
-                {pendingQuestions.length > 0 && chatMsgs.length === 0 ? (
-                  <div className="ochat-pending">
-                    <div className="ochat-pending-h">点击快速回复阶段一待确认项：</div>
-                    {pendingQuestions.map((q, idx) => (
+                <div className="ochat-scroll">
+                  {activePending.length > 0 ? (
+                    <div className="ochat-clarify-wrap">
                       <button
-                        key={idx}
                         type="button"
-                        className="ochat-q-chip"
-                        onClick={() => {
-                          setChatInput(`补充说明「${q.split('：')[0]}」：`);
-                          requestAnimationFrame(() => chatInputRef.current?.focus());
-                        }}
+                        className="ochat-clarify-toggle"
+                        onClick={() => setPendingOpen((v) => !v)}
                       >
-                        {q}
+                        <span className="ochat-clarify-title">
+                          <span className="ochat-clarify-dot" />
+                          <span>待补充信息（{activePending.length}）</span>
+                        </span>
+                        <span className="small faint">{pendingOpen ? '收起 ▴' : '展开 ▾'}</span>
                       </button>
-                    ))}
-                  </div>
-                ) : null}
-                <div className="ochat-msgs">
+                      {pendingOpen ? (
+                        <div className="ochat-clarify-list">
+                          {activePending.map(({ idx, text }) => {
+                            const splitIdx = text.indexOf('：');
+                            const qTitle = splitIdx > 0 ? text.slice(0, splitIdx) : `确认项 ${idx + 1}`;
+                            const qBody = splitIdx > 0 ? text.slice(splitIdx + 1) : text;
+                            return (
+                              <div key={idx} className="ochat-clarify-card">
+                                <div className="ochat-clarify-head">
+                                  <span className="ochat-clarify-tag">{qTitle}</span>
+                                  <button
+                                    type="button"
+                                    className="ochat-clarify-dismiss"
+                                    title="忽略该建议"
+                                    onClick={() => setDismissedQs((d) => [...d, idx])}
+                                  >
+                                    <Icon name="x" size={11} />
+                                  </button>
+                                </div>
+                                <div className="ochat-clarify-body">{qBody}</div>
+                                <div className="ochat-clarify-acts">
+                                  <button
+                                    type="button"
+                                    className="btn sm"
+                                    disabled={chatBusy}
+                                    onClick={() => {
+                                      setDismissedQs((d) => [...d, idx]);
+                                      void sendOutlineChat(`关于「${qTitle}」，请按现有资料合理定位即可，无需额外补充真实数据`);
+                                    }}
+                                  >
+                                    按现状继续
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn sm primary"
+                                    onClick={() => {
+                                      setChatInput(`补充「${qTitle}」：`);
+                                      requestAnimationFrame(() => chatInputRef.current?.focus());
+                                    }}
+                                  >
+                                    补充说明
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {chatMsgs.length === 0 ? (
-                    <div className="ochat-empty">
-                      可补充汇报受众、核心指标或直接下达修改指令，例如：<br />
-                      “把第 3 页拆成对比结构，整体缩减到 8 页”
+                    <div className="ochat-hero">
+                      <div className="ochat-hero-head">
+                        <span className="ochat-hero-ico"><Icon name="sparkles" size={16} /></span>
+                        <div>
+                          <b>AI 大纲精修助手</b>
+                          <div className="small muted">一句话增删页面、切换版式或精简扩写</div>
+                        </div>
+                      </div>
+                      <div className="ochat-action-grid">
+                        {outlineQuickActions.map((act) => (
+                          <button
+                            key={act.title}
+                            type="button"
+                            className="ochat-action-card"
+                            disabled={chatBusy}
+                            onClick={() => void sendOutlineChat(act.prompt)}
+                          >
+                            <span className="ochat-action-ico"><Icon name={act.icon} size={14} /></span>
+                            <div className="ochat-action-txt">
+                              <b>{act.title}</b>
+                              <span>{act.desc}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   ) : (
-                    chatMsgs.map((m, idx) => (
-                      <div key={idx} className={`ochat-bubble ${m.role} ${m.refused ? 'refused' : ''}`}>
-                        <div>{m.text}</div>
-                        {m.updatedPages?.length ? (
-                          <div className="ochat-pages">
-                            {m.updatedPages.map((pg) => (
-                              <button key={pg} type="button" className="tag brand" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setActiveSlideIdx(Math.max(0, pg - 1))}>
-                                定位第 {pg} 页
-                              </button>
-                            ))}
+                    <div className="ochat-msgs">
+                      {chatMsgs.map((m, idx) => (
+                        <div key={idx} className={`msg-row ${m.role === 'user' ? 'user' : 'ai'}`}>
+                          {m.role !== 'user' ? <span className="ai-avatar">✦</span> : null}
+                          <div className={`ochat-bubble ${m.role} ${m.refused ? 'refused' : ''}`}>
+                            <div>{m.text}</div>
+                            {m.updatedPages?.length ? (
+                              <div className="ochat-pages">
+                                {m.updatedPages.map((pg) => (
+                                  <button
+                                    key={pg}
+                                    type="button"
+                                    className="ochat-page-pill"
+                                    onClick={() => setActiveSlideIdx(Math.max(0, pg - 1))}
+                                  >
+                                    已更新第 {pg} 页 →
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null}
                           </div>
-                        ) : null}
-                      </div>
-                    ))
+                        </div>
+                      ))}
+                      {chatBusy ? (
+                        <div className="msg-row ai">
+                          <span className="ai-avatar">✦</span>
+                          <div className="ochat-bubble assistant ai-thinking">
+                            <span className="ai-dots"><i /><i /><i /></span>
+                            <span>正在精修大纲结构…</span>
+                          </div>
+                        </div>
+                      ) : null}
+                      <div ref={chatEndRef} />
+                    </div>
                   )}
-                  {chatBusy ? <div className="ochat-bubble assistant">正在根据你的要求精修大纲…</div> : null}
-                  <div ref={chatEndRef} />
                 </div>
-                <div className="ochat-input-box">
-                  <textarea
-                    ref={chatInputRef}
-                    className="textarea"
-                    rows={2}
-                    placeholder={
-                      outline
-                        ? '回复待确认问题，或输入对当前 PPT 大纲的修改要求…'
-                        : busy
-                          ? '可输入补充信息或回复待确认项（发送将中断当前重算并应用你的补充）…'
-                          : '补充需求、粘贴资料正文或发送要求以生成大纲…'
-                    }
-                    disabled={chatBusy}
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void sendOutlineChat();
+
+                <div className="ochat-foot">
+                  {chatMsgs.length > 0 ? (
+                    <div className="ochat-quick-row">
+                      {outlineQuickActions.slice(0, 3).map((act) => (
+                        <button key={act.title} type="button" disabled={chatBusy} onClick={() => void sendOutlineChat(act.prompt)}>
+                          ✦ {act.title}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="ochat-composer">
+                    {outline ? (
+                      <div className="ochat-scope-bar">
+                        <button
+                          type="button"
+                          className={`ochat-scope-pill ${!focusCurrentSlide ? 'active' : ''}`}
+                          onClick={() => setFocusCurrentSlide(false)}
+                        >
+                          全局大纲 ({outline.slides.length} 页)
+                        </button>
+                        <button
+                          type="button"
+                          className={`ochat-scope-pill ${focusCurrentSlide ? 'active' : ''}`}
+                          onClick={() => setFocusCurrentSlide(true)}
+                          title={currentOutlineSlide?.title || ''}
+                        >
+                          聚焦第 {activeSlideIdx + 1} 页
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <textarea
+                      ref={chatInputRef}
+                      rows={2}
+                      placeholder={
+                        outline
+                          ? focusCurrentSlide
+                            ? `输入对第 ${activeSlideIdx + 1} 页的修改要求…`
+                            : '告诉 AI 如何调整大纲，如“第 3 页拆成对比页”“删减到 8 页”…'
+                          : busy
+                            ? '可在此补充背景要求（发送将按新要求重算大纲）…'
+                            : '补充汇报受众、核心要点或调整指令…'
                       }
-                    }}
-                  />
-                  <button type="button" className="btn primary sm" disabled={chatBusy || !chatInput.trim()} onClick={() => void sendOutlineChat()}>
-                    <Icon name="arrowRight" size={13} />
-                    {chatBusy ? '处理中…' : outline ? '发送调整' : busy ? '补充并重算' : '补充并生成'}
-                  </button>
+                      disabled={chatBusy}
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void sendOutlineChat();
+                        }
+                      }}
+                    />
+
+                    <div className="ochat-composer-foot">
+                      <span className="ochat-hint-txt">
+                        <Icon name="shieldCheck" size={11} />
+                        {chatMsgs.length > 0 ? (
+                          <button type="button" className="ochat-clear-btn" onClick={() => setChatMsgs([])}>
+                            清空对话
+                          </button>
+                        ) : (
+                          <span>仅围绕当前演示大纲对话</span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="ai-send-btn"
+                        disabled={chatBusy || !chatInput.trim()}
+                        onClick={() => void sendOutlineChat()}
+                        title={outline ? '发送指令 (Enter)' : '补充并生成'}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="12" y1="19" x2="12" y2="5" />
+                          <polyline points="5 12 12 5 19 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
