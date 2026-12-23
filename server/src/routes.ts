@@ -35,6 +35,7 @@ import {
   splitBalancedSlides,
 } from './gen/htmlSlideCanvas';
 import { cancelCanvasJob, followCanvasJob, isCanvasRunning, listCanvasTasks, newCanvasUserMsg, startCanvasJob, unfollowCanvasJob, type CanvasEvent } from './gen/canvasJobs';
+import { listAiImageUrls } from './gen/aiImageSlots';
 import { buildShareVeil } from './gen/shareVeil';
 import { renderSharePasscodePage, renderSharePresentationPage, shareUsesAsset } from './gen/sharePage';
 
@@ -1362,6 +1363,9 @@ export async function registerRoutes(app: FastifyInstance) {
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
     const [head, imageBase64] = b.data.image.split(',');
+    const slideHtml = splitBalancedSlides(p.htmlDeck?.html ?? '')[b.data.pageNumber - 1] ?? '';
+    const aiImages = listAiImageUrls(slideHtml);
+    const ownImages = new Set(slideHtml.match(/\/assets\/[\w-]+\/[\w.-]+/g) ?? []).size - aiImages.length;
     const ac = new AbortController();
     reply.raw.on('close', () => {
       if (!reply.raw.writableEnded) ac.abort();
@@ -1375,6 +1379,7 @@ export async function registerRoutes(app: FastifyInstance) {
         deckTitle: p.htmlDeck?.title || p.title,
         knownIssues: b.data.knownIssues,
         elements: b.data.elements,
+        imageNote: `本页图片：AI 生成的 ${aiImages.length} 张${ownImages > 0 ? `，用户提供的 ${ownImages} 张（不能换）` : ''}。`,
         signal: ac.signal,
       });
     } catch (e) {

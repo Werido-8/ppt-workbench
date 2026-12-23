@@ -253,6 +253,7 @@ describe('Skill 摘要', () => {
     // 绘制页面不带评审与排版类 Skill，避免限制设计；评审照常使用
     expect(buildSlideSystemPrompt({ maxImages: 0 })).not.toMatch(/引线|眯眼|模板感/);
     for (const x of ['汇报页面设计评审', '参考驱动的可编辑 PPTX', '管理层通俗化与准确性把关']) expect(canvasSkillBlock('review')).toContain(x);
+    expect(canvasSkillBlock('review')).toContain('“赋能、引领、智慧”这类汇报常用词可以用');
     expect(canvasSkillBlock('outline')).toContain('visual');
     expect(skillDoc('slide-design-review')).toContain('眯眼看整页');
   });

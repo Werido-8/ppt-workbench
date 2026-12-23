@@ -6197,8 +6197,8 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .hc-rv-list li { --sev: #2563eb; position: relative; display: flex; align-items: flex-start; border-radius: 10px; }
 .hc-rv-list li.high { --sev: #dc2626; }
 .hc-rv-list li.medium { --sev: #d97706; }
-.hc-rv-list li.redesign, .hc-rv-list li.restyle, .hc-rv-list li.polish { --sev: #0f766e; }
-.hc-rv-list li.redesign .hc-rv-title em, .hc-rv-list li.restyle .hc-rv-title em, .hc-rv-list li.polish .hc-rv-title em { color: var(--sev); }
+.hc-rv-list li.redesign, .hc-rv-list li.restyle, .hc-rv-list li.polish, .hc-rv-list li.image { --sev: #0f766e; }
+.hc-rv-list li.redesign .hc-rv-title em, .hc-rv-list li.restyle .hc-rv-title em, .hc-rv-list li.polish .hc-rv-title em, .hc-rv-list li.image .hc-rv-title em { color: var(--sev); }
 .hc-rv-list li.hc-rv-group { padding: 10px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); background: none; }
 .hc-rv-list li.hc-rv-group:not(:first-child) { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); border-radius: 0; }
 .hc-rv-missing { margin: 0 20px 8px; font-size: 12px; color: var(--muted); }
@@ -6998,7 +6998,8 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 
 /* 首页一屏画廊（零纵向滚动）+ 左右切换箭头 + 抽象无数字胶囊滑块分页器 */
 .home-stage {
-  height: calc(100vh - 52px);
+  /* 窗口很矮时由外层滚动，不把画廊压没 */
+  height: max(calc(100vh - 52px), 650px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -7019,6 +7020,10 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 }
 .home-stage .home-kicker {
   margin-bottom: 6px !important;
+}
+/* 窗口偏矮时收起小标签，把高度让给第二行卡片 */
+@media (max-height: 899px) {
+  .home-stage .home-kicker { display: none; }
 }
 .home-stage .home-title {
   font-size: clamp(22px, 2.2vw, 30px) !important;
@@ -7055,7 +7060,7 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   padding: 9px 12px;
 }
 .gallery-grid.gallery-paged .ghost-add-card {
-  min-height: 210px;
+  min-height: 0;
   height: 100%;
   padding: 16px;
 }

@@ -11,6 +11,7 @@ import { chatJson, getLlm, type ImagePart, type LlmClient, type LlmUsage } from 
 import { getTemplate } from '../registry';
 import { extractExplicitPageCount } from './prompts';
 import { mergeUsages } from '../llmPricing';
+import { explainModelError } from '@pptw/core';
 import { extractSlidePalette, hydrateAiImageSlots, imageFailureNotice, listAiImageUrls } from './aiImageSlots';
 import {
   briefForCanvas,
@@ -449,6 +450,8 @@ ${css ? `\n本页相关样式：\n<style>\n${css}\n</style>` : ''}
 
 /** 前端拼修改要求时，美化方案放在这个标记后面 */
 const PLAN_MARK = '【美化方案】';
+/** 用户勾选了评审里的换图建议，本次要生成 1 张新图 */
+const IMAGE_MARK = '【重新配图】';
 
 const TRUNCATED_MSG = '模型输出达到长度上限，返回内容不完整';
 /** 整套修改时同时进行的页数 */
@@ -583,7 +586,7 @@ export async function generateHtmlCanvasSlides(opts: {
   prevMessages?: HtmlCanvasMessage[];
   prevSlideCount?: number;
   currentSlideIndex?: number;
-  /** 明确指定只重绘某一页（如按评审意见修复），跳过关键词意图识别，且不新增配图 */
+  /** 明确指定只重绘某一页（如按评审意见修复），跳过关键词意图识别；只有勾选了换图才生图 */
   fixPage?: number;
   /** 明确指定重做某一页，可以配图 */
   editPage?: number;
@@ -724,7 +727,11 @@ export async function generateHtmlCanvasSlides(opts: {
   const deckAiImages = listAiImageUrls(existingSlides.join('\n')).length;
   const turnMode = intent.mode === 'append' ? 'append' : intent.mode === 'full' || intent.mode === 'deck' ? 'full' : 'replace';
   const requestedPages = extractExplicitPageCount(opts.prompt);
-  const imageBudget = fixing || !resolveImageModel()
+  const newImage = fixing && opts.prompt.includes(IMAGE_MARK);
+  if (newImage && !resolveImageModel()) throw new Error('没有可用的生图模型，无法重新配图。请在「模型与流程」里配置，或取消勾选换图这一条');
+  const imageBudget = newImage
+    ? 1
+    : fixing || !resolveImageModel()
     ? 0
     : prevCount === 0
       ? wantsNoImages(opts.prompt)
@@ -783,6 +790,7 @@ export async function generateHtmlCanvasSlides(opts: {
 
   if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
     userParts.push(replacePagePrompt(intent.pageNumber, prevCount, existingSlides[intent.pageNumber - 1] ?? '', opts.currentHeadCss, fixing && opts.prompt.includes(PLAN_MARK)));
+    if (newImage) userParts.push(`【重新配图】这一条要用 1 个 data-ai-image 占位块完成：放在指定位置，并删掉被替换的旧图片或图形，不要新旧并存；data-prompt 按这一条描述的画面来写。其余图片原样保留。`);
     if (shot) userParts.push(`随附第 ${intent.pageNumber} 页现在的效果图，用来看清画面问题；文字内容以 HTML 为准。`);
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
@@ -853,11 +861,20 @@ export async function generateHtmlCanvasSlides(opts: {
     slides: rawSlides,
     maxImages: turnMode === 'full' ? Math.min(imageBudget, imageQuotaForPages(rawSlides.length)) : imageBudget,
     headCss: [opts.currentHeadCss, newParsed.headCss].filter(Boolean).join('\n'),
-    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, existingSlides, opts.prompt) : [],
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(
+      opts.project,
+      // 换图时不参考本页那张不满意的旧图，只跟其他页保持一致
+      newImage ? existingSlides.filter((_, i) => i !== opts.fixPage! - 1) : existingSlides,
+      opts.prompt,
+    ) : [],
     signal: opts.signal,
     onProgress: (text) => opts.onChunk?.({ kind: 'status', text }),
   });
   opts.signal?.throwIfAborted();
+  // 换图失败时不能拿图标顶替原来的图，整页保留原样
+  if (newImage && !hydrated.generated) {
+    throw new Error(`新图没有生成成功，已保留原来的页面${hydrated.error ? `（${explainModelError(hydrated.error)?.title ?? hydrated.error.slice(0, 160)}）` : ''}，可以重试`);
+  }
   const newSlides = hydrated.slides;
   notice = [notice, imageFailureNotice(hydrated)].filter(Boolean).join('') || undefined;
   usage = mergeUsages([usage, ...hydrated.usages]);

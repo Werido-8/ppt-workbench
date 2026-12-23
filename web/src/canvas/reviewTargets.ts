@@ -52,7 +52,7 @@ export function collectReviewTargets(slide: HTMLElement): ReviewTarget[] {
 
     if (tag === 'img' || tag === 'svg') {
       // 铺满整页的是背景，不作为可指认对象
-      if (area > 0.0008 && area < 0.85) found.push({ kind: tag === 'img' ? '图片' : '图形', text: (el.getAttribute('alt') ?? '').slice(0, 24), box: toBox(rect) });
+      if (area > 0.0008 && area < 0.85) found.push({ kind: tag === 'img' ? '图片' : '图形', text: `${/\/ai-[\w-]+\.\w+$/.test(el.getAttribute('src') ?? '') ? 'AI配图 ' : ''}${el.getAttribute('alt') ?? ''}`.trim().slice(0, 24), box: toBox(rect) });
       continue;
     }
     const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim());

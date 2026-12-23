@@ -26,9 +26,9 @@ export interface PageReview {
 type Issue = SlideReview['issues'][number];
 
 /** 美化建议：页面没有错，但可以更好看 */
-export const isUpgrade = (x: { severity: string }) => x.severity === 'redesign' || x.severity === 'restyle' || x.severity === 'polish';
+export const isUpgrade = (x: { severity: string }) => x.severity === 'redesign' || x.severity === 'restyle' || x.severity === 'polish' || x.severity === 'image';
 
-/** 默认勾选明显的问题，加上一项不改变版式的美化；换构图改动大，留给用户决定 */
+/** 默认勾选明显的问题，加上一项不改变版式的美化；换构图改动大、换图要另外花钱，留给用户决定 */
 export function defaultPicks(issues: Issue[]): number[] {
   const look = issues.findIndex((x) => x.severity === 'restyle');
   const pick = look >= 0 ? look : issues.findIndex((x) => x.severity === 'polish');
@@ -42,25 +42,28 @@ export function togglePick(issues: Issue[], picked: number[], i: number, on: boo
   return [...picked.filter((n) => n !== i && issues[n].severity !== rival), i];
 }
 
-/** 把勾选的意见拼成修改要求；开头一句用于识别和重试，【美化方案】标记后端会用到 */
+/** 把勾选的意见拼成修改要求；开头一句用于识别和重试，【美化方案】【重新配图】标记后端会用到 */
 export function buildFixPrompt(page: number, list: Issue[]): string {
   const line = (x: Issue, i: number) => `${i + 1}. ${x.title}：${x.fix}`;
   const plan = list.find((x) => x.severity === 'redesign' || x.severity === 'restyle');
   const polish = list.filter((x) => x.severity === 'polish');
+  const image = list.find((x) => x.severity === 'image');
+  const kept = image ? '其余图片' : '已有图片';
   const problems = list.filter((x) => !isUpgrade(x));
   const redesign = plan?.severity === 'redesign';
   return [
     `第 ${page} 页按评审意见修改：`,
     plan ? `【美化方案】${plan.title}\n${plan.fix}${plan.detail ? `\n改完要达到的效果：${plan.detail}` : ''}` : '',
     polish.length ? `【局部提升】\n${polish.map(line).join('\n')}` : '',
+    image ? `【重新配图】${image.title}\n${image.fix}` : '',
     problems.length
       ? `${redesign ? '【新版里要避免的问题】' : '【需要修正】'}\n${problems.map((x, i) => (redesign ? `${i + 1}. ${x.title}${x.detail ? `：${x.detail}` : ''}` : line(x, i))).join('\n')}`
       : '',
     redesign
-      ? '按上面的方案整页重新构图，不沿用原来的排列；文字、数据、页眉页脚、主色和已有图片保留。'
+      ? `按上面的方案整页重新构图，不沿用原来的排列；文字、数据、页眉页脚、主色和${kept}保留。`
       : plan
-        ? '版式骨架保留，大小、留白、底色和层次按方案调整到位；文字、数据、页眉页脚和已有图片保留。'
-        : polish.length
+        ? `版式骨架保留，大小、留白、底色和层次按方案调整到位；文字、数据、页眉页脚和${kept}保留。`
+        : polish.length || image
           ? '以上每条都要改到位；没提到的文字、数据和图片保持不变。'
           : '只做以上修改，其余内容、图片和整体风格保持不变。',
   ]
@@ -68,7 +71,7 @@ export function buildFixPrompt(page: number, list: Issue[]): string {
     .join('\n');
 }
 
-const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节', redesign: '重新构图', restyle: '整体美化', polish: '局部提升' } as const;
+const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节', redesign: '重新构图', restyle: '整体美化', polish: '局部提升', image: '重新配图' } as const;
 
 const CHECKS: [IconName, string][] = [
   ['layers', '重点与层级'],
@@ -228,7 +231,7 @@ export function ReviewPanel(p: {
             {p.fixing ? <Icon name="loader" size={14} /> : null}
             {p.fixing ? '正在修改…' : r.picked.length ? `修改所选 ${r.picked.length} 处` : '请先勾选要改的内容'}
           </button>
-          <p>只重画这一页，不新增配图，改后可以撤销。</p>
+          <p>{r.picked.some((i) => issues[i]?.severity === 'image') ? '会重画这一页并生成 1 张新图，生图另计费用，改后可以撤销。' : '只重画这一页，不新增配图，改后可以撤销。'}</p>
         </div>
       ) : null}
     </div>

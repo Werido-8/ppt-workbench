@@ -357,6 +357,20 @@ export const ProjectCover = React.memo(function ProjectCover({
   );
 });
 
+const GALLERY_GAP = 14;
+/** 收起时输入区的固定高度（与 .composer-slot 的 min-height 一致） */
+const COMPOSER_SLOT_H = 150;
+
+/** 按画廊实际剩余的宽高决定几列几行：优先 3 列大卡片，放不下两行就多排一列，保证卡片不被底部遮住 */
+export function fitGallery(width: number, height: number, metaHeight: number): { cols: number; rows: number } {
+  const options = [3, 4, 5]
+    .map((cols) => ({ cols, w: (width - GALLERY_GAP * (cols - 1)) / cols }))
+    .filter((o) => o.cols === 3 || o.w >= 205)
+    .map(({ cols, w }) => ({ cols, rows: Math.min(3, Math.floor((height + GALLERY_GAP) / ((w * 9) / 16 + metaHeight + 2 + GALLERY_GAP))) }));
+  const hit = options.find((o) => o.rows >= 2) ?? options.find((o) => o.rows === 1) ?? options[options.length - 1];
+  return { cols: hit.cols, rows: Math.max(1, hit.rows) };
+}
+
 const REST_HINTS = ['想做一份什么演示？', '写一句主题，剩下的交给 AI', '也可以把文档或参考图拖进来', '从下面选个场景，填空就能开始'];
 
 /** 收起状态下轮换的提示语 */
@@ -483,12 +497,24 @@ export function Home() {
   const closeCardMenu = React.useCallback(() => setCardMenu(null), []);
   const [galleryPage, setGalleryPage] = useState(0);
   const [pageDir, setPageDir] = useState<'next' | 'prev'>('next');
-  const [pageSize, setPageSize] = useState<number>(() => (typeof window !== 'undefined' && window.innerHeight < 840 ? 3 : 6));
+  const galleryRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState({ cols: 3, rows: 1 });
+  const pageSize = fit.cols * fit.rows;
 
-  useEffect(() => {
-    const onResize = () => setPageSize(window.innerHeight < 840 ? 3 : 6);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+  React.useLayoutEffect(() => {
+    const el = galleryRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (!el.clientWidth) return;
+      // 输入长文字时输入框会变高，这部分不算，避免边打字边重排卡片
+      const grown = Math.max(0, (document.querySelector<HTMLElement>('.composer-slot')?.offsetHeight ?? 0) - COMPOSER_SLOT_H);
+      const next = fitGallery(el.clientWidth, el.clientHeight + grown, el.querySelector<HTMLElement>('.deck-meta')?.offsetHeight ?? 62);
+      setFit((cur) => (cur.cols === next.cols && cur.rows === next.rows ? cur : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1711,7 +1737,7 @@ export function Home() {
         </div>
       ) : null}
 
-      <div className="gallery-carousel-wrap">
+      <div className="gallery-carousel-wrap" ref={galleryRef}>
         {totalPages > 1 ? (
           <button
             type="button"
@@ -1725,7 +1751,7 @@ export function Home() {
           </button>
         ) : null}
 
-        <div key={`${safePage}-${pageSize}`} className={`gallery-grid gallery-paged dir-${pageDir}`}>
+        <div key={`${safePage}-${pageSize}`} className={`gallery-grid gallery-paged dir-${pageDir}`} style={{ gridTemplateColumns: `repeat(${fit.cols}, minmax(0, 1fr))` }}>
           {pageSlots.map((slot) => {
             if (slot.kind === 'add') {
               return (
@@ -1826,7 +1852,7 @@ export function Home() {
                   <div className="deck-meta-text">
                     <div className="deck-meta-name">{p.title}</div>
                     <div className="deck-meta-sub">
-                      {isCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
+                      {isCanvas ? '' : `${tplName} · `}更新于 {fmtTime(p.updatedAt)}
                     </div>
                   </div>
                   <span className={`tag ${isCanvas ? (canvasLabel.endsWith('可重试') ? 'warn' : 'brand') : stTone}`}>{isCanvas ? canvasLabel : stLabel}</span>

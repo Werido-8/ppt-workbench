@@ -188,7 +188,7 @@ export interface Pipeline {
 export interface SlideReview {
   summary: string;
   /** 美化建议在前：redesign 换构图、restyle 保留版式整体调整、polish 局部提升；其余是问题 */
-  issues: { severity: 'high' | 'medium' | 'low' | 'redesign' | 'restyle' | 'polish'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
+  issues: { severity: 'high' | 'medium' | 'low' | 'redesign' | 'restyle' | 'polish' | 'image'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
   /** 有一部分没生成成功 */
   missing?: 'design' | 'check';
 }

@@ -333,3 +333,45 @@ describe('画布接口：自动配图端到端', () => {
     expect(o.slides[0]).toMatchObject({ visual: 'v', takeaway: 'k' });
   });
 });
+
+describe('评审建议换图', () => {
+  const old = (pid: string) => slide(1, `<img src="/assets/${pid}/ai-a_old.png"><img src="/assets/${pid}/a_logo.png">`);
+
+  it('能生图时才给换图建议，并说明哪些图是用户提供的', async () => {
+    const pid = await newProject();
+    await app.inject({ method: 'PATCH', url: `/api/projects/${pid}/canvas`, payload: { html: old(pid), slideCount: 1 } });
+    textReply = JSON.stringify({
+      sawImage: true, summary: 's', issues: [], look: 'l',
+      plan: { kind: 'restyle', title: '方案', detail: 'd', fix: 'f' }, polish: [],
+      image: { title: '换成厂站主控室', detail: '丝带和内容无关', fix: '画一座厂站' },
+    });
+    const review = async () => (await app.inject({ method: 'POST', url: `/api/projects/${pid}/canvas/review`, payload: { image: 'data:image/png;base64,iVBORw0KGgo=', pageNumber: 1, total: 1 } })).json().review;
+    expect((await review()).issues.map((x: { severity: string }) => x.severity)).toEqual(['restyle', 'image']);
+    textReply = textReply.replace(/"image":\{.*?\}/, '"image":null');
+    expect((await review()).issues.map((x: { severity: string }) => x.severity)).toEqual(['restyle']);
+  });
+
+  it('勾选换图才生成 1 张；没勾选不生图；失败时保留原页', async () => {
+    const pid = await newProject();
+    const html = old(pid);
+    const run = (prompt: string) => generate(pid, { prompt, currentHtml: html, currentSlide: 0, fixPage: 1 });
+    textReply = slide(1, slot('illustration'));
+    const ok = await run('第 1 页按评审意见修改：\n【重新配图】换成厂站\n画一座厂站');
+    expect(imageCalls).toHaveLength(1);
+    expect(lastText.system).toContain('AI 配图占位');
+    expect(lastText.user).toContain('不要新旧并存');
+    expect(ok.deck.htmlDeck?.html ?? ok.deck.html).toMatch(/ai-a_(?!old)/);
+
+    await run('第 1 页按评审意见修改：\n【需要修正】\n1. 标题小：放大');
+    expect(imageCalls).toHaveLength(0);
+
+    imageFails = true;
+    try {
+      const bad = await run('第 1 页按评审意见修改：\n【重新配图】换成厂站\n画一座厂站');
+      expect(bad.deck).toBeUndefined();
+      expect(JSON.stringify(bad.events)).toContain('已保留原来的页面');
+    } finally {
+      imageFails = false;
+    }
+  });
+});
