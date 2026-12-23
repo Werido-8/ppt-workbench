@@ -3,6 +3,7 @@
  * 模型只输出 <div data-ai-image ...> 占位块，本模块在文本完成后并发生图并替换为普通 <img>，
  * 单张失败、超时、超额或未配置生图模型时降级为渐变图标块或直接移除，绝不留下破图或空框。
  */
+import { explainModelError } from '@pptw/core';
 import type { LlmUsage } from '../llm';
 import { generateProjectImage, IMAGE_ASPECT_RATIOS, type GeneratedImageAsset, type ImageAspectRatio, type ImageKind } from './imageGen';
 import type { StyleReferenceImage } from './templateStyle';
@@ -117,12 +118,26 @@ const KIND_IMG_STYLE: Record<SlotKind, string> = {
   illustration: '',
 };
 
-/** hero-right 只渐隐左缘；若没有贴满上、下、右三边，会露出矩形边框，此时改用四周羽化 */
+const fadeEdge = (from: 'left' | 'right') => {
+  const g = `linear-gradient(to ${from}, transparent 0%, #000 45%)`;
+  return `mask-image:${g};-webkit-mask-image:${g};`;
+};
+
+/**
+ * hero-right 只渐隐左缘；若没有贴满上、下、右三边，会露出矩形边框，此时改用四周羽化。
+ * ambient-bg 本为全幅背景；只占左半或右半时，靠内的一侧要渐隐，否则与留白之间是一刀切。
+ */
 function imageStyle(slot: AiImageSlot): string {
-  if (slot.kind !== 'hero-right') return KIND_IMG_STYLE[slot.kind];
+  if (slot.kind !== 'hero-right' && slot.kind !== 'ambient-bg') return KIND_IMG_STYLE[slot.kind];
   const css = parseStyle(slot.style);
   const px = (k: string) => (/^-?[\d.]+(?:px)?$/.test(css.get(k) ?? '') ? parseFloat(css.get(k)!) : null);
   const [left, top, width, height, right] = ['left', 'top', 'width', 'height', 'right'].map(px);
+  if (slot.kind === 'ambient-bg') {
+    if (width === null || width >= 1278) return KIND_IMG_STYLE['ambient-bg'];
+    // 渐变方向写的是“朝哪边变实”：贴左放的图右缘透明，贴右放的图左缘透明
+    const fade = left !== null && left <= 2 ? fadeEdge('left') : (right !== null && right <= 2) || (left !== null && left + width >= 1278) ? fadeEdge('right') : '';
+    return KIND_IMG_STYLE['ambient-bg'] + fade;
+  }
   if (width === null || height === null || top === null || (left === null && right === null)) return KIND_IMG_STYLE['hero-right'];
   const bleeds = top <= 2 && top + height >= 718 && (right !== null ? right <= 2 : left! + width >= 1278);
   return KIND_IMG_STYLE[bleeds ? 'hero-right' : 'isometric-white'];
@@ -187,7 +202,8 @@ export interface HydrateResult {
 }
 
 export function imageFailureNotice(r: Pick<HydrateResult, 'failed' | 'error'>): string {
-  return r.failed ? `有 ${r.failed} 张配图生成失败，已用图标代替（${(r.error ?? '未知原因').slice(0, 160)}）。可稍后对该页说“配一张图”重试。` : '';
+  const why = r.error ?? '未知原因';
+  return r.failed ? `有 ${r.failed} 张配图生成失败，已用图标代替（${explainModelError(why)?.title ?? why.slice(0, 160)}）。可稍后对该页说“配一张图”重试。` : '';
 }
 
 export async function hydrateAiImageSlots(opts: {

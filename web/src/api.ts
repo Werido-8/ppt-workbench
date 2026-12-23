@@ -173,7 +173,8 @@ export interface Pipeline {
 
 export interface SlideReview {
   summary: string;
-  issues: { severity: 'high' | 'medium' | 'low'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
+  /** redesign / polish 是提升建议，排在问题之后 */
+  issues: { severity: 'high' | 'medium' | 'low' | 'redesign' | 'polish'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
 }
 
 export interface SkillInfo {

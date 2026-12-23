@@ -553,6 +553,15 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete('/api/projects/:id', async (req) => {
     const id = (req.params as { id: string }).id;
     await cancelCanvasJob(id);
+    // 大纲和矢量 PPT 的生成也一并停掉，避免删除后模型还在后台计费
+    const gen = activeJobs.get(id);
+    if (gen) {
+      if (gen.status === 'running') {
+        gen.status = 'cancelled';
+        gen.ac.abort();
+      }
+      activeJobs.delete(id);
+    }
     Projects.delete(id);
     fs.rmSync(path.join(ASSET_DIR, id), { recursive: true, force: true });
     fs.rmSync(path.join(RENDER_DIR, id), { recursive: true, force: true });

@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import { api, type CanvasTask } from '../api';
-import { petTaskDone, petTaskError, petTaskStart, usePet } from '../components/petStore';
+import { petTaskDone, petTaskError, petTaskRemove, petTaskStart, usePet } from '../components/petStore';
 import { getReviews } from './reviewStore';
 
 export interface RunningCanvasTask {
@@ -91,8 +91,7 @@ async function announceEnd(t: RunningCanvasTask) {
     res = null; // 项目已删除
   }
   if (!res || res.task?.status === 'cancelled') {
-    usePet.setState((s) => ({ tasks: s.tasks.filter((x) => x.id !== id) }));
-    if (!usePet.getState().tasks.some((x) => x.status === 'running')) usePet.getState().say(null, 'idle');
+    petTaskRemove(id);
     return;
   }
   if (res.task?.status === 'error') {

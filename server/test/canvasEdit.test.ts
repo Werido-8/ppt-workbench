@@ -289,6 +289,20 @@ describe('AI 评审本页', () => {
     expect(calls[0].user).toContain('底部溢出');
   });
 
+  it('重新构图和提升建议排在问题之后，单独标记并限量', async () => {
+    const id = await newProject();
+    const tip = (n: number) => ({ title: `提升${n}`, detail: 'd', fix: 'f', targets: ['E1'] });
+    const issues = [{ severity: 'low', title: '问题', detail: 'd', fix: 'f' }];
+    const ask = async (extra: object) => {
+      respond = () => ({ text: JSON.stringify({ sawImage: true, summary: '总评', issues, ...extra }) });
+      const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 1, total: 1, elements: [{ id: 'E1', kind: '文字', text: 't', box: [1, 2, 3, 4] }] } });
+      return (r.json().review.issues as { severity: string; title: string }[]).map((x) => `${x.severity}:${x.title}`);
+    };
+    expect(await ask({ redesign: { title: '换构图', detail: 'd', fix: 'f' }, polish: [tip(1), { title: '没有动作' }, tip(2), tip(3), tip(4)] })).toEqual(['low:问题', 'redesign:换构图', 'polish:提升1', 'polish:提升2', 'polish:提升3']);
+    expect(await ask({ redesign: null, polish: [] })).toEqual(['low:问题']);
+    expect(calls[0].system).toContain('审美与提升');
+  });
+
   it('模型看不到图或截图格式不对时报错', async () => {
     const id = await newProject();
     respond = () => ({ text: '{"sawImage":false}' });

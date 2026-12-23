@@ -1,3 +1,4 @@
+import { briefModelError } from '@pptw/core';
 import { useMemo, useState } from 'react';
 import { Modal, confirmDialog, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
@@ -157,7 +158,8 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
       const r = await api.testModel(ref);
       setRes((x) => ({ ...x, [ref]: { ok: true, text: `${r.ms} ms · ${r.reply}` } }));
     } catch (e) {
-      setRes((x) => ({ ...x, [ref]: { ok: false, text: (e as Error).message } }));
+      setRes((x) => ({ ...x, [ref]: { ok: false, text: briefModelError((e as Error).message) } }));
+      toastError(e);
     }
   };
 
@@ -490,7 +492,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         }
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(briefModelError((e as Error).message));
       toastError(e);
     } finally {
       setDiscovering(false);
@@ -523,7 +525,8 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
       });
       setTestRes({ ok: true, text: `连通 · ${r.ms} ms · ${r.reply}` });
     } catch (e) {
-      setTestRes({ ok: false, text: (e as Error).message });
+      setTestRes({ ok: false, text: briefModelError((e as Error).message) });
+      toastError(e);
     } finally {
       setTesting(false);
     }
@@ -557,7 +560,7 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
       toast(`已保存供应商「${name.trim() || id.trim()}」`);
       onSaved();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(briefModelError((e as Error).message));
       toastError(e);
     } finally {
       setBusy(false);

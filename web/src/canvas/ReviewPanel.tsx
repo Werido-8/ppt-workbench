@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { briefModelError } from '@pptw/core';
 import type { LlmUsage, SlideReview } from '../api';
 import { Icon, type IconName } from '../components/Icons';
 import { useWidth } from '../ui';
@@ -22,13 +23,17 @@ export interface PageReview {
   pageHtml?: string;
 }
 
-const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节' } as const;
+/** 提升建议：页面没有错，但可以更好看 */
+export const isUpgrade = (x: { severity: string }) => x.severity === 'redesign' || x.severity === 'polish';
+
+const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节', redesign: '重新构图', polish: '提升' } as const;
 
 const CHECKS: [IconName, string][] = [
   ['layers', '重点与层级'],
   ['layout', '排版与对齐'],
   ['type', '文字与断行'],
   ['image', '图片与配色'],
+  ['wand', '构图与美感'],
 ];
 
 /** 取景框里的本页缩略图；scanning 时叠加与画布一致的扫描光 */
@@ -80,6 +85,8 @@ export function ReviewPanel(p: {
 
   const r = p.review;
   const issues = r?.data?.issues ?? [];
+  const problems = issues.filter((x) => !isUpgrade(x)).length;
+  const upgrades = issues.length - problems;
   const page = p.page + 1;
 
   if (r?.loading) {
@@ -117,7 +124,7 @@ export function ReviewPanel(p: {
       <div className="hc-rv hc-rv-start">
         <PageLens html={p.slideHtml} css={p.headCss} />
         <h3>{r?.error ? '这次评审没有完成' : `请 AI 看看第 ${page} 页`}</h3>
-        <p className={r?.error ? 'err-text' : ''}>{r?.error ?? '它会在画布上标出问题并给出改法，改不改由你决定。'}</p>
+        <p className={r?.error ? 'err-text' : ''}>{r?.error ? briefModelError(r.error) : '它会在画布上标出问题并给出改法，改不改由你决定。'}</p>
         {r?.error ? null : (
           <ul className="hc-rv-checks">
             {CHECKS.map(([icon, label]) => <li key={label}><Icon name={icon} size={14} />{label}</li>)}
@@ -141,7 +148,7 @@ export function ReviewPanel(p: {
   return (
     <div className="hc-rv">
       <div className="hc-rv-head">
-        <h3>{issues.length ? `第 ${page} 页有 ${issues.length} 处可以改进` : `第 ${page} 页没有明显问题`}</h3>
+        <h3>{problems ? `第 ${page} 页有 ${problems} 处问题` : `第 ${page} 页没有明显问题`}{upgrades ? `，${upgrades} 条提升建议` : ''}</h3>
         <p>{r.data.summary}</p>
         <div className="hc-rv-meta">
           {p.costText}
@@ -153,7 +160,7 @@ export function ReviewPanel(p: {
           const on = r.picked.includes(i);
           const open = p.activeIdx === i;
           return (
-            <li key={i} className={`${x.severity} ${on ? '' : 'off'} ${open ? 'open' : ''}`} onMouseEnter={() => p.onHover(i)} onMouseLeave={() => p.onHover(null)}>
+            <li key={i} className={`${x.severity} ${on ? '' : 'off'} ${open ? 'open' : ''} ${problems && i === problems ? 'first-upgrade' : ''}`} onMouseEnter={() => p.onHover(i)} onMouseLeave={() => p.onHover(null)}>
               <button type="button" className="hc-rv-item" aria-expanded={open} onClick={() => p.onActive(open ? null : i)}>
                 <span className="hc-rv-num">{i + 1}</span>
                 <span className="hc-rv-text">
@@ -171,7 +178,7 @@ export function ReviewPanel(p: {
         <div className="hc-rv-foot">
           <button type="button" className="btn primary" disabled={p.busy || !r.picked.length} onClick={p.onFix}>
             {p.fixing ? <Icon name="loader" size={14} /> : null}
-            {p.fixing ? '正在修改…' : r.picked.length ? `修改所选 ${r.picked.length} 处` : '请先勾选要改的问题'}
+            {p.fixing ? '正在修改…' : r.picked.length ? `修改所选 ${r.picked.length} 处` : '请先勾选要改的内容'}
           </button>
           <p>只重画这一页，不新增配图，改后可以撤销。</p>
         </div>

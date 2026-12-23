@@ -7,7 +7,7 @@
  * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { detectCanvasIntent, type Outline } from '@pptw/core';
+import { briefModelError, detectCanvasIntent, explainModelError, type Outline } from '@pptw/core';
 import {
   api,
   type CanvasTask,
@@ -30,7 +30,7 @@ import {
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
 import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
-import { ReviewPanel, type PageReview } from '../canvas/ReviewPanel';
+import { isUpgrade, ReviewPanel, type PageReview } from '../canvas/ReviewPanel';
 import { getReviews, updateReviews, useReviews, type PageReviews } from '../canvas/reviewStore';
 import { ShareDialog } from '../canvas/ShareDialog';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
@@ -141,6 +141,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   total,
   active,
   disabled,
+  busyLabel,
   hasOutline,
   onSelect,
   onContextMenu,
@@ -156,6 +157,8 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   total: number;
   active: boolean;
   disabled: boolean;
+  /** 正在被 AI 修改：盖上柔光与文字，原内容仍隐约可见 */
+  busyLabel?: string;
   hasOutline?: boolean;
   onSelect: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
@@ -169,7 +172,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   // 左侧缩略图净宽 168px -> scale = 168 / 1280 = 0.13125
   const thumbScale = 168 / 1280;
   return (
-    <div className={`hc-thumb-item ${active ? 'active' : ''}`} onClick={onSelect} onContextMenu={onContextMenu}>
+    <div className={`hc-thumb-item ${active ? 'active' : ''} ${busyLabel ? 'hc-thumb-busy' : ''}`} aria-busy={!!busyLabel} onClick={onSelect} onContextMenu={onContextMenu}>
       <div className="hc-thumb-num">{String(index + 1).padStart(2, '0')}</div>
       <div className="hc-thumb-frame">
         <iframe
@@ -179,6 +182,12 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
           srcDoc={srcDoc}
           style={{ transform: `scale(${thumbScale})` }}
         />
+        {busyLabel ? (
+          <div className="hc-thumb-veil">
+            <i aria-hidden="true" />
+            <span><Icon name="loader" size={11} className="spin" />{busyLabel}</span>
+          </div>
+        ) : null}
         <div className="hc-thumb-ops" onClick={(e) => e.stopPropagation()}>
           {hasOutline && onViewOutline ? (
             <button type="button" onClick={onViewOutline} title="查看/编辑本页大纲">
@@ -1349,7 +1358,10 @@ export function HtmlCanvas({
       return true;
     };
     try {
-      const targets = runtimeRef.current!.collectReviewTargets();
+      // 刚打开页面就点评审时，画布可能还在加载（图标字体来自外网，慢时要十几秒）
+      for (let i = 0; !runtimeRef.current && i < 300; i++) await new Promise((r) => setTimeout(r, 100));
+      if (!runtimeRef.current) throw new Error('画布还没有加载好，请稍后重新评审');
+      const targets = runtimeRef.current.collectReviewTargets();
       const image = await runtimeRef.current!.snapshotCurrentSlide();
       const res = await api.canvasReview(projectId, {
         image,
@@ -1362,13 +1374,17 @@ export function HtmlCanvas({
         data: res.review,
         boxes: res.review.issues.map((x) => resolveReviewBoxes(x, targets)),
         usage: res.usage,
-        picked: res.review.issues.flatMap((x, i) => (x.severity === 'low' ? [] : [i])),
+        picked: res.review.issues.flatMap((x, i) => (x.severity === 'low' || isUpgrade(x) ? [] : [i])),
       });
-      const n = res.review.issues.length;
-      if (ok) petTaskDone(task, `第 ${page + 1} 页审好了`, n ? `有 ${n} 处建议修改` : '没有发现明显问题', nav);
+      const n = res.review.issues.filter((x) => !isUpgrade(x)).length;
+      const more = res.review.issues.length - n;
+      if (ok) petTaskDone(task, `第 ${page + 1} 页审好了`, `${n ? `有 ${n} 处建议修改` : '没有发现明显问题'}${more ? `，另有 ${more} 条提升建议` : ''}`, nav);
     } catch (e) {
       const msg = (e as Error).message || '评审失败';
-      if (settle({ error: msg })) petTaskError(task, `第 ${page + 1} 页评审`, msg, nav);
+      if (settle({ error: msg })) {
+        petTaskError(task, `第 ${page + 1} 页评审`, msg, nav);
+        toastError(e);
+      }
     }
   };
 
@@ -1405,13 +1421,17 @@ export function HtmlCanvas({
     void (fix ? runReviewFix(Number(fix[1]) - 1, m.content) : submitChatFollowup(m.content));
   };
 
-  const fixPrompt = (list: string[]) =>
-    `第 ${currentSlide + 1} 页按评审意见修改：\n${list.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n只解决以上问题，其余内容、图片和整体风格保持不变。`;
+  const fixPrompt = (list: string[], redesign = false) =>
+    `第 ${currentSlide + 1} 页按评审意见修改：\n${list.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n${
+      redesign
+        ? '按上面的方案整页重新构图，不沿用原来的卡片排列；事实、数据、页眉页脚、主色和已有图片保留。'
+        : '只做以上修改，其余内容、图片和整体风格保持不变。'
+    }`;
 
   const handleFixReview = () => {
     if (!review?.data || !review.picked.length || generating) return;
     const list = review.data.issues.filter((_, i) => review.picked.includes(i));
-    void runReviewFix(currentSlide, fixPrompt(list.map((x) => `${x.title}：${x.fix}`)));
+    void runReviewFix(currentSlide, fixPrompt(list.map((x) => `${x.title}：${x.fix}`), list.some((x) => x.severity === 'redesign')));
   };
 
   const handleFixLocalIssues = () => {
@@ -2221,7 +2241,7 @@ export function HtmlCanvas({
             </div>
             <div className="hc-left-list">
               {slideHtmlList.map((sHtml, idx) => (
-                <div key={`${idx}-${sHtml.length}`} className={generating && generatingTarget?.mode === 'replace' && generatingTarget.slideIndex === idx ? 'hc-thumb-busy' : ''}>
+                <div key={`${idx}-${sHtml.length}`}>
                   <SlideThumbCard
                     slideHtml={sHtml}
                     headCss={headCss}
@@ -2229,6 +2249,15 @@ export function HtmlCanvas({
                     total={slideHtmlList.length}
                     active={idx === currentSlide}
                     disabled={generating}
+                    busyLabel={
+                      !generating || !generatingTarget
+                        ? undefined
+                        : generatingTarget.mode === 'full'
+                          ? '等待更新'
+                          : generatingTarget.mode === 'replace' && generatingTarget.slideIndex === idx
+                            ? '正在修改'
+                            : undefined
+                    }
                     hasOutline={Boolean(outline?.slides[idx])}
                     onSelect={() => goSlide(idx)}
                     onContextMenu={(e) => {
@@ -2484,7 +2513,7 @@ export function HtmlCanvas({
             ) : !isViewingLoadingSlide && failedTask ? (
               <div className="hc-failed">
                 <h3>{failedTask.status === 'cancelled' ? '已停止生成' : '这次没有生成出来'}</h3>
-                {failedTask.error ? <p className="hc-failed-why">{failedTask.error}</p> : null}
+                {failedTask.error ? <p className="hc-failed-why">{briefModelError(failedTask.error)}</p> : null}
                 <blockquote>{failedTask.userMsg.content}</blockquote>
                 <div className="hc-failed-actions">
                   <button type="button" className="btn primary" onClick={() => retryFailedTask(failedTask)}>
@@ -2799,7 +2828,7 @@ export function HtmlCanvas({
                                   ) : (
                                     <>
                                       <Icon name="x" size={11} />
-                                      <span>{m.errorMsg ? `异常：${m.errorMsg.slice(0, 26)}` : '生成异常'}</span>
+                                      <span>{m.errorMsg ? (explainModelError(m.errorMsg)?.title ?? `异常：${m.errorMsg.slice(0, 26)}`) : '生成异常'}</span>
                                       <button
                                         type="button"
                                         className="hc-msg-retry"

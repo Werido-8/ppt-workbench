@@ -1,6 +1,7 @@
 /** 通用 UI：路由、弹窗、提示、基础 hooks */
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
+import { explainModelError, type ModelErrorInfo } from '@pptw/core';
 import { Icon, type IconName } from './components/Icons';
 
 // ---------- 极简 hash 路由与离开守卫 ----------
@@ -58,7 +59,65 @@ const useToasts = create<{ list: Toast[]; push: (t: string, k?: Toast['kind']) =
   },
 }));
 export const toast = (text: string) => useToasts.getState().push(text);
-export const toastError = (e: unknown) => useToasts.getState().push(e instanceof Error ? e.message : String(e), 'error');
+
+const useModelError = create<{ current: (ModelErrorInfo & { raw: string }) | null }>(() => ({ current: null }));
+
+/** 模型接口的报错弹窗说明原因和处理办法，其他错误用短提示 */
+export const toastError = (e: unknown) => {
+  const raw = e instanceof Error ? e.message : String(e);
+  const info = explainModelError(raw);
+  if (info) useModelError.setState({ current: { ...info, raw } });
+  else useToasts.getState().push(raw, 'error');
+};
+
+function ModelErrorHost() {
+  const cur = useModelError((s) => s.current);
+  const close = () => useModelError.setState({ current: null });
+  useEffect(() => {
+    if (!cur) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [cur]);
+
+  if (!cur) return null;
+  return (
+    <div className="modal-mask confirm-mask" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="model-err-title" aria-describedby="model-err-msg">
+        <span className="confirm-ico danger">
+          <Icon name="zap" size={18} />
+        </span>
+        <h2 id="model-err-title">{cur.title}</h2>
+        <p id="model-err-msg">{cur.hint}</p>
+        <details className="confirm-detail">
+          <summary>查看原始报错</summary>
+          <pre>{cur.raw}</pre>
+        </details>
+        <div className={`confirm-acts ${cur.action ? '' : 'single'}`}>
+          <button type="button" className={`btn ${cur.action ? '' : 'primary'}`} autoFocus onClick={close}>知道了</button>
+          {cur.action === 'aistudio' ? (
+            <a className="btn primary" href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer" onClick={close}>去调整上限</a>
+          ) : cur.action === 'settings' ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                close();
+                navigate('/settings');
+              }}
+            >
+              去模型设置
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface ConfirmReq {
   title: string;
@@ -145,6 +204,7 @@ export function Toasts() {
         ))}
       </div>
       <ConfirmDialogHost />
+      <ModelErrorHost />
     </>
   );
 }

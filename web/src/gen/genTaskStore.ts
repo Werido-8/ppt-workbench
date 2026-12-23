@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import type { Deck, Outline } from '@pptw/core';
 import { api, stream, type Brief, type GenLogEntry, type StreamEvent } from '../api';
-import { petTaskDone, petTaskError, petTaskProgress, petTaskStart } from '../components/petStore';
+import { petTaskDone, petTaskError, petTaskProgress, petTaskRemove, petTaskStart } from '../components/petStore';
 import { toast } from '../ui';
 
 export interface LiveStreamState {
@@ -35,6 +35,8 @@ interface GenTaskStore {
   startGeneration(opts: { projectId: string; title: string; phase: 'outline' | 'deck' }): Promise<void>;
   reconnectProject(opts: { projectId: string; title?: string }): Promise<ProjectGenJob | null>;
   syncActiveFromServer(): Promise<void>;
+  /** 项目已删除：断开订阅并清掉本地记录 */
+  forgetProject: (projectId: string) => void;
   abortProject(projectId: string): Promise<void>;
   clearJob(projectId: string): void;
 }
@@ -397,6 +399,18 @@ export const useGenTasks = create<GenTaskStore>((set, get) => ({
     } catch {
       /* ignore when server unreachable */
     }
+  },
+
+  forgetProject(projectId) {
+    controllers.get(projectId)?.abort();
+    controllers.delete(projectId);
+    const cur = get().jobs[projectId];
+    if (!cur) return;
+    set((s) => {
+      const { [projectId]: _gone, ...jobs } = s.jobs;
+      return { jobs };
+    });
+    petTaskRemove(petTaskId(projectId, cur.phase));
   },
 
   async abortProject(projectId) {

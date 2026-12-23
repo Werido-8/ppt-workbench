@@ -113,6 +113,7 @@ const SLIDE_RULES = `你是顶级演示文稿视觉设计师与前端排版专�
 【三、单页重心与版式节奏】
 - 每页只有一个视觉主角，占主体区约 40%–60%：3D 主视觉、中枢图示、大图表或特大关键数字；其余内容围绕它辅助说明。
 - 用面积、色块与字号拉开强弱：主角可用主色实底或主色微渐变配反白文字，次级信息用浅底或无框排列。不要把所有模块做成等宽等高的白底细边框卡片。
+- 对比页不要做成两块等大的清单面板加一个大箭头：把对应内容排成“旧 → 新”对照行，或让现状缩成窄条、目标占三分之二；旧的一侧小而灰，新的一侧大而醒目，同一行不要再叠编号和标签。
 - 同级并列卡片最多 4 个；严禁单列竖向堆叠 5 个以上白卡，超过时合并、分两列或改用表格/步骤带。
 - 可选骨架（data-layout 取值）：hero-right 左文右主视觉；banner-top 顶部横幅加下方要点；hub 中心主体加四周引线说明；steps 横向或交错阶梯步骤；layers 左标签右分层架构；kpi-chart 主指标色块加图表；matrix 对照表或双栏矩阵；timeline 时间轴；statement 大字观点；image-strip 图文条。
 - 相邻两页不得使用相同骨架，整套至少出现 4 种骨架（页数不足时尽量不重复）。
@@ -134,7 +135,7 @@ const OUTPUT_RULE = `严禁输出 Markdown 解释说明，直接输出包含 <di
 
 export const IMAGE_SLOT_PROTOCOL = `凡是 3D、立体、写实、实物或场景画面，一律放一个空的配图占位块，不要用 SVG 或 CSS 代替，系统会自动生成图片并填入：
 <div data-ai-image="true" data-kind="isometric-white" data-ratio="4:3" data-icon="fa-solid fa-cubes" data-prompt="English visual description of the subject" style="position:absolute;left:660px;top:152px;width:560px;height:420px;"></div>
-- data-kind：hero-right（封面右侧主视觉，左缘自动渐隐；必须贴满上、下、右三边，如 left:560px;top:0;width:720px;height:720px，data-ratio 用 1:1，并作为页面根容器的第一个子元素，让标题、页码和装饰线叠在它上面）| isometric-white（内页 3D 等距模型，底色自动贴合页面并羽化边缘）| banner-top（顶部横幅，下缘自动渐隐）| ambient-bg（全幅淡背景，自动弱化）| illustration（带圆角的独立插图）。
+- data-kind：hero-right（封面右侧主视觉，左缘自动渐隐；必须贴满上、下、右三边，如 left:560px;top:0;width:720px;height:720px，data-ratio 用 1:1，并作为页面根容器的第一个子元素，让标题、页码和装饰线叠在它上面）| isometric-white（内页 3D 等距模型，底色自动贴合页面并羽化边缘）| banner-top（顶部横幅，下缘自动渐隐）| ambient-bg（淡背景，自动弱化，通常铺满全页；只占左半或右半时靠内一侧自动渐隐，两侧用同一底色，不要再加色块、描边或分隔线）| illustration（带圆角的独立插图）。
 - data-ratio：21:9、16:9、4:3、1:1 或 3:4，须与占位块宽高比一致。style 必须写死 position/left/top/width/height（像素）。
 - data-prompt：用英文具体描述与本页主题直接相关的主体、材质与构图（如 "three-tier frosted glass platform with data cubes on top"），不要写文字、标签、界面截图或人物肖像；整套保持同一材质与光线语言。
 - 用户通常只给主题、不会描述画面，这时由你担任美术指导补全 data-prompt（用户或风格预设已描述画面时以其为准）。写 40–80 个英文单词，依次写清：主体与造型、材质、主色与唯一强调色（取自本页配色）、光线与阴影、构图与留白。不要只写 "AI platform"、"technology background" 这类空泛词。

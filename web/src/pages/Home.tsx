@@ -651,13 +651,17 @@ export function Home() {
 
   type GallerySlot = { kind: 'project'; project: ProjectSummary; idx: number } | { kind: 'add' };
   const deleteDeck = async (p: ProjectSummary) => {
+    const running = !!canvasTasks[p.id] || genJobs[p.id]?.status === 'running';
     const ok = await confirmDialog({
-      title: '删除这个演示？',
-      message: `「${p.title}」的内容和历史版本会一起删除，无法恢复。`,
+      title: running ? '停止生成并删除？' : '删除这个演示？',
+      message: running ? `「${p.title}」正在生成。删除后模型会立即停止，已画好的页面也无法恢复。` : `「${p.title}」的内容和历史版本会一起删除，无法恢复。`,
+      ...(running ? { confirmText: '停止并删除' } : {}),
     });
     if (!ok) return;
     try {
       await api.deleteProject(p.id);
+      useGenTasks.getState().forgetProject(p.id);
+      void syncCanvasTasks();
       toast(`已删除「${p.title}」`);
       list.reload();
     } catch (err) {
@@ -1779,7 +1783,8 @@ export function Home() {
                   ? `/p/${p.id}`
                   : `/new/${p.id}`;
             // 演示、分享、下载都需要已经有页面；在线分享目前只有画布项目支持
-            const hasPages = !isRunning && (isCanvas ? p.slides > 0 : p.status === 'generated' || isBgDoneDeck);
+            // 生成中内容还会变，和画布工具栏一致，完成后再开放
+            const hasPages = !isRunning && !canvasTask && (isCanvas ? p.slides > 0 : p.status === 'generated' || isBgDoneDeck);
             const download = (format: 'pptx' | 'html') => {
               setDownloading((s) => new Set(s).add(p.id));
               void downloadProject(p, format).finally(() =>

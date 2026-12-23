@@ -19,10 +19,12 @@ let base = '';
 let delay = 60;
 let fail = false;
 let calls = 0;
+let cut = 0; // 还没答完就被我们断开的请求数
 
 beforeAll(async () => {
   mock = http.createServer((req, res) => {
     req.resume();
+    res.on('close', () => { if (!res.writableEnded) cut++; });
     req.on('end', () => {
       const n = ++calls;
       setTimeout(() => {
@@ -63,6 +65,7 @@ beforeEach(() => {
   delay = 60;
   fail = false;
   calls = 0;
+  cut = 0;
 });
 
 const json = async (url: string, method = 'GET', payload?: object) => (await app.inject({ method: method as 'GET', url, payload })).json();
@@ -160,5 +163,22 @@ describe('画布后台任务', () => {
     await startThenLeave(`/api/projects/${id}/canvas/generate`, { prompt: 'x' });
     await app.inject({ method: 'DELETE', url: `/api/projects/${id}` });
     expect(await json('/api/canvas/tasks')).toEqual([]);
+  });
+
+  it.each(['outline', 'canvas'])('生成中删除项目会断开模型请求，不再继续消耗：%s', async (kind) => {
+    delay = 4000;
+    const id = await create();
+    const ac = new AbortController();
+    const url = kind === 'outline' ? `/api/projects/${id}/generate/outline` : `/api/projects/${id}/canvas/generate`;
+    const running = fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '做 1 页' }), signal: ac.signal }).then((r) => r.text()).catch(() => '');
+    await expect.poll(() => calls, { timeout: 3000 }).toBeGreaterThan(0);
+    const before = calls;
+    expect((await app.inject({ method: 'DELETE', url: `/api/projects/${id}` })).statusCode).toBe(200);
+    await expect.poll(() => cut, { timeout: 2000 }).toBeGreaterThan(0);
+    await running;
+    expect(calls).toBe(before);
+    expect(await json('/api/generate/active')).toEqual([]);
+    expect(await json('/api/canvas/tasks')).toEqual([]);
+    ac.abort();
   });
 });

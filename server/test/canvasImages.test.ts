@@ -135,6 +135,23 @@ describe('hydrateAiImageSlots', () => {
     expect(await run('left:640px;top:116px;width:616px;height:480px')).toContain('radial-gradient(ellipse closest-side');
   });
 
+  it('淡背景只占半边时靠内一侧渐隐，铺满时不处理', async () => {
+    const { hydrateAiImageSlots } = await import('../src/gen/aiImageSlots');
+    const run = async (box: string) =>
+      (
+        await hydrateAiImageSlots({
+          projectId: 'p',
+          slides: [slide(1, `<div data-ai-image="true" data-kind="ambient-bg" data-prompt="x" style="position:absolute;top:0;height:720px;${box}"></div>`)],
+          maxImages: 1,
+          generate: async () => ({ id: 'a', url: '/assets/p/ai-a.png', filename: 'a', width: 1, height: 1, model: 'm' }),
+        })
+      ).slides[0];
+    expect(await run('left:0;width:620px')).toContain('linear-gradient(to left, transparent');
+    expect(await run('left:660px;width:620px')).toContain('linear-gradient(to right, transparent');
+    expect(await run('right:0;width:620px')).toContain('linear-gradient(to right, transparent');
+    expect(await run('left:0;width:1280px')).not.toContain('mask-image');
+  });
+
   it('超出上限只生成前几张，其余降级；每页最多一张', async () => {
     const { hydrateAiImageSlots } = await import('../src/gen/aiImageSlots');
     let calls = 0;
@@ -255,7 +272,7 @@ describe('画布接口：自动配图端到端', () => {
       const g = await generate(pid, { prompt: '做一页介绍' });
       expect(g.deck.html).toContain('fa-solid fa-industry');
       expect(g.deck.html).not.toMatch(/<img|data-ai-image/);
-      expect(g.deck.messages.at(-1).content).toMatch(/1 张配图生成失败.*500/);
+      expect(g.deck.messages.at(-1).content).toMatch(/1 张配图生成失败.*模型服务暂时不可用/);
     } finally {
       imageFails = false;
     }

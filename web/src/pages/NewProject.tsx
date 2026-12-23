@@ -1,7 +1,7 @@
 /** 新建 PPT 向导：需求 → 模板/风格与流程 → 大纲（生成、确认、编辑）→ 生成 PPT（实时进度） */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck, LayoutId, NativeTemplateSlide, Outline, SlideContent } from '@pptw/core';
-import { LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
+import { briefModelError, LAYOUT_IDS, LAYOUT_INFO } from '@pptw/core';
 import { api, type AssetInfo, type Brief, type GenLogEntry } from '../api';
 import { SlideView } from '../render/SlideView';
 import { Icon } from '../components/Icons';
@@ -250,25 +250,23 @@ function OutlineEditor({
   onSelectIdx: (idx: number) => void;
   highlightPages: number[];
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const lockingScroll = useRef(false);
-  const fromScroll = useRef(false);
+  // 选中只由点击和 AI 修改决定，不随滚动变化。在编辑区内选中时不再滚动，由 jumpTo 自己定位
+  const skipScroll = useRef(false);
 
   useEffect(() => {
-    if (fromScroll.current) {
-      fromScroll.current = false;
+    if (skipScroll.current) {
+      skipScroll.current = false;
       return;
     }
-    const card = cardRefs.current[activeIdx];
-    if (!card) return;
-    lockingScroll.current = true;
-    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    const t = setTimeout(() => {
-      lockingScroll.current = false;
-    }, 360);
-    return () => clearTimeout(t);
+    cardRefs.current[activeIdx]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [activeIdx]);
+
+  const select = (i: number) => {
+    if (i === activeIdx) return;
+    skipScroll.current = true;
+    onSelectIdx(i);
+  };
 
   const setSlide = (i: number, s: SlideContent) => onChange({ ...outline, slides: outline.slides.map((x, k) => (k === i ? s : x)) });
   const move = (i: number, d: number) => {
@@ -281,34 +279,8 @@ function OutlineEditor({
   };
 
   const jumpTo = (i: number) => {
-    onSelectIdx(i);
-    const card = cardRefs.current[i];
-    if (!card) return;
-    lockingScroll.current = true;
-    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => {
-      lockingScroll.current = false;
-    }, 380);
-  };
-
-  const handleScroll = () => {
-    if (lockingScroll.current || !scrollRef.current) return;
-    const boxTop = scrollRef.current.getBoundingClientRect().top;
-    let best = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < outline.slides.length; i++) {
-      const el = cardRefs.current[i];
-      if (!el) continue;
-      const dist = Math.abs(el.getBoundingClientRect().top - boxTop - 12);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
-      }
-    }
-    if (best !== activeIdx) {
-      fromScroll.current = true;
-      onSelectIdx(best);
-    }
+    select(i);
+    cardRefs.current[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return (
@@ -350,7 +322,7 @@ function OutlineEditor({
         </button>
       </aside>
 
-      <div className="outline-scroll" ref={scrollRef} onScroll={handleScroll}>
+      <div className="outline-scroll">
         {outline.slides.map((s, i) => (
           <div
             key={i}
@@ -358,7 +330,7 @@ function OutlineEditor({
               cardRefs.current[i] = el;
             }}
             className={`outline-item ${i === activeIdx ? 'active' : ''} ${highlightPages.includes(i + 1) ? 'ai-updated' : ''}`}
-            onMouseDown={() => i !== activeIdx && onSelectIdx(i)}
+            onMouseDown={() => select(i)}
           >
             <div className="no">{String(i + 1).padStart(2, '0')}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -551,6 +523,12 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const busy = prepBusy || jobRunning;
   const aborted = activeJob?.status === 'cancelled';
   const error = localError ?? (activeJob?.status === 'error' ? activeJob.error ?? '生成失败' : null);
+  // 盯着这一页时生成失败，弹窗说明原因；之后再打开只看页面里的提示
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && activeJob?.status === 'error') toastError(activeJob.error ?? '生成失败');
+    wasRunning.current = activeJob?.status === 'running';
+  }, [activeJob?.status, activeJob?.error]);
   const log = activeJob?.phase === 'outline' && activeJob.log.length ? activeJob.log : dbLog;
   const deckLog = activeJob?.phase === 'deck' ? activeJob.log : dbLog;
   const liveStream = activeJob?.liveStream ?? null;
@@ -905,7 +883,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
           );
         })}
       </div>
-      {error ? <div className="notice" style={{ marginBottom: 12 }}>{error}</div> : null}
+      {error ? <div className="notice" style={{ marginBottom: 12 }}>{briefModelError(error)}</div> : null}
 
       {step === 1 ? (
         <div className="card card-body">

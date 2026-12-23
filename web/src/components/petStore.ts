@@ -4,6 +4,7 @@
  *  - 持久化随手灵感便签（localStorage），支持一键转为新 PPT、写入当前页备注或发送给 AI；
  *  - 管理宠物情绪、气泡台词、拖拽偏移与休眠收起状态。
  */
+import { explainModelError } from '@pptw/core';
 import { create } from 'zustand';
 
 export type PetMood = 'idle' | 'happy' | 'working' | 'success' | 'error' | 'sleepy';
@@ -260,6 +261,12 @@ export function petTaskDone(
   );
 }
 
+/** 任务对应的项目已删除或已取消：直接移除，不播报 */
+export function petTaskRemove(id: string) {
+  usePet.setState((s) => ({ tasks: s.tasks.filter((x) => x.id !== id) }));
+  if (!usePet.getState().tasks.some((x) => x.status === 'running')) usePet.getState().say(null, 'idle');
+}
+
 export function petTaskError(
   id: string,
   title: string,
@@ -267,6 +274,7 @@ export function petTaskError(
   nav?: { route?: string; actionLabel?: string },
 ) {
   const st = usePet.getState();
+  if (detail) detail = explainModelError(detail)?.title ?? detail;
   const prev = st.tasks.find((t) => t.id === id);
   const route = nav?.route ?? prev?.route;
   st.upsertTask({

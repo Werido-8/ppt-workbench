@@ -7,3 +7,4 @@ export * from './layouts';
 export * from './check';
 export * from './validate';
 export * from './canvasIntent';
+export * from './modelError';
