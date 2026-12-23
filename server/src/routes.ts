@@ -23,6 +23,7 @@ import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
+import { reviewCanvasSlide } from './gen/canvasReview';
 import { generateProjectImage, generateProjectImageVariants, listImageModelOptions, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
 import {
@@ -1131,6 +1132,7 @@ export async function registerRoutes(app: FastifyInstance) {
         currentHtml: z.string().max(800000).optional(),
         currentHeadCss: z.string().max(100000).optional(),
         currentSlide: z.number().int().min(0).max(100).optional(),
+        fixPage: z.number().int().min(1).max(100).optional(),
         extraImageUrls: z.array(z.string().max(300)).max(8).optional(),
         extraFileNames: z.array(z.string().max(200)).max(12).optional(),
       })
@@ -1172,6 +1174,7 @@ export async function registerRoutes(app: FastifyInstance) {
         prevMessages: p.htmlDeck?.messages,
         prevSlideCount: p.htmlDeck?.slideCount,
         currentSlideIndex: b.data.currentSlide,
+        fixPage: b.data.fixPage,
         extraImageUrls: b.data.extraImageUrls,
         signal: ac.signal,
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
@@ -1288,6 +1291,45 @@ export async function registerRoutes(app: FastifyInstance) {
     } finally {
       stopHeartbeat();
       if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
+  /** AI 评审单页：前端上传本页截图，返回问题清单，不改稿 */
+  app.post('/api/projects/:id/canvas/review', async (req, reply) => {
+    const p = Projects.get((req.params as { id: string }).id);
+    if (!p) return notFound(reply);
+    const b = z
+      .object({
+        image: z.string().max(8_000_000).regex(/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/, '截图格式不正确'),
+        pageNumber: z.number().int().min(1).max(100),
+        total: z.number().int().min(1).max(100),
+        knownIssues: z.array(z.string().max(200)).max(8).optional(),
+        elements: z
+          .array(z.object({ id: z.string().regex(/^E\d{1,3}$/), kind: z.string().max(4), text: z.string().max(40), box: z.array(z.number().int().min(0).max(1000)).length(4) }))
+          .max(120)
+          .optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    const [head, imageBase64] = b.data.image.split(',');
+    const ac = new AbortController();
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableEnded) ac.abort();
+    });
+    try {
+      return await reviewCanvasSlide({
+        imageBase64,
+        mimeType: head.slice(5, head.indexOf(';')),
+        pageNumber: b.data.pageNumber,
+        total: b.data.total,
+        deckTitle: p.htmlDeck?.title || p.title,
+        knownIssues: b.data.knownIssues,
+        elements: b.data.elements,
+        signal: ac.signal,
+      });
+    } catch (e) {
+      const msg = (e as Error).message;
+      return reply.code(msg.includes('未配置大模型') ? 400 : 502).send({ error: msg });
     }
   });
 

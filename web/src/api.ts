@@ -156,6 +156,11 @@ export interface Pipeline {
   builtin?: boolean;
 }
 
+export interface SlideReview {
+  summary: string;
+  issues: { severity: 'high' | 'medium' | 'low'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
+}
+
 export interface SkillInfo {
   id: string;
   name: string;
@@ -342,7 +347,6 @@ export const api = {
   skills: () => req<SkillInfo[]>('GET', '/api/skills'),
   skillDoc: (id: string) => req<{ doc: string }>('GET', `/api/skills/${id}/doc`),
   pipelines: () => req<Pipeline[]>('GET', '/api/pipelines'),
-  savePipeline: (p: Pipeline) => req<Pipeline>('PUT', `/api/pipelines/${p.id}`, p),
   scenarios: () => req<Scenario[]>('GET', '/api/scenarios'),
   renderPrompt: (scenarioId: string, values: Record<string, string>, target: 'platform' | 'generic') => req<{ prompt: string }>('POST', '/api/prompts/render', { scenarioId, values, target }),
   projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
@@ -425,7 +429,7 @@ export const api = {
   // ---------------- AI 直出 HTML 幻灯片画布 ----------------
   canvasGenerateStream: (
     id: string,
-    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; extraImageUrls?: string[]; extraFileNames?: string[] },
+    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; fixPage?: number; extraImageUrls?: string[]; extraFileNames?: string[] },
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),
@@ -435,6 +439,8 @@ export const api = {
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate-slide`, onEvent, signal, 'POST', body),
+  canvasReview: (id: string, body: { image: string; pageNumber: number; total: number; knownIssues?: string[]; elements?: { id: string; kind: string; text: string; box: number[] }[] }) =>
+    req<{ review: SlideReview; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/review`, body),
   canvasPatchElement: (
     id: string,
     body: { slideHtml: string; elementHtml: string; elementLabel?: string; instruction: string; extraImageUrls?: string[] },

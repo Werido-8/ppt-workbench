@@ -29,8 +29,12 @@ import {
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
 import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
+import { ReviewPanel, type PageReview } from '../canvas/ReviewPanel';
+import { resolveReviewBoxes } from '../canvas/reviewTargets';
 import type { SlideIssue } from '../canvas/slideAudit';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
+
+const REVIEW_FIX_RE = /^第 (\d+) 页按评审意见修改：/;
 
 interface SelectedElState {
   slideIndex: number;
@@ -51,7 +55,7 @@ interface HistorySnapshot {
   slideCount: number;
 }
 
-type RightTab = 'ai' | 'props' | 'pipeline';
+type RightTab = 'ai' | 'review' | 'props' | 'pipeline';
 type ChatScope = 'auto' | 'replace' | 'append' | 'full';
 
 const PRESET_COLORS = ['#0f172a', '#334155', '#64748b', '#ffffff', '#047857', '#0ea5e9', '#2563eb', '#7c3aed', '#e11d48', '#d97706'];
@@ -291,6 +295,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [streamChars, setStreamChars] = useState(0);
   const [streamStatus, setStreamStatus] = useState('');
   const [slideIssues, setSlideIssues] = useState<SlideIssue[]>([]);
+  const [reviews, setReviews] = useState<Record<number, PageReview>>({});
+  const [reviewHover, setReviewHover] = useState<number | null>(null);
+  const [reviewActive, setReviewActive] = useState<number | null>(null);
+  const [runtimeEpoch, setRuntimeEpoch] = useState(0);
   const [showThought, setShowThought] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const thoughtBoxRef = useRef<HTMLPreElement>(null);
@@ -442,6 +450,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         extraImageUrls?: string[];
         extraFileNames?: string[];
         target?: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' };
+        /** 强制只重绘该页（页码从 1 开始），不做关键词意图识别 */
+        fixPage?: number;
       } = {},
     ) => {
       if (!promptText.trim()) return false;
@@ -491,6 +501,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             currentSlide: opts.target && opts.target.mode === 'replace' ? opts.target.slideIndex : currentSlide,
             extraImageUrls: opts.extraImageUrls,
             extraFileNames: opts.extraFileNames,
+            fixPage: opts.fixPage,
           },
           (ev) => {
             if (ev.type === 'chunk') {
@@ -503,6 +514,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               }
             } else if (ev.type === 'result' && ev.data) {
               completed = true;
+              // 整页重绘后旧意见作废；按评审意见修改的页面由调用方标记为已修改
+              if (resolvedTarget.mode === 'full') setReviews({});
+              else if (resolvedTarget.mode === 'replace' && !opts.fixPage) {
+                setReviews(({ [resolvedTarget.slideIndex]: _old, ...rest }) => rest);
+              }
               const res = ev.data as HtmlDeckState;
               const nextCss = res.headCss || '';
               const nextFocus =
@@ -883,6 +899,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         onClear: () => {
           setSelected(null);
         },
+        onReviewMark: (n) => setReviewActive((cur) => (cur === n - 1 ? null : n - 1)),
         onExitPresent: () => {
           setFullscreen(false);
           if (document.fullscreenElement) {
@@ -953,6 +970,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         },
       },
     );
+    setRuntimeEpoch((n) => n + 1);
   }, [pushHistory, schedulePersist, zoom]);
 
   useEffect(() => {
@@ -961,6 +979,28 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       runtimeRef.current = null;
     };
   }, []);
+
+  // 评审标记随右侧「评审」标签页显示；画布重新挂载后需要重画
+  const review = reviews[currentSlide];
+  useEffect(() => {
+    setReviewHover(null);
+    setReviewActive(null);
+  }, [currentSlide, review?.id]);
+  useEffect(() => {
+    const visible = rightTab === 'review' && !generating && !fullscreen && review && !review.fixed && (review.loading || review.data);
+    const focus = reviewHover ?? reviewActive;
+    runtimeRef.current?.setReviewMarks(
+      visible
+        ? {
+            scanning: review.loading,
+            active: focus === null ? null : focus + 1,
+            marks: (review.data?.issues ?? []).flatMap((x, i) =>
+              review.boxes?.[i]?.length ? [{ n: i + 1, severity: x.severity, boxes: review.boxes[i], muted: !review.picked.includes(i) }] : [],
+            ),
+          }
+        : null,
+    );
+  }, [rightTab, generating, fullscreen, review, reviewHover, reviewActive, runtimeEpoch]);
 
   // 渲染稳定后做一次几何自检（纯本地测量，不调用模型）；生成与演示期间不检查
   useEffect(() => {
@@ -1237,6 +1277,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
 
   // 页面编排（上移/下移/复制/删除）
   const commitSlidesMutation = (nextSlides: string[], focusIdx: number, versionMeta?: { prompt: string; summary: string }) => {
+    setReviews({}); // 页序可能变化，旧评审不再对应
     const nextHtml = nextSlides.join('\n\n');
     const nextCount = nextSlides.length;
     setHtml(nextHtml);
@@ -1302,12 +1343,70 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     requestAnimationFrame(() => chatTextareaRef.current?.focus());
   };
 
-  const handleFixSlideIssues = () => {
-    if (!slideIssues.length) return;
-    setRightTab('ai');
-    setChatScope('replace');
-    setChatInput(`第 ${currentSlide + 1} 页重新排版，保留核心信息，并解决以下问题：${slideIssues.map((x) => x.fix).join('；')}`);
-    requestAnimationFrame(() => chatTextareaRef.current?.focus());
+  const patchReview = (page: number, patch: Partial<PageReview>) =>
+    setReviews((all) => (all[page] ? { ...all, [page]: { ...all[page], ...patch } } : all));
+
+  const handleReviewSlide = async () => {
+    if (generating || review?.loading || !html) return;
+    const page = currentSlide;
+    const id = Date.now();
+    setRightTab('review');
+    setSelected(null);
+    sendToIframe({ type: 'pptw:clear-select' });
+    setReviews((all) => ({ ...all, [page]: { id, loading: true, picked: [] } }));
+    // 等待期间页面被重绘或移动，记录会被清除，迟到的结果不再写回
+    const settle = (patch: Partial<PageReview>) =>
+      setReviews((all) => (all[page]?.id === id ? { ...all, [page]: { ...all[page], loading: false, ...patch } } : all));
+    try {
+      const targets = runtimeRef.current!.collectReviewTargets();
+      const image = await runtimeRef.current!.snapshotCurrentSlide();
+      const res = await api.canvasReview(projectId, {
+        image,
+        pageNumber: page + 1,
+        total: Math.max(slideCount, page + 1),
+        knownIssues: slideIssues.map((x) => x.label.slice(0, 200)),
+        elements: targets,
+      });
+      settle({
+        data: res.review,
+        boxes: res.review.issues.map((x) => resolveReviewBoxes(x, targets)),
+        usage: res.usage,
+        picked: res.review.issues.flatMap((x, i) => (x.severity === 'low' ? [] : [i])),
+      });
+    } catch (e) {
+      settle({ error: (e as Error).message || '评审失败' });
+    }
+  };
+
+  const runReviewFix = async (page: number, prompt: string) => {
+    const ok = await runGenerate(prompt, {
+      currentHtml: html || undefined,
+      currentHeadCss: headCss || undefined,
+      target: { mode: 'replace', slideIndex: page },
+      fixPage: page + 1,
+    });
+    if (!ok) return;
+    const fixed = { count: prompt.match(/^\d+\. /gm)?.length ?? 1, html: docHtmlRef.current.html };
+    setReviews((all) => ({ ...all, [page]: { ...(all[page] ?? { id: Date.now(), picked: [] }), error: undefined, fixed } }));
+  };
+
+  const retryMessage = (content: string) => {
+    const fix = content.match(REVIEW_FIX_RE);
+    void (fix ? runReviewFix(Number(fix[1]) - 1, content) : submitChatFollowup(content));
+  };
+
+  const fixPrompt = (list: string[]) =>
+    `第 ${currentSlide + 1} 页按评审意见修改：\n${list.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n只解决以上问题，其余内容、图片和整体风格保持不变。`;
+
+  const handleFixReview = () => {
+    if (!review?.data || !review.picked.length || generating) return;
+    const list = review.data.issues.filter((_, i) => review.picked.includes(i));
+    void runReviewFix(currentSlide, fixPrompt(list.map((x) => `${x.title}：${x.fix}`)));
+  };
+
+  const handleFixLocalIssues = () => {
+    if (!slideIssues.length || generating) return;
+    void runReviewFix(currentSlide, fixPrompt(slideIssues.map((x) => `${x.label}：${x.fix}`)));
   };
 
   const handleTriggerAppendSlide = () => {
@@ -2083,6 +2182,16 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               已选：{selected.label} · 调属性 →
             </button>
           ) : null}
+          <button
+            type="button"
+            className="hc-rib-review"
+            disabled={generating || !html}
+            onClick={() => (review ? setRightTab('review') : void handleReviewSlide())}
+            title={review ? '查看本页评审结果' : 'AI 看这一页的画面，标出问题并给出改法'}
+          >
+            <Icon name={review?.loading ? 'loader' : 'eye'} size={14} />
+            {review?.loading ? '评审中' : review?.data && !review.fixed ? '查看评审' : 'AI 评审'}
+          </button>
         </div>
       ) : null}
 
@@ -2523,8 +2632,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   <button
                     type="button"
                     className="hc-st-pill hc-st-issue"
-                    onClick={handleFixSlideIssues}
-                    title={`${slideIssues.map((x) => `· ${x.label}`).join('\n')}\n点击后自动填好修复指令，确认后再发送`}
+                    onClick={() => setRightTab('review')}
+                    title={`${slideIssues.map((x) => `· ${x.label}`).join('\n')}\n点击查看并处理`}
                   >
                     {slideIssues[0].label}
                     {slideIssues.length > 1 ? ` 等 ${slideIssues.length} 项` : ''}
@@ -2562,6 +2671,10 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               <button type="button" className={rightTab === 'ai' ? 'active' : ''} onClick={() => setRightTab('ai')}>
                 <Icon name="sparkles" size={13} />
                 AI 对话
+              </button>
+              <button type="button" className={rightTab === 'review' ? 'active' : ''} onClick={() => setRightTab('review')}>
+                <Icon name="eye" size={13} />
+                评审{review?.data?.issues.length && !review.fixed ? ` (${review.data.issues.length})` : ''}
               </button>
               <button type="button" className={rightTab === 'props' ? 'active' : ''} onClick={() => setRightTab('props')}>
                 <Icon name="sliders" size={13} />
@@ -2649,7 +2762,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                                         type="button"
                                         className="hc-msg-retry"
                                         disabled={generating}
-                                        onClick={() => void submitChatFollowup(m.content)}
+                                        onClick={() => retryMessage(m.content)}
                                       >
                                         重试
                                       </button>
@@ -2662,7 +2775,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                                         type="button"
                                         className="hc-msg-retry"
                                         disabled={generating}
-                                        onClick={() => void submitChatFollowup(m.content)}
+                                        onClick={() => retryMessage(m.content)}
                                       >
                                         重试
                                       </button>
@@ -2751,6 +2864,31 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   </div>
                 </div>
               </div>
+            ) : null}
+
+            {rightTab === 'review' ? (
+              <ReviewPanel
+                page={currentSlide}
+                slideHtml={slideHtmlList[currentSlide] ?? ''}
+                headCss={headCss}
+                review={review}
+                localIssues={slideIssues}
+                busy={generating || !html}
+                fixing={generating && generatingTarget?.mode === 'replace' && generatingTarget.slideIndex === currentSlide}
+                canUndoFix={canUndo && review?.fixed?.html === html}
+                activeIdx={reviewActive}
+                costText={review?.usage ? <span title={fmtUsageTooltip(review.usage)}>本次评审 {fmtUsageInline(review.usage)}</span> : null}
+                onReview={() => void handleReviewSlide()}
+                onFix={handleFixReview}
+                onFixLocal={handleFixLocalIssues}
+                onUndoFix={() => {
+                  handleUndo();
+                  patchReview(currentSlide, { fixed: undefined });
+                }}
+                onPick={(i, on) => patchReview(currentSlide, { picked: on ? [...(review?.picked ?? []), i] : (review?.picked ?? []).filter((n) => n !== i) })}
+                onHover={setReviewHover}
+                onActive={setReviewActive}
+              />
             ) : null}
 
             {/* Tab 2: 实时 DOM 属性精调面板 */}

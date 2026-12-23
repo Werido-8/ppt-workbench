@@ -10,6 +10,7 @@ import { HomeAmbientCanvas } from '../components/HomeAmbient';
 import { ComposerSnowCap, HeroSnowfall } from '../components/SnowEffect';
 import { useTheme } from '../theme';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, useWidth } from '../ui';
+import { PROMPT_PRESETS, findSlots, markEmptySlots, stripEmptySlots, type PromptPreset } from './promptPresets';
 import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
 import { useGenTasks } from '../gen/genTaskStore';
 
@@ -104,7 +105,7 @@ const STATUS: Record<string, [string, string]> = {
   generated: ['已生成', 'ok'],
 };
 
-const QUICK_PROMPTS = [
+const SAMPLE_TOPICS = [
   '600MW 智能电厂 AI 监盘与异常预警改造方案',
   '集团级零售电力语义中台建设蓝图',
   'Q4 研发中心效能复盘与下季路线图',
@@ -351,6 +352,18 @@ const ProjectCover = React.memo(function ProjectCover({
   );
 });
 
+const REST_HINTS = ['想做一份什么演示？', '写一句主题，剩下的交给 AI', '也可以把文档或参考图拖进来', '从下面选个场景，填空就能开始'];
+
+/** 收起状态下轮换的提示语 */
+function RestHint() {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setI((n) => (n + 1) % REST_HINTS.length), 3600);
+    return () => window.clearInterval(t);
+  }, []);
+  return <span key={i} className="composer-hint" aria-hidden="true">{REST_HINTS[i]}</span>;
+}
+
 export function Home() {
   const list = useAsync(() => api.projects(), []);
   const templates = useAsync(() => api.templates(), []);
@@ -460,6 +473,71 @@ export function Home() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+
+  // 输入框收起/展开：悬浮意图明确才展开；有内容、有附件或菜单打开时保持展开
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const hoverTimer = useRef<number | undefined>(undefined);
+  const focusedByHover = useRef(false);
+  const skippedSlots = useRef(false);
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
+  const onComposerEnter = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => {
+      setHoverOpen(true);
+      // 用户正在别处输入（如搜索框）时只展开，不抢焦点
+      const cur = document.activeElement;
+      if (!cur || cur === document.body) {
+        focusedByHover.current = true;
+        textareaRef.current?.focus({ preventScroll: true });
+      }
+    }, 140);
+  };
+  const onComposerLeave = () => {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => {
+      setHoverOpen(false);
+      if (focusedByHover.current && !textareaRef.current?.value && document.activeElement === textareaRef.current) {
+        textareaRef.current?.blur();
+      }
+      focusedByHover.current = false;
+    }, 450);
+  };
+
+  const selectSlot = (text: string, from = 0, back = false) => {
+    const slots = findSlots(text);
+    if (!slots.length) return false;
+    const next = back
+      ? [...slots].reverse().find((s) => s.end <= from) ?? slots[slots.length - 1]
+      : slots.find((s) => s.start >= from) ?? slots[0];
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+      textareaRef.current?.setSelectionRange(next.start, next.end);
+    });
+    return true;
+  };
+
+  const activePreset = PROMPT_PRESETS.find((p) => prompt.startsWith(p.content.split('【')[0]) && prompt.length > 20 && selectedScenario === p.scenarioId);
+
+  const applyPreset = async (p: PromptPreset) => {
+    const draft = prompt.trim();
+    const untouched = !draft || PROMPT_PRESETS.some((x) => x.content === prompt);
+    let content = p.content;
+    if (!untouched) {
+      // 已写了一句主题：直接填进第一处；已写了较长内容：先确认再替换
+      if (draft.length <= 40 && !draft.includes('\n')) content = content.replace(/【[^】]+】/, () => draft);
+      else if (!(await confirmDialog({ title: '替换已写的内容？', message: `输入框里的文字会换成“${p.label}”提示词。`, confirmText: '替换', danger: false, icon: 'fileText' }))) return;
+    }
+    skippedSlots.current = false;
+    focusedByHover.current = false;
+    closeAllMenus();
+    setPrompt(content);
+    setSelectedScenario(p.scenarioId);
+    setPageCount(p.pages);
+    selectSlot(content);
+  };
 
   const closeAllMenus = () => {
     setTrigger(null);
@@ -633,7 +711,7 @@ export function Home() {
         setBlank(true);
         break;
       case 'sample':
-        setPrompt(QUICK_PROMPTS[Math.floor(Math.random() * QUICK_PROMPTS.length)]);
+        setPrompt(SAMPLE_TOPICS[Math.floor(Math.random() * SAMPLE_TOPICS.length)]);
         textareaRef.current?.focus();
         break;
     }
@@ -791,14 +869,22 @@ export function Home() {
       textareaRef.current?.focus();
       return;
     }
-    const basePrompt = text || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
+    // 场景提示词还有没填的地方：第一次提醒并定位，再点一次则按“未提供”处理
+    const emptySlots = findSlots(prompt).length;
+    if (emptySlots && !skippedSlots.current) {
+      skippedSlots.current = true;
+      toast(`还有 ${emptySlots} 处【】没填。补充后效果更好，再点一次可直接生成`);
+      selectSlot(prompt);
+      return;
+    }
+    const basePrompt = markEmptySlots(text) || '根据随附图片的内容与排版结构，生成一页高还原、可编辑的演示幻灯片';
     const effectivePrompt = selectedStyle ? `${basePrompt}\n\n${selectedStyle.promptHint}` : basePrompt;
     const goOutline = shouldUseOutlineForCanvas(text, attachedFiles);
     const resolvedPageCount = extractExplicitPageCount(text) ?? pageCount;
     setSubmitting(true);
     try {
       const draftBrief: Brief = {
-        topic: text.slice(0, 48) || 'AI 直出幻灯片',
+        topic: stripEmptySlots(text).slice(0, 48) || 'AI 直出幻灯片',
         requirements: effectivePrompt,
         scenario: selectedScenario,
         pageCount: resolvedPageCount,
@@ -891,6 +977,11 @@ export function Home() {
         return;
       }
     }
+    if (e.key === 'Tab' && !trigger) {
+      const el = e.currentTarget;
+      if (selectSlot(prompt, e.shiftKey ? el.selectionStart : el.selectionEnd, e.shiftKey)) e.preventDefault();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       void startHtmlCanvasFromComposer();
@@ -948,6 +1039,9 @@ export function Home() {
 
   const hasContextPills = !!selectedTpl || !!selectedStyle || attachedFiles.length > 0 || selectedScenario !== 'project-report' || pageCount !== 10;
 
+  const composerOpen =
+    hoverOpen || composerFocused || !!prompt || hasContextPills || dragOver || submitting || !!trigger || plusOpen || promptOpen || styleOpen || modeMenuOpen;
+
   return (
     <div className={`home-stage theme-${theme}`}>
       <HomeAmbientCanvas enabled />
@@ -961,9 +1055,16 @@ export function Home() {
           </div>
           <h1 className="home-title">把复杂方案，雕琢成克制有力的演示</h1>
 
+          <div className={`composer-zone ${composerOpen ? 'is-open' : ''}`} onPointerLeave={onComposerLeave}>
+          <div className="composer-slot">
           <div
             ref={composerRef}
             className={`composer-wrap ${snow ? 'has-snow' : ''}`}
+            onPointerEnter={onComposerEnter}
+            onPointerDown={() => { focusedByHover.current = false; }}
+            onClick={() => { if (!composerOpen) textareaRef.current?.focus(); }}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setComposerFocused(false); }}
             onDragOver={(e) => {
               e.preventDefault();
               setDragOver(true);
@@ -1030,8 +1131,13 @@ export function Home() {
                 </div>
               ) : null}
 
+              <div className="composer-line">
+              <span className="composer-lead" aria-hidden="true"><Icon name="sparkles" size={17} /></span>
+              {!composerOpen ? <RestHint /> : null}
               <textarea
                 ref={textareaRef}
+                rows={1}
+                aria-label="描述你想做的演示"
                 value={prompt}
                 onChange={handleTextareaChange}
                 onKeyDown={handleKeyDown}
@@ -1040,8 +1146,10 @@ export function Home() {
                   const caret = (e.target as HTMLTextAreaElement).selectionStart ?? prompt.length;
                   setTrigger(detectTrigger(prompt, caret));
                 }}
-                placeholder="描述你的演示主题……输入 @ 选用母版，输入 / 唤起命令，或直接贴入参考图与文档，⌘↵ 开始创作"
+                placeholder={composerOpen ? '写下主题、听众和要点，也可以直接粘贴图片或文档。输入 @ 选母版，输入 / 用命令' : ''}
               />
+              <span className="composer-go" aria-hidden="true"><Icon name="arrowUp" size={16} /></span>
+              </div>
 
               <div className="composer-bar">
                 <div className="composer-plus-wrap">
@@ -1527,12 +1635,15 @@ export function Home() {
             </div>
           </div>
 
-          <div className="composer-prompts">
-            {QUICK_PROMPTS.map((item) => (
-              <button key={item} type="button" className="chip" onClick={() => setPrompt(item)}>
-                {item}
+          </div>
+          <div className="composer-prompts" role="group" aria-label="场景提示词">
+            {PROMPT_PRESETS.map((p) => (
+              <button key={p.id} type="button" className={`chip composer-scene ${activePreset?.id === p.id ? 'active' : ''}`} title={`${p.hint}（${p.pages} 页）`} onClick={() => void applyPreset(p)}>
+                <Icon name={p.icon} size={13} />
+                {p.label}
               </button>
             ))}
+          </div>
           </div>
         </div>
       </section>
@@ -1651,8 +1762,8 @@ export function Home() {
                     onClick={async (e) => {
                       e.stopPropagation();
                       const ok = await confirmDialog({
-                        title: '删除演示项目',
-                        message: `确定删除「${p.title}」？删除后项目内容与历史版本将一并移除且不可恢复。`,
+                        title: '删除这个演示？',
+                        message: `「${p.title}」的内容和历史版本会一起删除，无法恢复。`,
                       });
                       if (!ok) return;
                       try {

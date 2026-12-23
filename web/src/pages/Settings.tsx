@@ -3,7 +3,8 @@ import { Modal, confirmDialog, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { api } from '../api';
-import type { AppConfig, Pipeline, ProviderInfo, ReasoningEffort, SkillInfo } from '../api';
+import type { AppConfig, ProviderInfo, ReasoningEffort } from '../api';
+import { CanvasFlow } from './CanvasFlow';
 import { AUTO_SAVE_OPTIONS, formatAutoSaveLabel, setAutoSaveSec, useSavePrefs } from '../editor/savePrefs';
 
 const REASONING_OPTIONS: { value: ReasoningEffort; label: string }[] = [
@@ -17,6 +18,7 @@ const TASK_ROWS = [
   { key: 'default', name: '画页面', desc: '主力模型：生成和重绘整页，最影响效果与费用；未单列的环节也用它' },
   { key: 'outline', name: '写大纲', desc: '规划每页的标题、要点和版式' },
   { key: 'edit', name: '局部修改', desc: '修改选中的元素、生成演讲稿' },
+  { key: 'review', name: '评审', desc: '看页面截图找问题，需要支持图片的模型' },
 ];
 const REASONING_LABEL: Record<ReasoningEffort, string> = {
   auto: '默认',
@@ -26,9 +28,6 @@ const REASONING_LABEL: Record<ReasoningEffort, string> = {
   high: '高推理',
 };
 import './pages.css';
-
-const SRC: Record<string, string> = { workspace: '工作区已有', builtin: '内置', custom: '自定义' };
-const MODE: Record<string, string> = { instructions: '指令注入', checker: '程序检查' };
 
 interface EndpointTemplate {
   key: string;
@@ -129,10 +128,6 @@ const ENDPOINT_TEMPLATES: EndpointTemplate[] = [
 
 export function Settings() {
   const cfg = useAsync(() => api.config(), []);
-  const skills = useAsync(() => api.skills(), []);
-  const pipes = useAsync(() => api.pipelines(), []);
-  const tpls = useAsync(() => api.templates(), []);
-  const stages = cfg.data?.stages ?? {};
 
   return (
     <div className="container">
@@ -144,17 +139,9 @@ export function Settings() {
       </div>
       {cfg.error ? <div className="err">{cfg.error.message}</div> : null}
       {cfg.data ? <Providers cfg={cfg.data} reload={cfg.reload} /> : null}
+      {cfg.data ? <CanvasFlow cfg={cfg.data} /> : null}
 
       <SavePreferencesSection />
-
-      <div className="section-h"><Icon name="bookOpen" size={16} className="section-h-ico" /><h2>Skills</h2></div>
-      <SkillTable skills={skills.data ?? []} stages={stages} />
-
-      <div className="section-h"><Icon name="workflow" size={16} className="section-h-ico" /><h2>生成流程</h2></div>
-      <Pipelines pipelines={pipes.data ?? []} stages={stages} skills={skills.data ?? []} reload={pipes.reload} />
-
-      <div className="section-h"><Icon name="layers" size={16} className="section-h-ico" /><h2>模板与流程</h2></div>
-      <Assoc templates={tpls.data ?? []} pipelines={pipes.data ?? []} skills={skills.data ?? []} />
     </div>
   );
 }
@@ -783,156 +770,5 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
       ) : null}
       {err ? <div className="err" style={{ marginTop: 10 }}>{err}</div> : null}
     </Modal>
-  );
-}
-
-function SkillTable({ skills, stages }: { skills: SkillInfo[]; stages: Record<string, string> }) {
-  const [view, setView] = useState<SkillInfo | null>(null);
-  const doc = useAsync(() => (view ? api.skillDoc(view.id) : Promise.resolve(null)), [view?.id]);
-  return (
-    <>
-      <div className="card" style={{ overflow: 'auto' }}>
-        <table className="tbl">
-          <thead><tr><th>名称</th><th>ID</th><th>来源</th><th>类型</th><th>绑定阶段</th><th>说明</th><th></th></tr></thead>
-          <tbody>
-            {skills.map((s) => (
-              <tr key={s.id}>
-                <td><b>{s.name}</b></td>
-                <td className="mono">{s.id}</td>
-                <td><span className={`tag ${s.source === 'workspace' ? 'brand' : ''}`}>{SRC[s.source] ?? s.source}</span></td>
-                <td>{MODE[s.mode] ?? s.mode}</td>
-                <td><div className="chips" style={{ gap: 4 }}>{s.stages.length ? s.stages.map((st) => <span key={st} className="tag">{stages[st] ?? st}</span>) : <span className="faint">—</span>}{s.canvas ? <span className="tag brand" title="AI 直出画布会使用该 Skill 的精简摘要">AI 直出画布</span> : null}</div></td>
-                <td className="muted small" style={{ maxWidth: 360 }}>{s.description}</td>
-                <td><button className="btn sm" onClick={() => setView(s)}><Icon name="bookOpen" size={12} />查看</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {view ? (
-        <Modal title={`${view.name}（${view.id}）`} icon="bookOpen" onClose={() => setView(null)}>
-          {doc.error ? <div className="err">{doc.error.message}</div> : <pre className="code" style={{ maxHeight: '60vh' }}>{doc.loading ? '加载中…' : (doc.data?.doc ?? '')}</pre>}
-        </Modal>
-      ) : null}
-    </>
-  );
-}
-
-function Flow({ p, stages }: { p: Pipeline; stages: Record<string, string> }) {
-  return (
-    <div className="flow">
-      {p.steps.map((s, i) => (
-        <span key={i} style={{ display: 'contents' }}>
-          {i > 0 ? <span className="arrow">→</span> : null}
-          <span className={`st ${s.skills?.length ? 'has' : ''}`}>
-            <b>{stages[s.stage] ?? s.stage}</b>
-            {s.skills?.length ? <span className="sk">{s.skills.map((k) => <span key={k} className="tag brand">{k}</span>)}</span> : <span className="faint small">无 Skill</span>}
-          </span>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function Pipelines({ pipelines, stages, skills, reload }: { pipelines: Pipeline[]; stages: Record<string, string>; skills: SkillInfo[]; reload: () => void }) {
-  const [edit, setEdit] = useState<{ p: Pipeline; isNew: boolean } | null>(null);
-  const duplicate = (p: Pipeline) => {
-    let n = 1;
-    while (pipelines.some((x) => x.id === `${p.id}-copy${n > 1 ? n : ''}`)) n++;
-    const id = `${p.id}-copy${n > 1 ? n : ''}`;
-    setEdit({ p: { ...p, id, name: `${p.name}（副本）`, builtin: undefined }, isNew: true });
-  };
-  return (
-    <>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {pipelines.map((p) => (
-          <div className="card" key={p.id}><div className="card-body">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-              <b>{p.name}</b><span className="mono faint">{p.id}</span>
-              {p.builtin ? <span className="tag">内置</span> : <span className="tag brand">自定义</span>}
-              <span className="muted small" style={{ flex: 1 }}>{p.description}</span>
-              <button className="btn sm" onClick={() => setEdit({ p, isNew: false })}><Icon name="sliders" size={12} />编辑</button>
-              <button className="btn sm" onClick={() => duplicate(p)}><Icon name="copy" size={12} />新建流程（复制此流程）</button>
-            </div>
-            <Flow p={p} stages={stages} />
-          </div></div>
-        ))}
-      </div>
-      {edit ? <PipelineEditor init={edit.p} isNew={edit.isNew} stages={stages} skills={skills} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} /> : null}
-    </>
-  );
-}
-
-function PipelineEditor({ init, isNew, stages, skills, onClose, onSaved }: { init: Pipeline; isNew: boolean; stages: Record<string, string>; skills: SkillInfo[]; onClose: () => void; onSaved: () => void }) {
-  const { builtin: _b, ...plain } = init;
-  const [text, setText] = useState(JSON.stringify(plain, null, 2));
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const parsed = useMemo(() => {
-    try {
-      return { ok: true as const, v: JSON.parse(text) as Pipeline };
-    } catch (e) {
-      return { ok: false as const, msg: (e as Error).message };
-    }
-  }, [text]);
-  const save = async () => {
-    if (!parsed.ok) return setErr(`JSON 格式错误：${parsed.msg}`);
-    const p = parsed.v;
-    if (!p.id || !p.name || !Array.isArray(p.steps)) return setErr('必须包含 id、name 与 steps 数组');
-    const bad = p.steps.find((s) => !stages[s.stage]);
-    if (bad) return setErr(`未知阶段：${bad.stage}（可用：${Object.keys(stages).join('、')}）`);
-    setBusy(true);
-    setErr('');
-    try {
-      await api.savePipeline(p);
-      toast(`流程「${p.name}」已保存`);
-      onSaved();
-    } catch (e) {
-      setErr((e as Error).message);
-      toastError(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      wide
-      icon="workflow"
-      title={isNew ? '新建流程' : `编辑流程：${init.name}`}
-      onClose={onClose}
-      footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={busy} onClick={save}><Icon name="save" size={13} />保存</button></>}
-    >
-      <div className="field" style={{ marginBottom: 0 }}>
-        <label><Icon name="terminal" size={13} />流程定义 JSON</label>
-        <textarea className="textarea mono" style={{ minHeight: 340 }} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
-      </div>
-      {!parsed.ok ? <div className="err" style={{ marginTop: 6 }}>JSON 格式错误：{parsed.msg}</div> : null}
-      {err ? <div className="err" style={{ marginTop: 6 }}>{err}</div> : null}
-    </Modal>
-  );
-}
-
-function Assoc({ templates, pipelines, skills }: { templates: { id: string; name: string; pipelines?: string[] }[]; pipelines: Pipeline[]; skills: SkillInfo[] }) {
-  const pName = (id: string) => pipelines.find((p) => p.id === id);
-  const skillsOf = (p: Pipeline) => Array.from(new Set(p.steps.flatMap((s) => s.skills ?? [])));
-  return (
-    <div className="card" style={{ overflow: 'auto' }}>
-      <table className="tbl">
-        <thead><tr><th>模板</th><th>推荐流程</th><th>涉及的 Skills</th></tr></thead>
-        <tbody>
-          {templates.map((t) => {
-            const ps = (t.pipelines ?? []).map(pName).filter((x): x is Pipeline => !!x);
-            const sk = Array.from(new Set(ps.flatMap(skillsOf)));
-            return (
-              <tr key={t.id}>
-                <td><b>{t.name}</b> <span className="faint mono">{t.id}</span></td>
-                <td>{ps.length ? <div className="chips" style={{ gap: 4 }}>{ps.map((p) => <span key={p.id} className="tag brand">{p.name}</span>)}</div> : <span className="faint">未指定（使用标准流程）</span>}</td>
-                <td><div className="chips" style={{ gap: 4 }}>{sk.length ? sk.map((k) => <span key={k} className="tag" title={skills.find((s) => s.id === k)?.description}>{skills.find((s) => s.id === k)?.name ?? k}</span>) : <span className="faint">—</span>}</div></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
   );
 }

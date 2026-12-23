@@ -8,6 +8,8 @@
  */
 import type { HtmlSelectedStyle } from './iframeShell';
 import { auditSlide, type SlideIssue } from './slideAudit';
+import { snapshotSlide } from './slideSnapshot';
+import { collectReviewTargets, type ReviewBox, type ReviewTarget } from './reviewTargets';
 
 export interface IframeSelectionPayload {
   slideIndex: number;
@@ -23,6 +25,7 @@ export interface IframeSelectionPayload {
 }
 
 export interface IframeRuntimeCallbacks {
+  onReviewMark?: (n: number) => void;
   onSlideState: (currentSlide: number, totalSlides: number) => void;
   onSelect: (payload: IframeSelectionPayload) => void;
   onRect: (rect: { left: number; top: number; width: number; height: number }) => void;
@@ -50,6 +53,12 @@ export interface IframeRuntimeController {
   getCleanSlidesHtml: () => { slidesHtml: string; slideCount: number };
   /** 对当前页做渲染后几何自检 */
   auditCurrentSlide: () => SlideIssue[];
+  /** 当前页截图（1280×720 JPEG Data URL） */
+  snapshotCurrentSlide: () => Promise<string>;
+  /** 当前页可见元素清单，供评审按编号定位 */
+  collectReviewTargets: () => ReviewTarget[];
+  /** 在当前页上叠加评审标记（不进入幻灯片 HTML，不影响导出）；传 null 清除 */
+  setReviewMarks: (state: ReviewMarksState | null) => void;
   destroy: () => void;
 }
 
@@ -58,6 +67,32 @@ const TEXT_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'BLOCK
 function isDomElement(v: unknown): v is Element {
   return !!v && typeof v === 'object' && 'nodeType' in v && (v as Node).nodeType === 1;
 }
+
+export interface ReviewMarksState {
+  /** 正在评审：显示扫描线 */
+  scanning?: boolean;
+  marks: { n: number; severity: 'high' | 'medium' | 'low'; boxes: ReviewBox[]; muted?: boolean }[];
+  /** 需要圈出范围的编号 */
+  active: number | null;
+}
+
+const REVIEW_CSS = `
+#pptw-review-layer{position:fixed;z-index:9990;pointer-events:none;overflow:visible}
+#pptw-review-layer .rv{position:absolute;inset:0;--c:#2563eb}
+#pptw-review-layer .rv.high{--c:#dc2626}
+#pptw-review-layer .rv.medium{--c:#d97706}
+#pptw-review-layer .rv i{position:absolute;margin:-2px;border:1.5px solid var(--c);border-radius:5px;box-shadow:0 0 0 1px rgba(255,255,255,.85);background:color-mix(in srgb,var(--c) 7%,transparent);opacity:0;transition:opacity .15s;box-sizing:content-box;padding:.5px}
+#pptw-review-layer .rv.on i{opacity:1}
+#pptw-review-layer .rv button{position:absolute;margin:-7px 0 0 -31px;width:24px;height:24px;padding:0;border:2px solid #fff;border-radius:50%;background:var(--c);color:#fff;font:700 12px/1 system-ui,sans-serif;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(15,23,42,.28);transition:transform .15s}
+#pptw-review-layer .rv.on{z-index:1}
+#pptw-review-layer .rv.on button{transform:scale(1.18)}
+#pptw-review-layer .rv.muted{--c:#64748b}
+#pptw-review-layer .rv.muted.on{--c:#2563eb}
+#pptw-review-layer.scan{overflow:hidden}
+#pptw-review-layer.scan::after{content:'';position:absolute;left:0;right:0;top:0;height:28%;background:linear-gradient(to bottom,transparent,rgba(37,99,235,.13));border-bottom:2px solid rgba(37,99,235,.55);animation:pptwReviewScan 2.4s ease-in-out infinite}
+@keyframes pptwReviewScan{from{transform:translateY(-100%)}to{transform:translateY(360%)}}
+@media (prefers-reduced-motion:reduce){#pptw-review-layer.scan::after{animation:none;height:100%}}
+html.present #pptw-review-layer{display:none}`;
 
 export function attachIframeRuntime(
   iframe: HTMLIFrameElement,
@@ -547,6 +582,58 @@ export function attachIframeRuntime(
     cb.onSlideState(currentSlide, slides.length);
   };
 
+  // 评审标记层：挂在 body 上、独立于幻灯片 DOM，因此不会被保存或导出
+  let reviewLayer: HTMLElement | null = null;
+  const placeReviewLayer = () => {
+    const slide = getSlides()[currentSlide];
+    if (!reviewLayer || !slide) return;
+    const r = getViewportRect(slide);
+    Object.assign(reviewLayer.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  };
+  const renderReviewMarks = (state: ReviewMarksState | null) => {
+    reviewLayer?.remove();
+    reviewLayer = null;
+    if (!state) return;
+    if (!doc.getElementById('pptw-review-css')) {
+      const style = doc.createElement('style');
+      style.id = 'pptw-review-css';
+      style.textContent = REVIEW_CSS;
+      doc.head.appendChild(style);
+    }
+    reviewLayer = doc.createElement('div');
+    reviewLayer.id = 'pptw-review-layer';
+    reviewLayer.classList.toggle('scan', Boolean(state.scanning));
+    if (state.active !== null) {
+      hoverBox.style.display = 'none';
+      hoverTag.style.display = 'none';
+    }
+    const pins: { x: number; y: number }[] = [];
+    for (const m of state.marks) {
+      const el = doc.createElement('div');
+      el.className = `rv ${m.severity}${m.muted ? ' muted' : ''}${state.active === m.n ? ' on' : ''}`;
+      for (const [t, l, b, r] of m.boxes) {
+        const frame = doc.createElement('i');
+        frame.style.cssText = `left:${l / 10}%;top:${t / 10}%;width:${(r - l) / 10}%;height:${(b - t) / 10}%`;
+        el.appendChild(frame);
+      }
+      // 编号放在第一处的左上角；与其他编号重叠时向右错开（26 ≈ 一个编号宽度的千分比）
+      let [y, x] = m.boxes[0];
+      while (pins.some((p) => Math.abs(p.x - x) < 24 && Math.abs(p.y - y) < 42)) x += 26;
+      pins.push({ x, y });
+      const pin = doc.createElement('button');
+      pin.type = 'button';
+      pin.textContent = String(m.n);
+      pin.style.cssText = `left:${x / 10}%;top:${y / 10}%`;
+      pin.setAttribute('aria-label', `查看第 ${m.n} 条评审意见`);
+      pin.addEventListener('click', () => cb.onReviewMark?.(m.n));
+      el.appendChild(pin);
+      reviewLayer.appendChild(el);
+    }
+    doc.body.appendChild(reviewLayer);
+    placeReviewLayer();
+  };
+  on(holder, 'scroll', placeReviewLayer, { passive: true });
+
   const updateScale = () => {
     const hs = win.getComputedStyle(holder);
     const padX = (parseFloat(hs.paddingLeft) || 0) + (parseFloat(hs.paddingRight) || 0);
@@ -561,6 +648,7 @@ export function attachIframeRuntime(
     wrapper.style.zoom = '';
     wrapper.style.transform = `scale(${currentZoom})`;
     wrapper.style.transformOrigin = 'center center';
+    placeReviewLayer();
     if (selectedEl) {
       const rect = updateSelectBox();
       if (rect) cb.onRect(rect);
@@ -583,6 +671,11 @@ export function attachIframeRuntime(
     hoverTag.style.left = `${Math.max(6, rect.left)}px`;
     hoverTag.style.top = `${Math.max(6, rect.top - 24)}px`;
     hoverTag.style.display = 'block';
+  });
+
+  on(doc.documentElement, 'mouseleave', () => {
+    hoverBox.style.display = 'none';
+    hoverTag.style.display = 'none';
   });
 
   on(wrapper, 'mouseleave', () => {
@@ -1228,6 +1321,16 @@ export function attachIframeRuntime(
       const slide = getSlides()[currentSlide];
       return slide ? auditSlide(slide, win) : [];
     },
+    async snapshotCurrentSlide() {
+      const slide = getSlides()[currentSlide];
+      if (!slide) throw new Error('当前页尚未生成');
+      return snapshotSlide(slide);
+    },
+    collectReviewTargets() {
+      const slide = getSlides()[currentSlide];
+      return slide ? collectReviewTargets(slide) : [];
+    },
+    setReviewMarks: renderReviewMarks,
     destroy() {
       if (inputTimer !== null) win.clearTimeout(inputTimer);
       disposers.forEach((fn) => {

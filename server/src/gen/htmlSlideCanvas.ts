@@ -563,13 +563,18 @@ export async function generateHtmlCanvasSlides(opts: {
   prevMessages?: HtmlCanvasMessage[];
   prevSlideCount?: number;
   currentSlideIndex?: number;
+  /** 明确指定只重绘某一页（如按评审意见修复），跳过关键词意图识别，且不新增配图 */
+  fixPage?: number;
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: CanvasChunk) => void;
 }): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number; notice?: string; usage?: LlmUsage }> {
   const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
   const prevCount = existingSlides.length;
-  const intent = detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
+  const fixing = Boolean(opts.fixPage && opts.fixPage <= prevCount);
+  const intent: CanvasGenIntent = fixing
+    ? { mode: 'replace', pageNumber: opts.fixPage! }
+    : detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
 
   const deckTitle = opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片';
   const focusCurrent = Math.max(0, Math.min(prevCount - 1, opts.currentSlideIndex ?? 0));
@@ -579,7 +584,7 @@ export async function generateHtmlCanvasSlides(opts: {
       : undefined;
 
   // 纯换色：本地替换主色系，即时完成且零费用
-  const recolorTarget = (intent.mode === 'deck' || intent.mode === 'replace') && !opts.extraImageUrls?.length ? parseRecolorTarget(opts.prompt) : null;
+  const recolorTarget = !fixing && (intent.mode === 'deck' || intent.mode === 'replace') && !opts.extraImageUrls?.length ? parseRecolorTarget(opts.prompt) : null;
   if (recolorTarget) {
     const pageIdx = intent.mode === 'replace' ? intent.pageNumber - 1 : -1;
     const source = pageIdx >= 0 ? [existingSlides[pageIdx]] : existingSlides;
@@ -677,7 +682,7 @@ export async function generateHtmlCanvasSlides(opts: {
   const needHistoricalImages =
     existingSlides.length === 0 ||
     Boolean(opts.extraImageUrls?.length) ||
-    /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt);
+    (!fixing && /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt));
   const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
   const images = needHistoricalImages ? allImages : [];
 
@@ -685,7 +690,7 @@ export async function generateHtmlCanvasSlides(opts: {
   const deckAiImages = listAiImageUrls(existingSlides.join('\n')).length;
   const turnMode = intent.mode === 'append' ? 'append' : intent.mode === 'full' || intent.mode === 'deck' ? 'full' : 'replace';
   const requestedPages = extractExplicitPageCount(opts.prompt);
-  const imageBudget = !resolveImageModel()
+  const imageBudget = fixing || !resolveImageModel()
     ? 0
     : prevCount === 0
       ? wantsNoImages(opts.prompt)

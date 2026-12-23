@@ -5,7 +5,7 @@
     { "stage": "analyze_refs" },
     { "stage": "outline", "skills": ["exec-accurate-tech-writing"] },
     { "stage": "style" },
-    { "stage": "plan", "skills": ["reference-driven-pptx"] },
+    { "stage": "plan" },
     { "stage": "generate" },
     { "stage": "render_check", "skills": ["render-check", "libreoffice-render"] },
     { "stage": "fix", "skills": ["exec-accurate-tech-writing", "slide-design-review"] }

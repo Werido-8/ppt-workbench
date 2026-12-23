@@ -264,3 +264,58 @@ describe('Skill 摘要', () => {
     expect(cssForSlide(css, page(2))).toBe('.a{color:red}\n@media print{#slide2 .c{y:2}}');
   });
 });
+
+describe('AI 评审本页', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+  const newProject = async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/projects', payload: { title: '评审', brief: { topic: '评审' } } });
+    return r.json().id ?? r.json().project?.id;
+  };
+
+  it('带截图与评审 Skill 请求，结果排序并限量', async () => {
+    const id = await newProject();
+    const issue = (severity: string, n: number) => ({ severity, title: `问题${n}`, detail: 'd', fix: 'f' });
+    respond = () => ({ text: JSON.stringify({ sawImage: true, summary: '总评', issues: [{ ...issue('low', 1), box: [10, 20, 'a', 5], targets: ['E2', 'E2', 'E99'] }, { ...issue('high', 2), box: [100, 50, 300, 1200] }, issue('x', 3), { title: '无改法' }, issue('low', 4), issue('low', 5), issue('low', 6)] }) });
+    const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 2, total: 3, knownIssues: ['底部溢出'], elements: [{ id: 'E2', kind: '文字', text: '数据层说明', box: [1, 2, 3, 4] }] } });
+    expect(r.statusCode).toBe(200);
+    const { review, usage } = r.json();
+    expect(review.issues.map((x: { title: string }) => x.title)).toEqual(['问题2', '问题3', '问题1', '问题4', '问题5']);
+    expect(review.issues[0].box).toEqual([100, 50, 300, 1000]);
+    expect(review.issues[2].box).toBeUndefined();
+    expect(review.issues[2].targets).toEqual(['E2']);
+    expect(calls[0].user).toContain('E2 文字 [1,2,3,4] 数据层说明');
+    expect(usage.totalTokens).toBeGreaterThan(0);
+    expect(calls[0].system).toContain('slide-design-review');
+    expect(calls[0].user).toContain('底部溢出');
+  });
+
+  it('模型看不到图或截图格式不对时报错', async () => {
+    const id = await newProject();
+    respond = () => ({ text: '{"sawImage":false}' });
+    const url = `/api/projects/${id}/canvas/review`;
+    const blind = await app.inject({ method: 'POST', url, payload: { image: PNG, pageNumber: 1, total: 1 } });
+    expect(blind.statusCode).toBe(502);
+    expect(blind.json().error).toContain('不支持看图');
+    calls = [];
+    const bad = await app.inject({ method: 'POST', url, payload: { image: 'https://example.com/a.png', pageNumber: 1, total: 1 } });
+    expect(bad.statusCode).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('修复评审意见只重绘指定页，不受“新增”“所有页”“换色”等字样影响', async () => {
+    const { generateHtmlCanvasSlides } = await import('../src/gen/htmlSlideCanvas');
+    const { Projects } = await import('../src/db');
+    const project = Projects.get(await newProject())!;
+    respond = () => ({ text: page(2, '已修复') });
+    for (const prompt of ['第 2 页按评审意见修改：\n1. 重点：新增一页式总结条，所有页面标题统一', '主色换成绿色']) {
+      calls = [];
+      const r = await generateHtmlCanvasSlides({ project, prompt, currentHtml: deck(3), currentSlideIndex: 0, fixPage: 2 });
+      expect(calls).toHaveLength(1);
+      expect(r.replacedPage).toBe(2);
+      expect(r.parsed.slideCount).toBe(3);
+      expect(r.parsed.slidesHtml).toContain('原文1');
+      expect(r.parsed.slidesHtml).toContain('已修复');
+      expect(r.parsed.slidesHtml).toContain('原文3');
+    }
+  });
+});

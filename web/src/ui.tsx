@@ -105,9 +105,6 @@ function ConfirmDialogHost() {
       if (e.key === 'Escape') {
         e.stopPropagation();
         close(false);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        close(true);
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -118,25 +115,17 @@ function ConfirmDialogHost() {
   const danger = cur.danger !== false;
   return (
     <div className="modal-mask confirm-mask" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
-      <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div className="modal-head">
-          <span className={`modal-title-ico ${danger ? 'danger' : ''}`}>
-            <Icon name={cur.icon ?? (danger ? 'trash' : 'sparkles')} size={15} />
-          </span>
-          <div id="confirm-title" className="modal-title-txt">{cur.title}</div>
-          <button type="button" className="btn ghost icon x" onClick={() => close(false)} aria-label="关闭">
-            <Icon name="x" size={14} />
-          </button>
-        </div>
-        <div className="modal-body confirm-body">{cur.message}</div>
-        <div className="modal-foot">
-          <button type="button" className="btn" onClick={() => close(false)}>
-            <Icon name="x" size={13} />
-            {cur.cancelText ?? '取消'}
-          </button>
-          <button type="button" className={`btn ${danger ? 'btn-danger-solid' : 'primary'}`} autoFocus onClick={() => close(true)}>
-            <Icon name={danger ? 'trash' : 'check'} size={13} />
-            {cur.confirmText ?? (danger ? '确认删除' : '确定')}
+      <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
+        <span className={`confirm-ico ${danger ? 'danger' : ''}`}>
+          <Icon name={cur.icon ?? (danger ? 'trash' : 'save')} size={18} />
+        </span>
+        <h2 id="confirm-title">{cur.title}</h2>
+        <p id="confirm-msg">{cur.message}</p>
+        {/* 危险操作默认聚焦“取消”，避免误按回车直接删除 */}
+        <div className="confirm-acts">
+          <button type="button" className="btn" autoFocus={danger} onClick={() => close(false)}>{cur.cancelText ?? '取消'}</button>
+          <button type="button" className={`btn ${danger ? 'btn-danger-solid' : 'primary'}`} autoFocus={!danger} onClick={() => close(true)}>
+            {cur.confirmText ?? (danger ? '删除' : '确定')}
           </button>
         </div>
       </div>

@@ -436,7 +436,7 @@ async function rasterizeSvgElement(svgEl: SVGElement, w: number, h: number): Pro
 }
 
 /** 将 Font Awesome <i> 图标按 iframe 文档内已加载字体 3× 栅格化为透明 PNG，彻底消除 WPS 缺字豆腐块 ☒ */
-function rasterizeIconElement(el: HTMLElement, win: Window, doc: Document, w: number, h: number): string | null {
+export function rasterizeIconElement(el: HTMLElement, win: Window, doc: Document, w: number, h: number): string | null {
   try {
     const before = win.getComputedStyle(el, '::before');
     const rawContent = before.content;
