@@ -72,7 +72,9 @@ export type IconName =
   | 'minimize'
   | 'loader'
   | 'code'
-  | 'zap';
+  | 'zap'
+  | 'edit'
+  | 'share';
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   const props: React.SVGProps<SVGSVGElement> = {
@@ -522,6 +524,22 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: nu
           <rect x="12.2" y="10.2" width="3.6" height="4.8" rx="1" fill="var(--accent)" />
           {/* 底部极简投影底座 */}
           <path d="M7.5 21h7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeOpacity="0.65" />
+        </svg>
+      );
+    case 'edit':
+      return (
+        <svg {...props}>
+          <path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z" />
+          <path d="m14 8 3 3" />
+        </svg>
+      );
+    case 'share':
+      return (
+        <svg {...props}>
+          <circle cx="18" cy="5" r="2.6" />
+          <circle cx="6" cy="12" r="2.6" />
+          <circle cx="18" cy="19" r="2.6" />
+          <path d="m8.3 10.7 7.4-4.3M8.3 13.3l7.4 4.3" />
         </svg>
       );
     case 'eye':

@@ -438,6 +438,12 @@ function TemplatePick({ id, name, desc, active, recommended, onClick }: { id: st
   );
 }
 
+/** 导入模板时自动生成的说明很长（还重复了文件名），选择时只需要页数和素材数 */
+function shortTemplateDesc(desc: string) {
+  const m = desc.match(/共 (\d+) 页(?:\D*?(\d+) 项素材)?/);
+  return m ? [`${m[1]} 页`, m[2] && `${m[2]} 项素材`].filter(Boolean).join('，') : desc;
+}
+
 export function NewProject({ projectId: initialId }: { projectId?: string }) {
   const [pid, setPid] = useState<string | undefined>(initialId);
   const [step, setStep] = useState(1);
@@ -860,7 +866,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
   );
   const runningOutlineStage = [...log].reverse().find((l) => l.status === 'running');
   const runningDeckStage = [...deckLog].reverse().find((l) => l.status === 'running');
-  const pipeline = pipelines.data?.find((p) => p.id === brief.pipelineId);
+  const pipeline = pipelines.data?.find((p) => p.id === (brief.pipelineId ?? 'standard'));
   const deckDoneCount = deckLog.filter((l) => l.status === 'done').length;
   const deckTotalStages = Math.max(4, pipeline?.steps.filter((s) => !['understand', 'analyze_refs', 'outline'].includes(s.stage)).length ?? 6);
   const deckProgressPct = done ? 100 : busy ? Math.min(94, 12 + Math.round((deckDoneCount / deckTotalStages) * 82)) : Math.round((deckDoneCount / deckTotalStages) * 100);
@@ -874,7 +880,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
         </span>
         <div className="page-title-group">
           <h1>新建 AI 生成 PPT</h1>
-          <span className="desc">填写核心汇报诉求与参考资料，自动匹配企业母版并生成可编辑大纲与演示文稿</span>
+          <span className="desc">写清需求，AI 先列大纲，再生成 PPT</span>
         </div>
       </div>
       <div className="steps">
@@ -930,9 +936,9 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
           <div className="field">
             <label>
               <Icon name="type" size={13} />
-              PPT 主题（即首页大标题，留空由 AI 自动提炼）
+              PPT 主题
             </label>
-            <input className="input" value={brief.topic} placeholder="留空则由 AI 根据内容要求与参考资料自动确立首页大标题" onChange={(e) => set('topic', e.target.value)} />
+            <input className="input" value={brief.topic} placeholder="可留空，由 AI 拟定" onChange={(e) => set('topic', e.target.value)} />
           </div>
           <div className="row">
             <div className="field">
@@ -959,7 +965,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
             <textarea className="textarea" rows={5} value={brief.requirements ?? ''} placeholder="要讲什么、不讲什么、必须包含的数据或结论、领导的口头意见等" onChange={(e) => set('requirements', e.target.value)} />
           </div>
           <div className="field">
-            <label><Icon name="paperclip" size={13} />参考资料（Word / PDF / PPT / Markdown / TXT / 图片，单个不超过 30MB）</label>
+            <label><Icon name="paperclip" size={13} />参考资料（文档或图片，单个不超过 30MB）</label>
             <div
               className={`upload-drop ${dropOver ? 'over' : ''}`}
               onDragOver={(e) => {
@@ -979,7 +985,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                   选择或拖入文件
                 </button>
                 <input ref={fileRef} type="file" hidden multiple accept=".docx,.pdf,.pptx,.md,.markdown,.txt,.csv,image/*" onChange={(e) => setFiles((f) => [...f, ...Array.from(e.target.files ?? [])])} />
-                <span className="small faint">文档与图片会一并传给大模型分析；图片也可在下一步设为「视觉风格参考图」。</span>
+                <span className="small faint">图片可在下一步设为风格参考</span>
               </div>
               {(files.length > 0 || assets.length > 0) ? (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1035,7 +1041,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
       {step === 2 ? (
         <div className="card card-body">
           <div className="field" style={{ marginBottom: 16 }}>
-            <label><Icon name="sparkles" size={13} />AI 视觉创作模式</label>
+            <label><Icon name="sparkles" size={13} />设计方式</label>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
               <button
                 type="button"
@@ -1050,12 +1056,12 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                 onClick={() => set('designMode', 'ai-freeform')}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                  <b className="small">AI 自由设计 + 自动生图</b>
+                  <b className="small">AI 自由设计</b>
                   <span className="tag brand">推荐</span>
-                  {appCfg.data?.imageModel ? <span className="tag ok">已就绪配图</span> : null}
+                  {appCfg.data?.imageModel ? <span className="tag ok">自动配图</span> : null}
                 </div>
                 <div className="small muted" style={{ lineHeight: 1.5 }}>
-                  把所选模板素材与用户参考图+文档一并传给多模态大模型，由 AI 自由构图与自动配图，全画布可编辑。
+                  参考模板风格，由 AI 排版
                 </div>
               </button>
               <button
@@ -1071,23 +1077,23 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                 onClick={() => set('designMode', 'template-fill')}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                  <b className="small">原模板逐槽严格复用</b>
+                  <b className="small">严格套用模板</b>
                 </div>
                 <div className="small muted" style={{ lineHeight: 1.5 }}>
-                  1:1 保留企业 .pptx 底包原有页面图形与装饰，仅向原模板槽位填入对应文案与数据。
+                  版式不变，只替换文字和数据
                 </div>
               </button>
             </div>
           </div>
 
           <div className="seg" style={{ marginBottom: 16 }}>
-            <button className={useTemplate ? 'on' : ''} onClick={() => setUseTemplate(true)}>使用企业模板</button>
-            <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板，上传参考图 / 自定义风格</button>
+            <button className={useTemplate ? 'on' : ''} onClick={() => setUseTemplate(true)}>使用模板</button>
+            <button className={!useTemplate ? 'on' : ''} onClick={() => setUseTemplate(false)}>不用模板</button>
           </div>
           {useTemplate ? (
             <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, 264px)' }}>
               {templates.data?.map((t) => (
-                <TemplatePick key={t.id} id={t.id} name={t.name} desc={t.description} active={brief.templateId === t.id} recommended={!!sc?.recommendedTemplates.includes(t.id)} onClick={() => set('templateId', t.id)} />
+                <TemplatePick key={t.id} id={t.id} name={t.name} desc={shortTemplateDesc(t.description)} active={brief.templateId === t.id} recommended={!!sc?.recommendedTemplates.includes(t.id)} onClick={() => set('templateId', t.id)} />
               ))}
             </div>
           ) : (
@@ -1095,7 +1101,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
               <div className="field" style={{ marginBottom: 0 }}>
                 <label>
                   <Icon name="image" size={13} />
-                  风格参考图（上传 PPT 截图、风格样张或灵感图，将与参考文档一起传给模型生成同风格 PPT）
+                  风格参考图
                 </label>
                 <div
                   className={`upload-drop ${styleDropOver ? 'over' : ''}`}
@@ -1138,7 +1144,7 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                       }}
                     />
                     <span className="small faint">
-                      支持多图上传 / 拖拽 / 点击此处 Ctrl+V 粘贴截图；已关联 {assets.filter((a) => a.kind === 'image').length} 张图片、{assets.filter((a) => a.kind !== 'image').length} 份文档
+                      可拖入或粘贴截图，已有 {assets.filter((a) => a.kind === 'image').length} 张图片、{assets.filter((a) => a.kind !== 'image').length} 份文档
                     </span>
                   </div>
                   {assets.some((a) => a.kind === 'image') ? (
@@ -1186,12 +1192,12 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
                 </div>
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label>补充风格文字说明（已上传参考图时可留空）</label>
+                <label>风格说明（选填）</label>
                 <textarea
                   className="textarea"
                   rows={3}
                   value={brief.styleDescription ?? ''}
-                  placeholder="可补充如：延续参考图里的深蓝玻璃磨砂卡片质感，标题精炼、适合向领导汇报"
+                  placeholder="例如：深蓝科技感，标题精炼，适合向领导汇报"
                   onChange={(e) => set('styleDescription', e.target.value)}
                 />
               </div>
@@ -1199,23 +1205,16 @@ export function NewProject({ projectId: initialId }: { projectId?: string }) {
           )}
           <div className="field" style={{ marginTop: 18 }}>
             <label><Icon name="workflow" size={13} />生成流程</label>
-            <Select
-              style={{ maxWidth: 360 }}
-              value={brief.pipelineId ?? 'standard'}
-              onChange={(v) => set('pipelineId', v)}
-              options={(pipelines.data ?? []).map((p) => ({ value: p.id, label: p.name, hint: p.description }))}
-            />
-            {pipeline ? (
-              <div className="chips" style={{ marginTop: 4 }}>
-                {pipeline.steps.map((s, i) => (
-                  <span key={i} className="tag" title={s.skills?.length ? `Skill：${s.skills.join('、')}` : ''}>
-                    {i + 1}. {({ understand: '需求理解', analyze_refs: '资料分析', outline: '大纲', style: '风格匹配', plan: '页面规划', generate: '生成', render_check: '渲染检查', fix: '质量修正', review: '设计评审' } as Record<string, string>)[s.stage]}
-                    {s.skills?.length ? ` · ${s.skills.length} Skill` : ''}
-                  </span>
-                ))}
+            <div className="row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div className="seg" style={{ flex: 'none' }}>
+                {[...(pipelines.data ?? [])]
+                  .sort((a, b) => Number(b.id === 'standard') - Number(a.id === 'standard'))
+                  .map((p) => (
+                    <button key={p.id} type="button" className={p.id === pipeline?.id ? 'on' : ''} onClick={() => set('pipelineId', p.id)}>{p.name}</button>
+                  ))}
               </div>
-            ) : null}
-            {pipeline ? <div className="small faint">{pipeline.description}</div> : null}
+              <span className="small faint" style={{ flex: '1 1 200px' }}>{pipeline?.description}</span>
+            </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <button className="btn" onClick={() => setStep(1)}>上一步</button>

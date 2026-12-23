@@ -18,6 +18,8 @@ export interface PageReview {
   picked: number[];
   /** 已按意见修改；html 用于判断之后是否又有改动，决定能否一键撤销 */
   fixed?: { count: number; html: string };
+  /** 评审（或修改）时的页面内容，用来判断结果是否还对得上 */
+  pageHtml?: string;
 }
 
 const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节' } as const;

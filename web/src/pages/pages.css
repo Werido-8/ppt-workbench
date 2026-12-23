@@ -389,3 +389,191 @@
   .cskill svg { grid-column: 2; grid-row: 1; }
   .tpl-detail, .prompt-layout, .prompt-body { grid-template-columns: 1fr; }
 }
+
+/* ---------- 画廊搜索：图标展开为输入框 ---------- */
+.gsearch {
+  margin: 0 0 8px auto;
+  display: flex;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  overflow: hidden;
+  transition: width 0.34s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.gsearch:hover { background: var(--panel-muted); }
+.gsearch.open { width: 248px; background: var(--panel); border-color: var(--line-strong); }
+.gsearch.open:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.gsearch button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.gsearch-btn { width: 30px; height: 30px; border-radius: 99px; }
+.gsearch-btn:hover, .gsearch-x:hover { color: var(--text); }
+.gsearch.open:focus-within .gsearch-btn { color: var(--accent); }
+.gsearch-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.gsearch-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+.gsearch-x { width: 28px; height: 28px; opacity: 0; }
+.gsearch.open .gsearch-input, .gsearch.open .gsearch-x { opacity: 1; transition: opacity 0.2s ease 0.1s; }
+
+/* ---------- 项目卡片：封面底部化开的磨砂与操作 ---------- */
+.deck-cover-wrap { position: relative; overflow: hidden; }
+.deck-tray {
+  --frost: 255, 255, 255;
+  --tray-ink: #1b2230;
+  --tray-dot: #14181f;
+  --tray-on: #fff;
+  position: absolute;
+  inset: auto 0 0;
+  height: 128px;
+  pointer-events: none;
+}
+/* 封面底部偏深时换成浅色图标 */
+.deck-tray.on-dark { --tray-ink: #fff; --tray-dot: #fff; --tray-on: #14181f; }
+/* 半椭圆蒙版让模糊和底色一起渐隐，没有可见的边 */
+.deck-tray-frost {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 72% 100% at 50% 100%, rgba(var(--frost), 0.92) 0%, rgba(var(--frost), 0.82) 48%, rgba(var(--frost), 0) 100%);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-mask-image: radial-gradient(ellipse 76% 100% at 50% 100%, #000 52%, transparent 100%);
+  mask-image: radial-gradient(ellipse 76% 100% at 50% 100%, #000 52%, transparent 100%);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+.deck-tray-row {
+  --slot: 40px;
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: flex;
+  transform: translateX(-50%);
+}
+.deck-tray-btn {
+  position: relative;
+  width: var(--slot);
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--tray-ink);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.16s ease, transform 0.2s ease, color 0.18s ease;
+}
+.deck-tray-btn.on { color: var(--tray-on); }
+.deck-tray-btn span {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 5px);
+  color: var(--tray-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition: opacity 0.14s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.deck-tray-btn.on span { opacity: 1; transform: translate(-50%, 0); }
+.deck-tray-dot {
+  position: absolute;
+  left: 2px;
+  top: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--tray-dot);
+  opacity: 0;
+  transform: translateX(calc(var(--at) * var(--slot))) scale(0.7);
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, background 0.2s ease;
+}
+.deck-tray-dot.on { opacity: 1; transform: translateX(calc(var(--at) * var(--slot))); }
+.deck-tray-dot.danger { background: #dc2626; }
+.deck-tray-btn.on:last-child { color: #fff; }
+.deck-card:hover .deck-tray-row, .deck-tray:focus-within .deck-tray-row { pointer-events: auto; }
+.deck-card:hover .deck-tray-frost, .deck-tray:focus-within .deck-tray-frost { opacity: 1; transition: opacity 0.4s ease 0.06s; }
+.deck-card:hover .deck-tray-btn, .deck-tray:focus-within .deck-tray-btn {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.28s ease calc(0.1s + var(--i) * 0.025s), transform 0.42s cubic-bezier(0.22, 1, 0.36, 1) calc(0.1s + var(--i) * 0.025s), color 0.18s ease;
+}
+.deck-tray-btn.busy { cursor: progress; }
+.deck-tray-btn.busy svg { animation: hc-spin 0.9s linear infinite; }
+.deck-cover-count { transition: opacity 0.18s ease; }
+.deck-card:hover .deck-cover-count { opacity: 0; }
+/* 触屏没有悬浮：托盘不自动出现，长按卡片打开菜单 */
+
+/* ---------- 项目卡片右键菜单 ---------- */
+.deck-menu-mask { position: fixed; inset: 0; z-index: 1200; }
+.deck-menu {
+  position: fixed;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18);
+  outline: none;
+  transform-origin: 0 0;
+  animation: deckMenuIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes deckMenuIn { from { opacity: 0; transform: scale(0.94); } }
+.deck-menu-title {
+  padding: 6px 10px 7px;
+  font-size: 11.5px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.deck-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.deck-menu button:hover:not(:disabled), .deck-menu button:focus-visible { background: var(--panel-muted); outline: none; }
+.deck-menu button:disabled { opacity: 0.5; cursor: progress; }
+.deck-menu button.danger { margin-top: 5px; position: relative; color: var(--danger); }
+.deck-menu button.danger::before { content: ''; position: absolute; left: 8px; right: 8px; top: -3px; height: 1px; background: var(--line); }
+.deck-menu button.danger:hover, .deck-menu button.danger:focus-visible { background: var(--danger-bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .gsearch, .deck-tray-dot, .deck-tray-btn, .deck-tray-btn span, .deck-tray-frost, .deck-card:hover .deck-tray-frost, .deck-card:hover .deck-tray-btn { transition-duration: 0.01s; transition-delay: 0s; }
+  .deck-menu, .pet-task-bar.unknown span { animation: none; }
+}

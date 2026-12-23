@@ -16,7 +16,6 @@ import {
   type LlmUsage,
   type PresentMotion,
   type Project,
-  type ShareConfig,
 } from '../api';
 import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
@@ -30,6 +29,9 @@ import {
 } from '../canvas/iframeShell';
 import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
 import { ReviewPanel, type PageReview } from '../canvas/ReviewPanel';
+import { getReviews, updateReviews, useReviews, type PageReviews } from '../canvas/reviewStore';
+import { ShareDialog } from '../canvas/ShareDialog';
+import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { resolveReviewBoxes } from '../canvas/reviewTargets';
 import type { SlideIssue } from '../canvas/slideAudit';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
@@ -197,7 +199,17 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   );
 });
 
-export function HtmlCanvas({ projectId }: { projectId: string }) {
+export function HtmlCanvas({
+  projectId,
+  autoPresent = false,
+  focus,
+}: {
+  projectId: string;
+  /** 从首页直接进入演示，退出后回到首页 */
+  autoPresent?: boolean;
+  /** 从任务通知跳转过来：定位到某页的某个面板 */
+  focus?: { tab: 'ai' | 'review'; page: number };
+}) {
   const [project, setProject] = useState<Project | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
 
@@ -228,9 +240,6 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [motionOpen, setMotionOpen] = useState(false);
   const motionWrapRef = useRef<HTMLDivElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareCfg, setShareCfg] = useState<ShareConfig | null>(null);
-  const [shareBusy, setShareBusy] = useState(false);
-  const [sharePassInput, setSharePassInput] = useState('');
 
   // 一键保存为模板弹窗状态
   const [saveTplOpen, setSaveTplOpen] = useState(false);
@@ -295,7 +304,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   const [streamChars, setStreamChars] = useState(0);
   const [streamStatus, setStreamStatus] = useState('');
   const [slideIssues, setSlideIssues] = useState<SlideIssue[]>([]);
-  const [reviews, setReviews] = useState<Record<number, PageReview>>({});
+  const reviews = useReviews(projectId);
+  const setReviews = useCallback((next: PageReviews | ((cur: PageReviews) => PageReviews)) => updateReviews(projectId, next), [projectId]);
   const [reviewHover, setReviewHover] = useState<number | null>(null);
   const [reviewActive, setReviewActive] = useState<number | null>(null);
   const [runtimeEpoch, setRuntimeEpoch] = useState(0);
@@ -796,6 +806,12 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
           setHistory([{ html: p.htmlDeck.html, headCss: css, slideCount: p.htmlDeck.slideCount || 1 }]);
           setHistoryIdx(0);
         }
+        // 离开期间页面内容变过的，旧评审对不上，丢弃
+        const pages = p.htmlDeck?.html ? splitClientSlides(p.htmlDeck.html) : [];
+        setReviews((all) => {
+          const kept = Object.entries(all).filter(([i, r]) => r.pageHtml === pages[Number(i)]);
+          return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+        });
         setLoadingProject(false);
 
         let autoOutlineQueue = false;
@@ -1142,6 +1158,31 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     return () => window.clearTimeout(timer);
   }, [fullscreen, docEpoch, presentMotion]);
 
+  // 首页「演示」：项目载入后直接进入全屏，退出后回到首页
+  const autoPresentRef = useRef<'pending' | 'playing' | 'off'>(autoPresent ? 'pending' : 'off');
+  useEffect(() => {
+    if (autoPresentRef.current === 'pending' && !loadingProject) {
+      if (!html) {
+        autoPresentRef.current = 'off';
+        return;
+      }
+      if (fullscreen) autoPresentRef.current = 'playing';
+      else enterFullscreen();
+    } else if (autoPresentRef.current === 'playing' && !fullscreen) {
+      autoPresentRef.current = 'off';
+      navigate('/');
+    }
+  }, [loadingProject, html, fullscreen]);
+
+  // 从任务通知跳转：切到对应页和面板，随后还原地址，以便下次点击仍能触发
+  useEffect(() => {
+    if (!focus || loadingProject) return;
+    initSlideRef.current = focus.page;
+    goSlide(focus.page);
+    setRightTab(focus.tab);
+    window.location.replace(`#/canvas/${projectId}`);
+  }, [focus?.tab, focus?.page, loadingProject]);
+
   const openSaveTplModal = () => {
     setExportOpen(false);
     setSaveTplName((title || '自定义模板').slice(0, 40));
@@ -1177,40 +1218,6 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       toastError(e);
     } finally {
       setSavingTpl(false);
-    }
-  };
-
-  const openShareModal = async () => {
-    setShareOpen(true);
-    setShareBusy(true);
-    try {
-      const cfg = await api.canvasGetShare(projectId);
-      setShareCfg(cfg);
-      setPresentMotion(cfg.motion);
-      setSharePassInput('');
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setShareBusy(false);
-    }
-  };
-
-  const updateShare = async (patch: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion }) => {
-    setShareBusy(true);
-    try {
-      const cfg = await api.canvasUpdateShare(projectId, patch);
-      setShareCfg(cfg);
-      setPresentMotion(cfg.motion);
-      if (patch.passcode !== undefined) setSharePassInput('');
-      if (patch.enabled === true && cfg.url) toast('已开启在线演示分享链接');
-      else if (patch.enabled === false) toast('已关闭在线演示分享链接');
-      else if (patch.regenerate) toast('已重置分享链接，旧链接自动失效');
-      else if (patch.passcode === null) toast('已清除访问口令');
-      else if (patch.passcode) toast('已设置访问口令');
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setShareBusy(false);
     }
   };
 
@@ -1353,10 +1360,20 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     setRightTab('review');
     setSelected(null);
     sendToIframe({ type: 'pptw:clear-select' });
-    setReviews((all) => ({ ...all, [page]: { id, loading: true, picked: [] } }));
+    setReviews((all) => ({ ...all, [page]: { id, loading: true, picked: [], pageHtml: slideHtmlList[page] } }));
+    // 评审期间可以翻页或离开，进度和结果由页仔播报
+    const task = `review-${projectId}-${page}`;
+    const nav = { route: `/canvas/${projectId}/review/${page + 1}`, actionLabel: '查看评审' };
+    petTaskStart(task, `评审第 ${page + 1} 页`, 'AI 正在看这一页的画面', null, nav);
     // 等待期间页面被重绘或移动，记录会被清除，迟到的结果不再写回
-    const settle = (patch: Partial<PageReview>) =>
-      setReviews((all) => (all[page]?.id === id ? { ...all, [page]: { ...all[page], loading: false, ...patch } } : all));
+    const settle = (patch: Partial<PageReview>) => {
+      if (getReviews(projectId)[page]?.id !== id) {
+        petTaskError(task, `第 ${page + 1} 页评审`, '页面在评审期间改动过，请重新评审', nav);
+        return false;
+      }
+      setReviews((all) => ({ ...all, [page]: { ...all[page], loading: false, ...patch } }));
+      return true;
+    };
     try {
       const targets = runtimeRef.current!.collectReviewTargets();
       const image = await runtimeRef.current!.snapshotCurrentSlide();
@@ -1367,27 +1384,39 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         knownIssues: slideIssues.map((x) => x.label.slice(0, 200)),
         elements: targets,
       });
-      settle({
+      const ok = settle({
         data: res.review,
         boxes: res.review.issues.map((x) => resolveReviewBoxes(x, targets)),
         usage: res.usage,
         picked: res.review.issues.flatMap((x, i) => (x.severity === 'low' ? [] : [i])),
       });
+      const n = res.review.issues.length;
+      if (ok) petTaskDone(task, `第 ${page + 1} 页审好了`, n ? `有 ${n} 处建议修改` : '没有发现明显问题', nav);
     } catch (e) {
-      settle({ error: (e as Error).message || '评审失败' });
+      const msg = (e as Error).message || '评审失败';
+      if (settle({ error: msg })) petTaskError(task, `第 ${page + 1} 页评审`, msg, nav);
     }
   };
 
   const runReviewFix = async (page: number, prompt: string) => {
+    setRightTab('ai'); // 修改过程在对话里展示
+    const task = `review-fix-${projectId}-${page}`;
+    const route = `/canvas/${projectId}`;
+    petTaskStart(task, `修改第 ${page + 1} 页`, '正在按评审意见重做这一页', null, { route: `${route}/ai/${page + 1}`, actionLabel: '查看进度' });
     const ok = await runGenerate(prompt, {
       currentHtml: html || undefined,
       currentHeadCss: headCss || undefined,
       target: { mode: 'replace', slideIndex: page },
       fixPage: page + 1,
     });
-    if (!ok) return;
+    if (!ok) {
+      petTaskError(task, `第 ${page + 1} 页修改`, '原页面没有变化，可在对话里重试', { route: `${route}/ai/${page + 1}`, actionLabel: '去重试' });
+      return;
+    }
     const fixed = { count: prompt.match(/^\d+\. /gm)?.length ?? 1, html: docHtmlRef.current.html };
-    setReviews((all) => ({ ...all, [page]: { ...(all[page] ?? { id: Date.now(), picked: [] }), error: undefined, fixed } }));
+    const pageHtml = splitClientSlides(fixed.html)[page];
+    setReviews((all) => ({ ...all, [page]: { ...(all[page] ?? { id: Date.now(), picked: [] }), error: undefined, fixed, pageHtml } }));
+    petTaskDone(task, `第 ${page + 1} 页改好了`, `处理了 ${fixed.count} 处，不满意可以撤销`, { route: `${route}/review/${page + 1}`, actionLabel: '查看结果' });
   };
 
   const retryMessage = (content: string) => {
@@ -1961,8 +1990,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
               <Icon name="navTemplates" size={13} />
               存为模板
             </button>
-            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => void openShareModal()} title="生成只读在线演示分享链接（拿链接即可大屏/手机演示）">
-              <Icon name="arrowUp" size={13} />
+            <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={() => setShareOpen(true)} title="生成只读在线演示分享链接（拿链接即可大屏/手机演示）">
+              <Icon name="share" size={13} />
               分享
             </button>
             <button type="button" className="btn ghost sm" disabled={!html || generating} onClick={enterFullscreen} title="全屏演示（单击/滚轮/方向键翻页，Esc 退出）">
@@ -3438,145 +3467,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
         </Modal>
       ) : null}
 
-      {shareOpen ? (
-        <Modal
-          title="在线演示分享链接"
-          icon="arrowUp"
-          onClose={() => setShareOpen(false)}
-          footer={
-            <button type="button" className="btn primary sm" onClick={() => setShareOpen(false)}>
-              完成
-            </button>
-          }
-        >
-          <div className="hc-share-body">
-            <div className="hc-share-row">
-              <div>
-                <b>开启只读在线演示</b>
-                <p>开启后，任何拿到链接的人都可在浏览器、会议室大屏或手机直接全屏放映（只读，不可改稿）。</p>
-              </div>
-              <button
-                type="button"
-                className={`btn sm ${shareCfg?.enabled ? 'primary' : ''}`}
-                disabled={shareBusy}
-                onClick={() => void updateShare({ enabled: !shareCfg?.enabled })}
-              >
-                {shareCfg?.enabled ? '已开启' : '点击开启'}
-              </button>
-            </div>
-
-            {shareCfg?.enabled && shareCfg.url ? (
-              <div className="hc-share-link-box">
-                <input
-                  className="input"
-                  readOnly
-                  value={`${window.location.origin}${shareCfg.url}`}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-                <button
-                  type="button"
-                  className="btn primary sm"
-                  onClick={() => {
-                    const full = `${window.location.origin}${shareCfg.url}`;
-                    void navigator.clipboard?.writeText(full).then(
-                      () => toast('已复制在线演示链接'),
-                      () => toastError(new Error('复制失败，请手动选中复制')),
-                    );
-                  }}
-                >
-                  <Icon name="copy" size={13} />
-                  复制链接
-                </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => window.open(`${window.location.origin}${shareCfg.url}`, '_blank', 'noopener')}
-                >
-                  <Icon name="play" size={13} />
-                  打开预览
-                </button>
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  disabled={shareBusy}
-                  onClick={() => void updateShare({ regenerate: true })}
-                  title="生成全新链接并作废旧链接"
-                >
-                  重置
-                </button>
-              </div>
-            ) : null}
-
-            <div className="hc-share-section">
-              <label className="hc-ol-field">
-                <span>
-                  <Icon name="sparkles" size={12} />
-                  演示入场动效（本地全屏与在线分享同步生效，零额外 Token 消耗）
-                </span>
-                <div className="hc-motion-group">
-                  {(
-                    [
-                      ['stagger', '错峰浮现（推荐）'],
-                      ['fade', '轻盈淡入'],
-                      ['slide', '横向推入'],
-                      ['zoom', '景深聚焦'],
-                      ['none', '关闭动效'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`btn sm ${presentMotion === k ? 'primary' : ''}`}
-                      disabled={shareBusy}
-                      onClick={() => void updateShare({ motion: k })}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </label>
-            </div>
-
-            {shareCfg?.enabled ? (
-              <div className="hc-share-section">
-                <label className="hc-ol-field">
-                  <span>
-                    <Icon name="shieldCheck" size={12} />
-                    访问口令保护（可选{shareCfg.hasPasscode ? ' · 当前已启用口令' : ' · 当前公开只读'}）
-                  </span>
-                  <div className="hc-share-pass-row">
-                    <input
-                      className="input"
-                      type="password"
-                      value={sharePassInput}
-                      onChange={(e) => setSharePassInput(e.target.value)}
-                      placeholder={shareCfg.hasPasscode ? '输入新口令可覆盖…' : '留空则免口令直接访问…'}
-                    />
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={shareBusy || !sharePassInput.trim()}
-                      onClick={() => void updateShare({ passcode: sharePassInput.trim() })}
-                    >
-                      设置口令
-                    </button>
-                    {shareCfg.hasPasscode ? (
-                      <button
-                        type="button"
-                        className="btn ghost sm danger"
-                        disabled={shareBusy}
-                        onClick={() => void updateShare({ passcode: null })}
-                      >
-                        清除
-                      </button>
-                    ) : null}
-                  </div>
-                </label>
-              </div>
-            ) : null}
-          </div>
-        </Modal>
-      ) : null}
+      {shareOpen ? <ShareDialog projectId={projectId} motion={presentMotion} onMotion={setPresentMotion} onClose={() => setShareOpen(false)} /> : null}
     </div>
   );
 }

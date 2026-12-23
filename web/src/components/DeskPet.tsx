@@ -398,7 +398,7 @@ export function DeskPet({ compact }: { compact: boolean }) {
         >
           <span className="pet-min-eye" />
           <span className="pet-min-eye" />
-          <span>{runningTask ? `${runningTask.title}…` : '页仔'}</span>
+          <span>{runningTask ? `${runningTask.title}…` : unreadDone > 0 ? `${unreadDone} 项已完成` : '页仔'}</span>
         </button>
       </div>
     );
@@ -543,7 +543,7 @@ export function DeskPet({ compact }: { compact: boolean }) {
             <div className="pet-panel-body">
               <div className="pet-list">
                 {tasks.length === 0 ? (
-                  <div className="pet-empty">暂无任务记录。生成大纲、AI 精改或导出 PPTX 时，我会在这里实时播报进度。</div>
+                  <div className="pet-empty">暂无任务记录。生成大纲、评审页面或导出 PPTX 时，我会在这里播报进度，做完也会提醒你。</div>
                 ) : (
                   tasks.map((t) => (
                     <div
@@ -556,13 +556,13 @@ export function DeskPet({ compact }: { compact: boolean }) {
                         <span className={`pet-task-dot st-${t.status}`} />
                         <b>{t.title}</b>
                         <span className="faint" style={{ marginLeft: 'auto', fontSize: 10.5, fontFamily: 'var(--font-mono)' }}>
-                          {t.status === 'running' ? `${t.progress ?? 30}%` : t.status === 'done' ? '完成' : '失败'}
+                          {t.status === 'running' ? (t.progress == null ? '进行中' : `${t.progress}%`) : t.status === 'done' ? '完成' : '失败'}
                         </span>
                       </div>
                       {t.detail ? <div className="pet-task-detail">{t.detail}</div> : null}
                       {t.status === 'running' ? (
-                        <div className="pet-task-bar">
-                          <span style={{ width: `${t.progress ?? 35}%` }} />
+                        <div className={`pet-task-bar ${t.progress == null ? 'unknown' : ''}`}>
+                          <span style={t.progress == null ? undefined : { width: `${t.progress}%` }} />
                         </div>
                       ) : null}
                       {t.route ? (
@@ -616,7 +616,7 @@ export function DeskPet({ compact }: { compact: boolean }) {
         aria-label="页仔 · SlideBot（点击打开灵感与任务面板，按住可拖拽）"
         title="点击打开灵感与任务 · 按住可拖拽位置"
       >
-        <RobotSvg theme={theme} mood={mood} look={look} blink={blink} progress={runningTask ? (runningTask.progress ?? 30) : null} />
+        <RobotSvg theme={theme} mood={mood} look={look} blink={blink} progress={runningTask?.progress ?? null} />
         {runningTask ? (
           <span className="pet-badge working" />
         ) : unreadDone > 0 ? (

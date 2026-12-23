@@ -1,5 +1,5 @@
 {
-  "id": "fast", "name": "快速流程", "description": "跳过需求说明与 LibreOffice 渲染，适合内部快速出稿",
+  "id": "fast", "name": "快速", "description": "跳过需求梳理，更快出稿",
   "steps": [
     { "stage": "analyze_refs" },
     { "stage": "outline" },

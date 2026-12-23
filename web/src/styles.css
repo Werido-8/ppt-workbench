@@ -1141,7 +1141,6 @@ pre.code { background: var(--code-bg); color: var(--code-text); padding: 14px; b
   height: 2px;
   background: var(--text);
 }
-.gallery-search { margin-left: auto; width: 220px; margin-bottom: 8px; }
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
@@ -3418,6 +3417,8 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .pet-task-dot.st-error { background: var(--danger); }
 .pet-task-detail { font-size: 11px; color: var(--muted); margin-top: 3px; }
 .pet-task-bar { height: 4px; border-radius: 99px; background: var(--panel-muted); overflow: hidden; margin-top: 6px; }
+.pet-task-bar.unknown span { width: 38%; animation: petBarSlide 1.4s ease-in-out infinite; }
+@keyframes petBarSlide { from { transform: translateX(-100%); } to { transform: translateX(265%); } }
 .pet-task-bar span { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.35s ease; }
 .pet-task-item.has-link {
   cursor: pointer;

@@ -144,7 +144,7 @@ export function App() {
   if (route[0] === 'p' && route[1]) {
     return (
       <ErrorBoundary resetKey={route.join('/')}>
-        <Workbench key={route[1]} projectId={route[1]} />
+        <Workbench key={route[1]} projectId={route[1]} autoPresent={route[2] === 'present'} />
         <DeskPet compact />
         <Toasts />
         <TokenGate />
@@ -154,7 +154,12 @@ export function App() {
   if (route[0] === 'canvas' && route[1]) {
     return (
       <ErrorBoundary resetKey={route.join('/')}>
-        <HtmlCanvas key={route[1]} projectId={route[1]} />
+        <HtmlCanvas
+          key={route[1]}
+          projectId={route[1]}
+          autoPresent={route[2] === 'present'}
+          focus={(route[2] === 'review' || route[2] === 'ai') && Number(route[3]) > 0 ? { tab: route[2], page: Number(route[3]) - 1 } : undefined}
+        />
         <DeskPet compact />
         <Toasts />
         <TokenGate />

@@ -1,5 +1,5 @@
 {
-  "id": "exec-report", "name": "管理层汇报流程", "description": "强调领导意图对齐、管理层通俗表达与准确性把关，并增加设计评审环节",
+  "id": "exec-report", "name": "领导汇报", "description": "大纲更贴合领导意图，生成后附一份修改建议",
   "steps": [
     { "stage": "understand", "skills": ["leader-intent-to-brief"] },
     { "stage": "analyze_refs" },

@@ -22,7 +22,7 @@ type SaveState = 'saved' | 'saving' | 'dirty' | 'error' | 'conflict';
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-export function Workbench({ projectId }: { projectId: string }) {
+export function Workbench({ projectId, autoPresent = false }: { projectId: string; /** 从首页直接进入演示，退出后回到首页 */ autoPresent?: boolean }) {
   const [project, setProject] = useState<Project | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [template, setTemplate] = useState<Template | null>(null);
@@ -125,6 +125,7 @@ export function Workbench({ projectId }: { projectId: string }) {
         allowLeaveRef.current = false;
         setSave('saved');
         useEditor.getState().init(projectId, p.deck);
+        if (autoPresent) setPresent(0);
         const iss = (p.deck.meta?.issues as Issue[] | undefined) ?? [];
         setIssueSlides(new Set(iss.filter((i) => i.severity === 'high').map((i) => i.slideId)));
         if (p.deck.templateId) api.template(p.deck.templateId).then((tpl) => alive && setTemplate(tpl), () => alive && setTemplate(null));
@@ -794,7 +795,7 @@ export function Workbench({ projectId }: { projectId: string }) {
           }}
         />
       ) : null}
-      {present !== null ? <Present start={present} onClose={() => setPresent(null)} /> : null}
+      {present !== null ? <Present start={present} onClose={() => (autoPresent ? navigate('/') : setPresent(null))} /> : null}
       {leaveTarget !== null ? (
         <Modal
           title="有未保存的修改"

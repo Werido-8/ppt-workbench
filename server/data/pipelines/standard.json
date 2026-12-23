@@ -1,5 +1,5 @@
 {
-  "id": "standard", "name": "标准流程", "description": "完整九步：需求理解 → 资料分析 → 大纲 → 风格匹配 → 页面规划 → 生成 → 渲染检查 → 质量修正 → 导出",
+  "id": "standard", "name": "标准", "description": "先梳理需求再写大纲，生成后自动检查并修正",
   "steps": [
     { "stage": "understand", "skills": ["leader-intent-to-brief"] },
     { "stage": "analyze_refs" },

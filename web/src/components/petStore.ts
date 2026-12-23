@@ -13,7 +13,7 @@ export interface PetTask {
   title: string;
   detail?: string;
   status: 'running' | 'done' | 'error';
-  progress?: number; // 0..100
+  progress?: number | null; // 0..100；没有真实进度的任务为 null，显示「进行中」
   route?: string;
   actionLabel?: string;
   updatedAt: number;
@@ -191,7 +191,7 @@ export function petTaskStart(
   id: string,
   title: string,
   detail?: string,
-  progress = 15,
+  progress: number | null = 15,
   nav?: { route?: string; actionLabel?: string },
 ) {
   const st = usePet.getState();

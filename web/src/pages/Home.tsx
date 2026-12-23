@@ -13,6 +13,10 @@ import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, u
 import { PROMPT_PRESETS, findSlots, markEmptySlots, stripEmptySlots, type PromptPreset } from './promptPresets';
 import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
 import { useGenTasks } from '../gen/genTaskStore';
+import { ShareDialog } from '../canvas/ShareDialog';
+import { downloadProject } from '../projectDownload';
+import { DeckActionTray, DeckContextMenu, type DeckAction } from './DeckCardActions';
+import { GallerySearch } from './GallerySearch';
 
 const tplPreviewCache = new Map<string, Deck>();
 const projectCoverCache = new Map<string, ProjectCoverData>();
@@ -460,6 +464,10 @@ export function Home() {
   // 画廊筛选与一屏分页（零纵向滚动 + 抽象滑块分页器）
   const [filter, setFilter] = useState<'all' | 'generated' | 'draft'>('all');
   const [q, setQ] = useState('');
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; title: string; actions: DeckAction[] } | null>(null);
+  const [shareId, setShareId] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<Set<string>>(() => new Set());
+  const closeCardMenu = React.useCallback(() => setCardMenu(null), []);
   const [galleryPage, setGalleryPage] = useState(0);
   const [pageDir, setPageDir] = useState<'next' | 'prev'>('next');
   const [pageSize, setPageSize] = useState<number>(() => (typeof window !== 'undefined' && window.innerHeight < 840 ? 3 : 6));
@@ -629,6 +637,21 @@ export function Home() {
   }, [list.data, filter, deferredQ]);
 
   type GallerySlot = { kind: 'project'; project: ProjectSummary; idx: number } | { kind: 'add' };
+  const deleteDeck = async (p: ProjectSummary) => {
+    const ok = await confirmDialog({
+      title: '删除这个演示？',
+      message: `「${p.title}」的内容和历史版本会一起删除，无法恢复。`,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteProject(p.id);
+      toast(`已删除「${p.title}」`);
+      list.reload();
+    } catch (err) {
+      toastError(err);
+    }
+  };
+
   const gallerySlots = useMemo<GallerySlot[]>(() => {
     const arr: GallerySlot[] = filtered.map((project, idx) => ({ kind: 'project', project, idx }));
     if (!list.loading) arr.push({ kind: 'add' });
@@ -1658,17 +1681,7 @@ export function Home() {
         <button type="button" className={`gallery-tab ${filter === 'draft' ? 'active' : ''}`} onClick={() => setFilter('draft')}>
           大纲与草稿 ({list.data?.filter((p) => p.status !== 'generated').length ?? 0})
         </button>
-        <div className="gallery-search">
-          <div className="input-icon-wrap">
-            <Icon name="search" size={13} className="input-lead-ico" />
-            <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索项目标题…" style={{ height: 30, fontSize: 12 }} />
-            {q ? (
-              <button type="button" className="input-clear-btn" onClick={() => setQ('')} title="清空搜索">
-                <Icon name="x" size={12} />
-              </button>
-            ) : null}
-          </div>
-        </div>
+        <GallerySearch value={q} onChange={setQ} />
       </div>
 
       {list.loading && !list.data ? <div className="empty">加载中…</div> : null}
@@ -1741,13 +1754,45 @@ export function Home() {
                 : p.status === 'generated' || isBgDoneDeck
                   ? `/p/${p.id}`
                   : `/new/${p.id}`;
+            // 演示、分享、下载都需要已经有页面；在线分享目前只有画布项目支持
+            const hasPages = !isRunning && (p.isHtmlCanvas ? p.slides > 0 : p.status === 'generated' || isBgDoneDeck);
+            const download = (format: 'pptx' | 'html') => {
+              setDownloading((s) => new Set(s).add(p.id));
+              void downloadProject(p, format).finally(() =>
+                setDownloading((s) => {
+                  const next = new Set(s);
+                  next.delete(p.id);
+                  return next;
+                }),
+              );
+            };
+            const busy = downloading.has(p.id);
+            const actions: DeckAction[] = [
+              { key: 'edit', label: isRunning ? '查看进度' : '编辑', icon: 'edit', run: () => navigate(targetRoute) },
+              ...(hasPages && p.isHtmlCanvas ? [{ key: 'share', label: '分享', icon: 'share' as const, run: () => setShareId(p.id) }] : []),
+              ...(hasPages
+                ? [
+                    { key: 'present', label: '演示', icon: 'play' as const, run: () => navigate(`${p.isHtmlCanvas ? '/canvas' : '/p'}/${p.id}/present`) },
+                    { key: 'pptx', label: '下载 PPTX', icon: 'download' as const, busy, run: () => download('pptx') },
+                  ]
+                : []),
+              ...(hasPages && p.isHtmlCanvas ? [{ key: 'html', label: '下载网页版', icon: 'code' as const, busy, menuOnly: true, run: () => download('html') }] : []),
+              { key: 'delete', label: '删除', icon: 'trash', danger: true, run: () => void deleteDeck(p) },
+            ];
             return (
               <article
                 key={p.id}
                 className="deck-card"
                 onClick={() => navigate(targetRoute)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setCardMenu({ x: e.clientX, y: e.clientY, title: p.title, actions });
+                }}
               >
-                <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
+                <div className="deck-cover-wrap">
+                  <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
+                  <DeckActionTray actions={actions} />
+                </div>
                 <div className="deck-meta">
                   <div className="deck-meta-text">
                     <div className="deck-meta-name">{p.title}</div>
@@ -1756,28 +1801,6 @@ export function Home() {
                     </div>
                   </div>
                   <span className={`tag ${p.isHtmlCanvas ? 'brand' : stTone}`}>{p.isHtmlCanvas ? '直出画布' : stLabel}</span>
-                  <button
-                    type="button"
-                    className="btn ghost sm danger"
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      const ok = await confirmDialog({
-                        title: '删除这个演示？',
-                        message: `「${p.title}」的内容和历史版本会一起删除，无法恢复。`,
-                      });
-                      if (!ok) return;
-                      try {
-                        await api.deleteProject(p.id);
-                        toast(`已删除「${p.title}」`);
-                        list.reload();
-                      } catch (err) {
-                        toastError(err);
-                      }
-                    }}
-                  >
-                    <Icon name="trash" size={13} />
-                    删除
-                  </button>
                 </div>
               </article>
             );
@@ -1833,6 +1856,9 @@ export function Home() {
           </button>
         </nav>
       ) : null}
+
+      {cardMenu ? <DeckContextMenu {...cardMenu} onClose={closeCardMenu} /> : null}
+      {shareId ? <ShareDialog projectId={shareId} onClose={() => setShareId(null)} /> : null}
 
       {blank ? (
         <Modal
