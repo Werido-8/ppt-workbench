@@ -4,14 +4,14 @@
  * - 模型直接输出 1280×720 自包含 HTML + Flexbox + Font Awesome 图标 + 无文本内联 SVG；
  * - 支持全量/多轮对话生成（流式思考 + 实时输出）与任意 DOM 元素点选后的局部精准 Patch。
  */
-import { allowsFewerPages, detectCanvasIntent, parseCanvasPage, type CanvasGenIntent, type Outline, type SlideContent } from '@pptw/core';
+import { allowsFewerPages, detectCanvasIntent, LAYOUT_INFO, parseCanvasPage, type CanvasGenIntent, type Outline, type SlideContent } from '@pptw/core';
 import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
 import { chatJson, getLlm, type ImagePart, type LlmClient, type LlmUsage } from '../llm';
 import { getTemplate } from '../registry';
 import { extractExplicitPageCount } from './prompts';
 import { mergeUsages } from '../llmPricing';
-import { hydrateAiImageSlots, imageFailureNotice, listAiImageUrls } from './aiImageSlots';
+import { extractSlidePalette, hydrateAiImageSlots, imageFailureNotice, listAiImageUrls } from './aiImageSlots';
 import {
   briefForCanvas,
   buildSlideSystemPrompt,
@@ -20,7 +20,9 @@ import {
   imageQuotaForPages,
   NO_IMAGE_MODEL_NOTICE,
   maxAutoImagesPerDeck,
+  needsInteraction,
   planOutlineImagePages,
+  stylePresetOf,
   wantsNoImages,
 } from './canvasDesign';
 import { parseRecolorTarget, recolorHtml } from './canvasRecolor';
@@ -188,7 +190,7 @@ export function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: s
         url,
         label:
           a.role === 'style'
-            ? `风格参考图（只参考配色、质感与版式，不要嵌入页面）: ${a.filename}`
+            ? `风格参考图（不要嵌入页面）: ${a.filename}`
             : `用户图片: ${a.filename} (url=${url})`,
         priority: a.role === 'style' ? 105 : 95,
       });
@@ -260,7 +262,7 @@ export function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: s
     .filter(Boolean)
     .join('\n\n');
 
-  return { images, docText: docSnippets.join('\n\n'), designText };
+  return { images, docText: docSnippets.join('\n\n'), designText, hasUserImages: userImageParts.length > 0 };
 }
 
 const WANT_REF_RE = /参考|照着|仿照|模仿|还原|类似|(?:按|像|跟)[^，。；\n]{0,6}图/;
@@ -405,10 +407,8 @@ async function patchSlideTexts(o: {
   return { html: applySlideTextEdits(o.slide, slots, res.edits), ...(usage ? { usage } : {}) };
 }
 
-/** 只取与某页有关的 CSS：通用规则 + 该页 #slideN 规则，避免把其他页的样式一起发给模型 */
-export function cssForSlide(css: string | undefined, slideHtml: string): string {
-  if (!css?.trim()) return '';
-  const own = slideHtml.match(/<div\b[^>]*\bslide-container\b[^>]*>/i)?.[0].match(/\bid=["'](slide\d+)["']/i)?.[1];
+/** 按顶层花括号拆成一条条规则（@media 等嵌套规则算一条） */
+function splitCssRules(css: string): string[] {
   const rules: string[] = [];
   let depth = 0;
   let from = 0;
@@ -420,7 +420,14 @@ export function cssForSlide(css: string | undefined, slideHtml: string): string 
       depth = 0;
     }
   }
-  return rules
+  return rules;
+}
+
+/** 只取与某页有关的 CSS：通用规则 + 该页 #slideN 规则，避免把其他页的样式一起发给模型 */
+export function cssForSlide(css: string | undefined, slideHtml: string): string {
+  if (!css?.trim()) return '';
+  const own = slideHtml.match(/<div\b[^>]*\bslide-container\b[^>]*>/i)?.[0].match(/\bid=["'](slide\d+)["']/i)?.[1];
+  return splitCssRules(css)
     .filter((r) => {
       const ids = r.match(/#slide\d+\b/gi);
       return !ids || (own ? ids.some((x) => x.slice(1).toLowerCase() === own.toLowerCase()) : false);
@@ -449,7 +456,7 @@ const DECK_CONCURRENCY = 3;
 
 /**
  * 整套修改：逐页独立请求，每次只带一页 HTML，输入输出都不随总页数膨胀。
- * 前两页依次完成（定下整体样式与内页页眉），其余页并发；单页失败保留原页，不影响其他页。
+ * 封面与第一张普通内容页依次完成（定下整体样式与内页标题区），其余页并发；单页失败保留原页，不影响其他页。
  */
 async function rewriteDeckPages(o: {
   llm: LlmClient;
@@ -462,6 +469,7 @@ async function rewriteDeckPages(o: {
   samplePage?: number | null;
   contextText: string;
   images: ImagePart[];
+  hasUserImages: boolean;
   imageBudget: number;
   signal?: AbortSignal;
   onChunk?: (chunk: CanvasChunk) => void;
@@ -477,6 +485,7 @@ async function rewriteDeckPages(o: {
   const quota = Math.min(o.imageBudget, bare.length);
   const imagePages = new Set(Array.from({ length: quota }, (_, k) => bare[Math.floor((k * bare.length) / quota)]));
   const styleRefs = quota > 0 ? loadImageStyleRefs(o.project, o.slides, o.prompt) : [];
+  const chromeIdx = o.samplePage && o.samplePage > 1 && o.samplePage <= total ? o.samplePage - 1 : pickChromePage(o.slides);
 
   const work = async (i: number) => {
     // 被点名当样板的页保持原样
@@ -489,13 +498,12 @@ async function rewriteDeckPages(o: {
     }
     const sampleIdx = o.samplePage && o.samplePage <= total ? o.samplePage - 1 : 0;
     const sample = i === sampleIdx ? '' : extractVisualStyleAnchor(next[sampleIdx], cssForSlide(o.headCss, next[sampleIdx]));
-    const chromeIdx = o.samplePage && sampleIdx > 0 ? sampleIdx : 1;
-    const chrome = i > 0 && i !== chromeIdx && (i > 1 || chromeIdx !== 1) ? extractInnerSlideChrome(next[chromeIdx]) : '';
+    const chrome = i > 0 && chromeIdx > 0 && i !== chromeIdx && !isFreeLayoutPage(o.slides[i]) ? extractInnerSlideChrome(next[chromeIdx]) : '';
     const budget = imagePages.has(i) ? 1 : 0;
     let truncated = false;
     const raw = await o.llm.chat(
       [
-        { role: 'system', content: buildSlideSystemPrompt(budget, 'revise') },
+        { role: 'system', content: buildSlideSystemPrompt({ maxImages: budget, hasReference: i === 0 && o.hasUserImages, interactive: needsInteraction(o.prompt, o.slides[i]) }) },
         {
           role: 'user',
           content: [
@@ -554,11 +562,13 @@ async function rewriteDeckPages(o: {
   await run(0);
   // 第一页就失败多半是密钥、额度或网络问题，不再继续消耗
   if (failed.length) throw lastError;
-  if (total > 1) await run(1);
-  let cursor = 2;
+  // 再定下内页的标题区样式，其余页才并发跟随
+  const rest = o.slides.map((_, i) => i).filter((i) => i > 0 && i !== chromeIdx);
+  if (chromeIdx > 0) await run(chromeIdx);
+  let cursor = 0;
   await Promise.all(
     Array.from({ length: DECK_CONCURRENCY }, async () => {
-      while (cursor < total) await run(cursor++);
+      while (cursor < rest.length) await run(rest[cursor++]);
     }),
   );
   return { slides: next, css, failed: failed.sort((a, b) => a - b), usage: mergeUsages(usages) };
@@ -701,7 +711,9 @@ export async function generateHtmlCanvasSlides(opts: {
     (!fixing && /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt)) ||
     // 追加页要延续参考图的风格
     (intent.mode === 'append' && WANT_REF_RE.test((opts.prevMessages ?? []).map((m) => (m.role === 'user' ? m.content : '')).join('\n')));
-  const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  const { images: allImages, docText, designText, hasUserImages } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  // 母版截图与评审截图也走图片通道，但不算用户参考图
+  const hasReference = needHistoricalImages && hasUserImages;
   const shot = fixing ? opts.fixImage?.match(/^data:(image\/\w+);base64,(.+)$/) : null;
   const images = [
     ...(needHistoricalImages ? allImages : []),
@@ -744,6 +756,7 @@ export async function generateHtmlCanvasSlides(opts: {
       samplePage,
       contextText,
       images,
+      hasUserImages: hasReference,
       imageBudget,
       signal: opts.signal,
       onChunk: opts.onChunk,
@@ -773,19 +786,21 @@ export async function generateHtmlCanvasSlides(opts: {
     if (shot) userParts.push(`随附第 ${intent.pageNumber} 页现在的效果图，用来看清画面问题；文字内容以 HTML 为准。`);
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
-    const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
-    const refInnerSlide = existingSlides.length >= 2 ? existingSlides[1] : undefined;
-    const headerChromeRef = refInnerSlide ? extractInnerSlideChrome(refInnerSlide) : '';
-    const openingHeader = (existingSlides[0] ?? '').slice(0, 1200);
+    const chrome = innerChromeBlock(existingSlides, opts.currentHeadCss);
+    const preset = stylePresetOf(opts.project.brief);
     userParts.push(
-      `【增量追加模式（重要）】：当前演示文稿已有 ${prevCount} 页，系统会自动保留前 ${prevCount} 页不变。
-请你**只输出新增的第 ${nextIdx} 页（或新增的多页）完整 <div class="slide-container" id="slide${nextIdx}" ...>...</div>**，切勿重复输出前 ${prevCount} 页！
-要求：
-1. **页眉标题区与页脚风格严格一致（重要）**：除非用户明确要求改变标题样式，否则请直接沿用前序内页同一套页眉结构（左侧装饰竖条/眉标胶囊/英文副标/主标题字号与字重/副标题位置、右上角版本与页码徽章样式）以及页脚样式，只替换本页的章节编号、标题文案与页码数字（如 ${String(nextIdx).padStart(2, '0')}），避免相邻页面标题风格各异；
-2. 严格延续前页的配色、字体与精致设计水准，并完整还原本次参考图片中的所有模块、编号要点、示意图、底部总结与装饰细节；
-3. 新页内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${nextIdx}_ 前缀，避免与前页 ID 冲突。
-${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
-${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（请复用其标题区及周边徽章样式）：\n${headerChromeRef}` : `\n前页根容器样式参考：\n${openingHeader}`}`,
+      [
+        `【增量追加模式】当前演示文稿已有 ${prevCount} 页，系统会自动保留。请只输出新增的第 ${nextIdx} 页（或新增的多页）完整 <div class="slide-container" id="slide${nextIdx}" ...>...</div>，不要重复输出前 ${prevCount} 页。
+1. 遵循下面的全局设计规范，让新页和前面像同一套；版式、背景和内容结构按本页内容自行设计。
+2. ${chrome ? '普通内容页沿用参考片段中标题区与页脚的样式和位置，只换章节号、标题和页码' : '本页若是普通内容页，它的标题区与页脚会被后面各页沿用，请设计得简洁并与前页呼应'}；封面、章节页、大字观点页、全幅图表页不受此限，可以自由设计。用户明确要求改标题样式时以用户为准。
+3. 内联 SVG 的 defs/gradient ID 加 s${nextIdx}_ 前缀（多页时用各自页码），避免与前页冲突。`,
+        deckStyleTokens(existingSlides, opts.currentHeadCss),
+        preset ? `【项目所选风格预设（与已有页面不一致时，以已有页面为准）】\n${preset}` : '',
+        chrome,
+        describePreviousLayouts(existingSlides, prevCount),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     );
   } else if (existingSlides.length > 0) {
     userParts.push(
@@ -796,8 +811,9 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
   if (docText) userParts.push(docText);
   if (designText) userParts.push(designText);
 
+  const redrawn = turnMode === 'replace' ? existingSlides[(intent as { pageNumber: number }).pageNumber - 1] : turnMode === 'full' ? existingSlides.join('\n') : '';
   const messages = [
-    { role: 'system' as const, content: buildSlideSystemPrompt(imageBudget, turnMode === 'replace' ? 'revise' : 'draw') },
+    { role: 'system' as const, content: buildSlideSystemPrompt({ maxImages: imageBudget, hasReference, interactive: needsInteraction(opts.prompt, redrawn) }) },
     { role: 'user' as const, content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
   ];
 
@@ -990,27 +1006,77 @@ export function extractReadableText(slideHtml: string): string {
     .trim();
 }
 
-/** 从前序内页（通常为第 2 页）提取精简的页眉标题区（含装饰竖条/眉标胶囊/H1/副标题/右上角页码徽章）与页脚片段，供后续内页保持 100% 统一标题风格 */
+/** 可以突破统一标题区的页面；前四个由提示词约定，其余是大纲里对应的版式名 */
+const FREE_LAYOUT_RE = /^(?:cover|section|statement|chart-full|agenda|toc|quote|closing)$/i;
+
+function isFreeLayoutPage(slideHtml: string | undefined): boolean {
+  return FREE_LAYOUT_RE.test(readSlideLayout(slideHtml));
+}
+
+/** 取第一张普通内容页作标题区样板；没有返回 -1。固定取第一张，避免样式一页一页越传越偏 */
+export function pickChromePage(slides: string[]): number {
+  return slides.findIndex((s, i) => i > 0 && !isFreeLayoutPage(s) && /<(?:header|h1)\b/i.test(s));
+}
+
+/** 提取内页的标题区与页脚片段。优先取 <header>/<footer>；旧稿没有这两个标签时按 h1 位置截取 */
 export function extractInnerSlideChrome(innerSlideHtml?: string): string {
   if (!innerSlideHtml) return '';
   const noSvg = innerSlideHtml.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '<!-- svg -->').trim();
+  const header = noSvg.match(/<header\b[\s\S]*?<\/header>/i)?.[0];
+  const footer = noSvg.match(/<footer\b[\s\S]*?<\/footer>/i)?.[0];
   const h1Idx = noSvg.search(/<h1\b/i);
   const headerEnd = h1Idx >= 0 ? Math.min(noSvg.length, h1Idx + 1250) : Math.min(noSvg.length, 2200);
-  const headerSnippet = noSvg.slice(0, Math.min(headerEnd, 2600)).trim();
-
-  const footerMatch = noSvg.match(/<footer\b[\s\S]*?<\/footer>/i);
-  const footerSnippet = footerMatch
-    ? footerMatch[0].slice(0, 700)
-    : noSvg.length > headerEnd + 400
-      ? noSvg.slice(-520).trim()
-      : '';
+  const headerSnippet = header?.slice(0, 2600) ?? noSvg.slice(0, Math.min(headerEnd, 2600)).trim();
+  // 有 header 却没有 footer，说明本页就是没有页脚，不必再截页尾
+  const footerSnippet = footer?.slice(0, 900) ?? (!header && noSvg.length > headerEnd + 400 ? noSvg.slice(-520).trim() : '');
 
   return [
-    `<!-- 页眉与标题区结构 -->\n${headerSnippet}`,
+    `<!-- 标题区结构 -->\n${headerSnippet}`,
     footerSnippet ? `<!-- 页脚结构 -->\n${footerSnippet}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+/** 标题区样板 + 它用到的 CSS，供后续普通内容页沿用；还没有普通内容页时返回空 */
+function innerChromeBlock(slides: string[], headCss?: string): string {
+  const at = pickChromePage(slides);
+  if (at < 0) return '';
+  const html = extractInnerSlideChrome(slides[at]);
+  const classes = [...html.matchAll(/class=["']([^"']+)["']/gi)].flatMap((m) => m[1].split(/\s+/)).filter((c) => c && c !== 'slide-container');
+  const css = splitCssRules(cssForSlide(headCss, slides[at]))
+    .filter((r) => r.includes(':root') || classes.some((c) => new RegExp(`\\.${c.replace(/[^\w-]/g, '\\$&')}(?![\\w-])`).test(r)))
+    .join('\n')
+    .slice(0, 1600);
+  return `【标题区与页脚参考片段（取自第 ${at + 1} 页）】\n${css ? `<style>\n${css}\n</style>\n` : ''}${html}`;
+}
+
+/** 出现次数最多的几个值 */
+function mostUsed(values: Iterable<string>, n: number): string[] {
+  const counts = new Map<string, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, n).map(([v]) => v);
+}
+
+/** 从已有页面统计出的全局设计规范（配色、字体、圆角），不调用模型；只给取值，不带任何版式 */
+export function deckStyleTokens(slides: string[], headCss = ''): string {
+  if (!slides.length) return '';
+  // 引号实体与内联双引号统一处理，否则 font-family:&quot;…&quot; 会被截断
+  const src = `${slides.join('\n')}\n${headCss}`.replace(/&quot;/g, "'");
+  const all = (re: RegExp) => [...src.matchAll(re)].map((m) => m[1].trim());
+  const { accents } = extractSlidePalette(src, headCss);
+  const ink = mostUsed(all(/(?:^|[;"'{\s])color\s*:\s*(#[0-9a-f]{6})\b/gi).map((c) => c.toUpperCase()).filter((c) => !accents.includes(c) && c !== '#FFFFFF'), 3);
+  const bases = [...new Set(slides.map((s) => s.match(/<div\b[^>]*\bslide-container\b[^>]*>/i)?.[0].match(/background(?:-color|-image)?\s*:\s*([^;"]+)/i)?.[1].trim()).filter((x): x is string => !!x && x.length < 200))].slice(0, 2);
+  const fonts = mostUsed(all(/font-family\s*:\s*([^;"}]+)/gi), 1);
+  const radius = mostUsed(all(/border-radius\s*:\s*(\d+px)/gi), 2);
+  const lines = [
+    accents.length ? `主色与辅色（按使用频次）：${accents.join('、')}` : '',
+    ink.length ? `文字颜色：${ink.join('、')}` : '',
+    bases.length ? `已用页面底色：${bases.join('；')}（保持同一明暗与色调，具体背景可自行设计）` : '',
+    fonts.length ? `字体：${fonts[0]}` : '',
+    radius.length ? `常用圆角：${radius.join('、')}` : '',
+  ].filter(Boolean);
+  return lines.length ? `【全局设计规范（取自已有页面）】\n${lines.join('\n')}` : '';
 }
 
 /** 从首页 HTML 中提炼 ~350 字「视觉锚点摘要」（底色/渐变/主色板/字体），供第 2..N 页零冗余保持风格统一 */
@@ -1030,12 +1096,12 @@ function extractVisualStyleAnchor(slide1Html?: string, headCss?: string): string
 function formatOutlineSlideSpec(s: SlideContent, idx: number, total: number): string {
   const lines = [
     `页码：第 ${idx + 1} 页 / 共 ${total} 页`,
-    `推荐版式：${s.layout}`,
+    `内容类型：${LAYOUT_INFO[s.layout]?.name ?? s.layout}（只说明内容性质，不限定排版）`,
     `页面标题：${s.title}`,
   ];
   if (s.subtitle) lines.push(`副标题/导语：${s.subtitle}`);
   if (s.meta) lines.push(`署名/日期/联系方式：${s.meta}`);
-  if (s.visual) lines.push(`本页视觉主角：${s.visual}`);
+  if (s.visual) lines.push(`画面设想（可调整）：${s.visual}`);
   if (s.bullets?.length) lines.push(`核心要点：\n${s.bullets.map((b, i) => `${i + 1}. ${b}`).join('\n')}`);
   if (s.items?.length) {
     lines.push(
@@ -1054,7 +1120,7 @@ function formatOutlineSlideSpec(s: SlideContent, idx: number, total: number): st
   if (s.table?.length) {
     lines.push(`数据表格：\n${s.table.map((r) => r.join(' | ')).join('\n')}`);
   }
-  if (s.takeaway) lines.push(`底栏核心结论：${s.takeaway}`);
+  if (s.takeaway) lines.push(`本页核心结论（位置与形式自定）：${s.takeaway}`);
   if (s.notes) lines.push(`演讲重点参考：${s.notes.slice(0, 260)}`);
   return lines.join('\n');
 }
@@ -1065,21 +1131,21 @@ function readSlideLayout(slideHtml: string | undefined): string {
   return root.match(/data-layout=["']([\w-]{2,30})["']/i)?.[1] ?? '';
 }
 
-/** 前序页面已用骨架摘要，防止逐页独立生成时连续多页构图雷同 */
+/** 前面各页的版式名。模型看不到前页长什么样，给出名字才能与相邻页错开 */
 export function describePreviousLayouts(slides: string[], idx: number): string {
   const used = slides
     .slice(0, idx)
     .map((s, i) => ({ page: i + 1, layout: readSlideLayout(s) }))
     .filter((x) => x.layout);
   if (!used.length) return '';
-  const banned = [...new Set(used.slice(-2).map((x) => x.layout))];
-  return `【版式去重】前序各页骨架：${used.map((x) => `P${x.page}=${x.layout}`).join('、')}。本页禁止再用 ${banned.join('、')}，并优先选择前面没用过的骨架。`;
+  const recent = [...new Set(used.slice(-2).map((x) => x.layout))];
+  return `【版式错开】前面各页的版式：${used.map((x) => `P${x.page}=${x.layout}`).join('、')}。本页构图尽量与最近的 ${recent.join('、')} 不同。`;
 }
 
 /**
  * 大纲驱动「轻上下文逐页直出」引擎：
  * - 第 1 页（封面）：附带参考图/模板视觉 DNA 确立整套视觉风格；
- * - 第 2..N 页（内页）：绝不传前几页完整 HTML、绝不重复附带封面参考图，仅传「全局极简目录 + 首页视觉锚点 + 本页大纲要点」，
+ * - 第 2..N 页（内页）：绝不传前几页完整 HTML、绝不重复附带封面参考图，仅传「全局极简目录 + 全局设计规范 + 标题区片段 + 本页大纲要点」，
  *   输入稳定在 ~1.5k–2.5k tokens，既省 Token 又保证每页满血细节与风格统一。
  */
 export async function generateHtmlSlideFromOutline(opts: {
@@ -1109,11 +1175,13 @@ export async function generateHtmlSlideFromOutline(opts: {
 
   const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
   const toc = opts.outline.slides.map((s, i) => `P${i + 1}${i === idx ? '【当前】' : ''}：${s.title} (${s.layout})`).join('\n');
-  const styleAnchor = idx > 0 ? extractVisualStyleAnchor(existingSlides[0], opts.currentHeadCss) : '';
-  const innerChromeRef = idx >= 2 && existingSlides[1] ? extractInnerSlideChrome(existingSlides[1]) : '';
+  // 普通内容页沿用统一标题区；封面、章节、目录、结论等页面自由设计
+  const freeLayout = FREE_LAYOUT_RE.test(slideSpec.layout);
+  const previous = existingSlides.slice(0, idx);
+  const chrome = freeLayout ? '' : innerChromeBlock(previous.map((x, i) => (FREE_LAYOUT_RE.test(opts.outline.slides[i]?.layout ?? '') ? '' : x)), opts.currentHeadCss);
 
   // 第 1 页带参考图/母版视觉定调；第 2..N 页只带精简文档摘要，绝不重传封面参考图，省 Token 且杜绝文字底图污染
-  const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project);
+  const { images: allImages, docText, designText, hasUserImages } = buildProjectCanvasContext(opts.project);
   const images = idx === 0 ? allImages : [];
   const briefText = briefForCanvas(opts.project.brief);
   const imageBudget =
@@ -1123,20 +1191,19 @@ export async function generateHtmlSlideFromOutline(opts: {
     `演示文稿总标题：${opts.outline.title}`,
     briefText,
     `【整份大纲目录（共 ${total} 页）】\n${toc}`,
-    styleAnchor
-      ? `【视觉风格锚点（严格延续第 1 页配色、字体、卡片质感与留白节奏，但严禁复用包含封面文字的图片作为背景）】\n${styleAnchor}`
-      : '',
-    innerChromeRef
-      ? `【前序内页（第 2 页）页眉标题区与页脚规范（极其重要：除非大纲明确要求改变风格，否则请直接复用同一套页眉结构——包括左侧装饰竖条/眉标胶囊/英文副标/主标题字号与字重/副标题位置、右上角版本与页码徽章样式及页脚，仅替换本页章节号、标题文案与页码 ${String(idx + 1).padStart(2, '0')}）】\n${innerChromeRef}`
-      : idx === 1
-        ? `【内页版式定调提示】：本页是全套演示的第 1 个内页，请设计一套克制统一、适合后续第 3..${total} 页直接复用的顶部页眉标题区（含眉标/主标题/副标题/右上角页码徽章）与简洁页脚，呼应封面配色与视觉语言。`
-        : '',
+    deckStyleTokens(previous, opts.currentHeadCss),
+    chrome
+      ? `${chrome}\n沿用以上标题区与页脚的样式和位置，只换章节号、标题和页码（${String(idx + 1).padStart(2, '0')}）；大纲明确要求改变时以大纲为准。`
+      : idx > 0 && !freeLayout
+        ? '本页是第一张普通内容页，它的标题区（<header>）与页脚（<footer>）会被后面各页沿用，请设计得简洁并与封面呼应。'
+        : idx > 0
+          ? '本页可以突破普通内容页的标题区与页脚，自由设计，但配色、字体与整套一致。'
+          : '',
     describePreviousLayouts(existingSlides, idx),
     `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
     `要求：
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
-2. 大纲是内容依据而不是排版清单：先确定本页的视觉重心和层次，再把每条要点讲充实，不要把所有要点都做成同样的白卡；事实与数字不得改动或编造。
-3. ${imageBudget > 0 ? '本页是整套中安排配图的页面，请使用 1 个 data-ai-image 占位块作为视觉主角。' : '本页不使用 AI 配图，视觉主角用图表、架构图、主色实底中枢或大字承担。'}`,
+2. 大纲是内容依据而不是排版清单，表达方式由你决定；事实与数字不得改动或编造。${imageBudget > 0 ? '\n3. 本页安排了 1 张 AI 配图，请使用 1 个 data-ai-image 占位块。' : ''}`,
     designText,
     docText.slice(0, idx === 0 ? 12000 : 2400),
   ].filter(Boolean);
@@ -1145,7 +1212,7 @@ export async function generateHtmlSlideFromOutline(opts: {
   let truncated = false;
   const raw = await llm.chat(
     [
-      { role: 'system', content: buildSlideSystemPrompt(imageBudget) },
+      { role: 'system', content: buildSlideSystemPrompt({ maxImages: imageBudget, hasReference: idx === 0 && hasUserImages, interactive: needsInteraction(briefText) }) },
       { role: 'user', content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
     ],
     {

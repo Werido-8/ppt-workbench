@@ -218,8 +218,8 @@ export interface SkillInfo {
   /** AI 直出画布各环节注入的精简摘要文件（相对 Skill 目录） */
   canvas?: Partial<Record<CanvasSkillPhase, string>>;
 }
-/** outline：写大纲时规划主视觉；draw：生成新页；revise：重绘已有页 */
-export type CanvasSkillPhase = 'outline' | 'draw' | 'revise';
+/** outline：写大纲时构思画面；review：评审页面。绘制页面不带 Skill 摘要，避免限制排版 */
+export type CanvasSkillPhase = 'outline' | 'review';
 
 const SKILL_DIR = path.join(DATA_DIR, 'skills');
 export function listSkills(): SkillInfo[] {

@@ -7,6 +7,7 @@
  * - 独立内联 <svg> 矢量插图 & Font Awesome <i> 图标（使用 iframe 自身 document 创建 Canvas 确保 FA 字体就绪）→ 2x/3x 高清透明 PNG ImageElement；
  * - 所有 HTML 文本块（h1-h6/p/li/span 等）→ 100% 可编辑原生 TextElement（扣除内边距、支持渐变文字取色与半透明混色、单行防折行安全余量与居中对齐）；
  * - <table> → 原生 TableElement；
+ * - 贴边出血的色块与 SVG 保留真实坐标和尺寸（允许为负或超出画布），由 PPTX 放映时按页面边界裁切，不能夹到画布内，否则会移位或变形；
  * - 产出标准 Deck JSON，可直接用于「导出可编辑 PPTX」与「一键转入三栏工作台精编」。
  */
 import type {
@@ -403,6 +404,8 @@ async function rasterizeSvgElement(svgEl: SVGElement, w: number, h: number): Pro
     const safeH = Math.max(8, Math.round(h));
     clone.setAttribute('width', String(safeW));
     clone.setAttribute('height', String(safeH));
+    // 页面里的定位不能带进独立图片，否则内容会按 left/top 再偏移一次，画面缺角甚至整张空白
+    Object.assign(clone.style, { position: 'static', inset: 'auto', margin: '0', width: `${safeW}px`, height: `${safeH}px` });
     if (!clone.getAttribute('viewBox')) {
       const vbW = svgEl.getAttribute('width') || String(safeW);
       const vbH = svgEl.getAttribute('height') || String(safeH);
@@ -418,10 +421,11 @@ async function rasterizeSvgElement(svgEl: SVGElement, w: number, h: number): Pro
         im.onerror = () => reject(new Error('svg load failed'));
         im.src = url;
       });
-      const scale = 2;
+      // 宽高用同一个倍率缩到上限内；各自截断会改变宽高比，大图会被压扁
+      const scale = Math.min(2, 2560 / Math.max(safeW, safeH));
       const canvas = document.createElement('canvas');
-      canvas.width = Math.min(2048, safeW * scale);
-      canvas.height = Math.min(2048, safeH * scale);
+      canvas.width = Math.round(safeW * scale);
+      canvas.height = Math.round(safeH * scale);
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
       ctx.scale(canvas.width / safeW, canvas.height / safeH);
@@ -474,6 +478,12 @@ function normalizeFontFamily(raw: string): string {
   const first = (raw.split(',')[0] || '').replace(/["']/g, '').trim();
   if (!first || /system-ui|-apple-system|sans-serif|pingfang|noto/i.test(first)) return 'Microsoft YaHei';
   return first;
+}
+
+/** 圆角像素值。计算样式里百分比会原样返回（如 "50%"），直接取数字会把大圆导成圆角方块 */
+function cornerRadius(cs: CSSStyleDeclaration, w: number, h: number): number {
+  const v = parseFloat(cs.borderTopLeftRadius) || 0;
+  return cs.borderTopLeftRadius.trim().split(' ')[0].endsWith('%') ? (v / 100) * Math.min(w, h) : v;
 }
 
 function isLeafTextContainer(el: HTMLElement): boolean {
@@ -670,12 +680,13 @@ export async function convertHtmlSlidesToDeck(
             const imgEl: ImageElement = {
               id: newId('e'),
               type: 'image',
-              role: 'image',
+              // 出血图形按装饰处理，工作台检查不会误报“超出页面边界”
+              role: x < -1 || y < -1 || x + w > SLIDE_W + 1 || y + h > SLIDE_H + 1 ? 'decoration' : 'image',
               name: 'SVG 矢量插图',
-              x: clamp(x, 0, SLIDE_W - 8),
-              y: clamp(y, 0, SLIDE_H - 8),
-              w: clamp(w, 8, SLIDE_W),
-              h: clamp(h, 8, SLIDE_H),
+              x,
+              y,
+              w: Math.max(w, 8),
+              h: Math.max(h, 8),
               src: dataUri,
               fit: 'contain',
             };
@@ -742,7 +753,7 @@ export async function convertHtmlSlidesToDeck(
           }
 
           if (rawSrc && (rawSrc.startsWith('/assets/') || rawSrc.startsWith('data:image/'))) {
-            const rad = parseFloat(cs.borderTopLeftRadius) || 0;
+            const rad = cornerRadius(cs, w, h);
             const clipShape = rad >= Math.min(w, h) * 0.45 ? 'ellipse' : rad >= 4 ? 'roundRect' : 'rect';
             const imgEl: ImageElement = {
               id: newId('e'),
@@ -803,7 +814,7 @@ export async function convertHtmlSlidesToDeck(
           const hasUniformBorder = bwTop > 0 && bwBottom > 0 && bwLeft > 0 && bwRight > 0;
           const borderCol = rgbToHexAndAlpha(cs.borderTopColor || cs.borderBottomColor);
           const shadow = parseBoxShadow(cs.boxShadow);
-          const rad = parseFloat(cs.borderTopLeftRadius) || 0;
+          const rad = cornerRadius(cs, w, h);
           const isPointerNoneDecor = cs.pointerEvents === 'none' && node.children.length === 0 && !(node.textContent || '').trim();
 
           // 跳过被父级 overflow:hidden 裁切的纯装饰粗描边圆环（PPTX 不支持子形状按父圆角裁剪，直接导出会溢出遮挡标题）
@@ -818,7 +829,7 @@ export async function convertHtmlSlidesToDeck(
             isPointerNoneDecor && !hasUniformBorder && grad && grad.maxAlpha < 0.36 && w * h > 200_000;
 
           if (!skipOverflowDecorRing && !skipFaintOverlay && (bg || grad || hasUniformBorder || shadow)) {
-            const isCircle = Math.abs(w - h) <= 4 && rad >= w * 0.42;
+            const isCircle = (Math.abs(w - h) <= 4 && rad >= w * 0.42) || /^(?:[5-9]\d|100)(?:\.\d+)?%/.test(cs.borderTopLeftRadius);
             const isParallelogram = /polygon\(/i.test(cs.clipPath || '');
             const shapeKind: ShapeElement['shape'] = isParallelogram
               ? 'parallelogram'
@@ -835,10 +846,10 @@ export async function convertHtmlSlidesToDeck(
               shape: shapeKind,
               role: 'decoration',
               name: w <= 8 || h <= 8 ? '分隔线' : '容器卡片',
-              x: clamp(x, 0, SLIDE_W - 1),
-              y: clamp(y, 0, SLIDE_H - 1),
-              w: clamp(w, 1, SLIDE_W),
-              h: clamp(h, 1, SLIDE_H),
+              x,
+              y,
+              w: Math.max(w, 1),
+              h: Math.max(h, 1),
               fill: grad ? null : bg ? bg.hex : null,
               ...(bg && bg.alpha < 0.99 ? { fillOpacity: Math.round(bg.alpha * 100) / 100 } : {}),
               ...(grad ? { gradient: { type: 'linear', angle: grad.angle, stops: grad.stops } } : {}),
@@ -864,9 +875,9 @@ export async function convertHtmlSlidesToDeck(
                 shape: 'rect',
                 role: 'decoration',
                 name: '底部分隔线',
-                x: clamp(x, 0, SLIDE_W - 1),
-                y: clamp(y + h - bwBottom, 0, SLIDE_H - 1),
-                w: clamp(w, 2, SLIDE_W),
+                x,
+                y: y + h - bwBottom,
+                w: Math.max(w, 2),
                 h: Math.max(1, Math.round(bwBottom)),
                 fill: bCol.hex,
                 ...(bCol.alpha < 0.99 ? { fillOpacity: Math.round(bCol.alpha * 100) / 100 } : {}),
@@ -882,9 +893,9 @@ export async function convertHtmlSlidesToDeck(
                 shape: 'rect',
                 role: 'decoration',
                 name: '顶部分隔线',
-                x: clamp(x, 0, SLIDE_W - 1),
-                y: clamp(y, 0, SLIDE_H - 1),
-                w: clamp(w, 2, SLIDE_W),
+                x,
+                y,
+                w: Math.max(w, 2),
                 h: Math.max(1, Math.round(bwTop)),
                 fill: tCol.hex,
                 ...(tCol.alpha < 0.99 ? { fillOpacity: Math.round(tCol.alpha * 100) / 100 } : {}),

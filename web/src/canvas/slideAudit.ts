@@ -1,5 +1,6 @@
 /**
  * 渲染后零成本几何自检：直接测量当前页真实 DOM，找出溢出、压底、文字过密、卡片堆叠与字号过小。
+ * 只查客观的可读性问题，与 canvasDesign.ts 的「版面底线」一致，不规定版式、字数和底栏位置。
  * 坐标统一换算回 1280×720 设计稿像素，不受画布缩放影响。
  */
 export type SlideIssueKind = 'overflow' | 'clipped' | 'bottom' | 'text-heavy' | 'stacked-cards' | 'small-text';
@@ -14,9 +15,13 @@ export interface SlideIssue {
 
 const SLIDE_W = 1280;
 const SLIDE_H = 720;
-/** 正文内容的下边界；底部 60px 视为页脚区，不计入字号检查 */
-const BOTTOM_LIMIT = 704;
+/** 文字的下边界（页脚也不能越过，留 2px 测量误差）；底部 60px 视为页脚区，不计入字号检查 */
+const BOTTOM_LIMIT = 702;
 const FOOTER_TOP = 660;
+/** 超过这个字数，16:9 单页即使铺满也难以在投影上看清 */
+const MAX_CHARS = 700;
+/** 同列堆叠到这个数量才提醒，五六行的清单、步骤属于正常版式 */
+const MAX_STACK = 7;
 
 interface Box {
   left: number;
@@ -41,7 +46,6 @@ export function auditSlide(slide: HTMLElement, win: Window): SlideIssue[] {
   let clipped = 0;
   let chars = 0;
   let smallText = 0;
-  let visualArea = 0;
   let maxStack = 0;
 
   const all = Array.from(slide.querySelectorAll<HTMLElement>('*')).filter((el) => {
@@ -54,14 +58,7 @@ export function auditSlide(slide: HTMLElement, win: Window): SlideIssue[] {
     const tag = el.tagName.toLowerCase();
     const cs = win.getComputedStyle(el);
 
-    if (tag === 'img' || tag === 'svg') {
-      // 弱化的全幅底图属于背景，不算视觉主角
-      if (parseFloat(cs.opacity) >= 0.6) {
-        const b = toBox(el.getBoundingClientRect());
-        visualArea += Math.max(0, b.right - b.left) * Math.max(0, b.bottom - b.top);
-      }
-      continue;
-    }
+    if (tag === 'img' || tag === 'svg') continue;
 
     const ownText = Array.from(el.childNodes)
       .filter((n) => n.nodeType === 3)
@@ -98,13 +95,13 @@ export function auditSlide(slide: HTMLElement, win: Window): SlideIssue[] {
     issues.push({ kind: 'clipped', label: `${clipped} 处文字被容器裁切`, fix: '有文字被所在容器裁切，请加高容器或精简文字' });
   }
   if (overflow === 0 && maxBottom > BOTTOM_LIMIT) {
-    issues.push({ kind: 'bottom', label: '内容压到画布底边', fix: '内容贴近画布底边，请让主体区止于 y=624，底栏止于 y=692' });
+    issues.push({ kind: 'bottom', label: '内容压到画布底边', fix: '文字贴近画布底边，请上移或精简：正文距底边不少于 36px，页码、页脚不小于 20px' });
   }
-  if (chars > 220 && visualArea < SLIDE_W * SLIDE_H * 0.08) {
-    issues.push({ kind: 'text-heavy', label: `文字偏多（${chars} 字）且缺少主视觉`, fix: '正文压缩到 180 字以内，并加入一个明确的视觉主角' });
+  if (chars > MAX_CHARS) {
+    issues.push({ kind: 'text-heavy', label: `文字过密（${chars} 字）`, fix: '页面文字过密，请精简次要说明，保留关键结论和数据，现有版式不变' });
   }
-  if (maxStack >= 5) {
-    issues.push({ kind: 'stacked-cards', label: `单列堆叠了 ${maxStack} 张卡片`, fix: `单列堆叠了 ${maxStack} 张卡片，请合并到 4 个以内或改成两列、表格、步骤带` });
+  if (maxStack >= MAX_STACK) {
+    issues.push({ kind: 'stacked-cards', label: `单列堆叠了 ${maxStack} 张卡片`, fix: `单列堆叠了 ${maxStack} 张卡片，请合并相近项，或改成两列、表格等更易读的形式` });
   }
   if (smallText >= 2) {
     issues.push({ kind: 'small-text', label: `${smallText} 处文字小于 12px`, fix: '正文字号不小于 15px，辅助说明不小于 12px' });

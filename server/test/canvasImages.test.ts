@@ -278,6 +278,7 @@ describe('画布接口：自动配图端到端', () => {
     const first = await generate(pid, { prompt: '参考这个图生成一页' });
     expect(imageCalls[0].refs).toBe(1);
     expect(imageCalls[0].prompt).toContain('same main visual motif');
+    expect(lastText.system).toContain('【参考图】');
     expect(plain.deck).toBeTruthy();
 
     const both = await generate(pid, { prompt: '第一页的配图没有参考图好看，第一页结束后需要继续生成第2页，保持风格一致性', currentHtml: first.deck.html });
@@ -286,7 +287,7 @@ describe('画布接口：自动配图端到端', () => {
     expect(both.deck.messages.at(-1).content).toContain('追加新页面');
     expect(imageCalls).toHaveLength(2);
     expect(both.deck.html).not.toContain(first.deck.html.match(/ai-[\w-]+\.\w+/)[0]);
-    expect(lastText.system).toContain('每页背景由你按本页内容自行设计');
+    expect(lastText.system).toContain('排版、配色、背景和内容结构由你自由发挥');
   });
 
   it('生图接口报错时仍保存排版结果', async () => {
@@ -320,7 +321,7 @@ describe('画布接口：自动配图端到端', () => {
     };
     textReply = slide(2, '<p>x</p>');
     await generate(pid, { slideIndex: 1, outline, currentHtml: slide(1, '') }, 'generate-slide');
-    for (const s of ['测试风格】主色 #123456', '人工巡检', '自动识别', '左右对照', '效率提升', `/assets/${pid}/i1.png`, 'P1=hub', '本页禁止再用 hub']) {
+    for (const s of ['测试风格】主色 #123456', '人工巡检', '自动识别', '左右对照', '效率提升', `/assets/${pid}/i1.png`, 'P1=hub', '尽量与最近的 hub 不同']) {
       expect(lastText.user, s).toContain(s);
     }
     expect(lastText.user).not.toContain('ai-i2.png');

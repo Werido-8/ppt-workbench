@@ -126,9 +126,9 @@ export interface SlideContent {
   table?: string[][];
   image?: { src?: string; caption?: string };
   meta?: string; // 封面汇报人/日期 或 结束页联系方式
-  /** 本页视觉主角规划（如「中心 3D 平台 + 四周引线」），供直出画布构图使用 */
+  /** 画面设想（最该突出什么、内容关系），供直出画布参考 */
   visual?: string;
-  /** 底栏一句话核心结论 */
+  /** 一句话核心结论 */
   takeaway?: string;
   notes?: string;
 }

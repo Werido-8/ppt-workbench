@@ -56,7 +56,7 @@ const checkPrompt = () => `你是企业汇报材料的设计评审专家。请�
 ${skillSections((t) => /^[一二三]、/.test(t))}
 </skill>
 
-${canvasSkillBlock('revise')}
+${canvasSkillBlock('review')}
 
 要求：
 1. 只写截图里确实看得见的问题，说清位置；没有把握的不写，不为凑数挑刺。页面已经合格时 issues 返回空数组。

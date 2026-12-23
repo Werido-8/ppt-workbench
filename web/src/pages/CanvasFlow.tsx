@@ -38,7 +38,7 @@ function buildPhases(cfg: AppConfig, skills: SkillInfo[], standard: Pipeline | u
     const ids = standard?.steps.find((s) => s.stage === stage)?.skills ?? [];
     return skills.filter((s) => ids.includes(s.id));
   };
-  const inCanvas = (phase: 'outline' | 'draw' | 'revise') => skills.filter((s) => s.canvas?.[phase]);
+  const inCanvas = (phase: 'outline' | 'review') => skills.filter((s) => s.canvas?.[phase]);
   const uniq = (list: SkillInfo[]) => [...new Set(list)];
 
   const imageOff = cfg.routing.image === 'off';
@@ -76,7 +76,6 @@ function buildPhases(cfg: AppConfig, skills: SkillInfo[], standard: Pipeline | u
           desc: direct ? '一次请求生成全部页面，适合一两页的短内容' : '一页一次请求，后一页沿用前面的风格',
           actor: 'ai',
           model: model('default'),
-          skills: inCanvas('draw'),
         },
         imageStep,
       ],
@@ -92,9 +91,9 @@ function buildPhases(cfg: AppConfig, skills: SkillInfo[], standard: Pipeline | u
           desc: '点击后才运行：看页面画面，在画布上标出问题',
           actor: 'ai',
           model: model('review'),
-          skills: uniq([...skills.filter((s) => s.id === 'slide-design-review'), ...inCanvas('revise')]),
+          skills: uniq([...skills.filter((s) => s.id === 'slide-design-review'), ...inCanvas('review')]),
         },
-        { icon: 'wand', name: '重绘或修复本页', desc: '按你的要求或勾选的评审意见重画', actor: 'ai', model: model('default'), skills: inCanvas('revise') },
+        { icon: 'wand', name: '重绘或修复本页', desc: '按你的要求或勾选的评审意见重画', actor: 'ai', model: model('default') },
         { icon: 'sliders', name: '局部修改', desc: '只改选中的元素，费用最低', actor: 'ai', model: model('edit') },
         { icon: 'fileText', name: '写讲稿', desc: '点击后才运行：按听众写每页怎么讲', actor: 'ai', model: model('default'), skills: skills.filter((s) => s.id === 'speaker-notes') },
       ],

@@ -250,11 +250,10 @@ describe('Skill 摘要', () => {
   it('按环节注入，且总量受控', async () => {
     const { buildSlideSystemPrompt } = await import('../src/gen/canvasDesign');
     const { canvasSkillBlock, skillDoc } = await import('../src/registry');
-    const draw = buildSlideSystemPrompt(0);
-    for (const s of ['汇报页面设计评审', '参考驱动的可编辑 PPTX', '管理层通俗化与准确性把关', '领导意图梳理']) expect(draw).toContain(s);
-    expect(buildSlideSystemPrompt(0, 'revise')).not.toContain('领导意图梳理');
+    // 绘制页面不带评审与排版类 Skill，避免限制设计；评审照常使用
+    expect(buildSlideSystemPrompt({ maxImages: 0 })).not.toMatch(/引线|眯眼|模板感/);
+    for (const x of ['汇报页面设计评审', '参考驱动的可编辑 PPTX', '管理层通俗化与准确性把关']) expect(canvasSkillBlock('review')).toContain(x);
     expect(canvasSkillBlock('outline')).toContain('visual');
-    expect(canvasSkillBlock('draw').length).toBeLessThan(1500);
     expect(skillDoc('slide-design-review')).toContain('眯眼看整页');
   });
 
@@ -364,5 +363,19 @@ describe('AI 评审本页', () => {
     expect(restyled).toContain('以用户给出的美化方案为准');
     expect(restyled).toContain('现在的效果图');
     expect(await run('第 2 页按评审意见修改：\n【需要修正】\n1. 溢出：缩短')).toContain('只改用户要求的部分');
+  });
+});
+
+describe('追加页上下文', () => {
+  it('只传规范、标题区片段和版式名，不传前页正文', async () => {
+    const inner = `<div class="slide-container" id="slide2" data-layout="split" style="background:#F4F8FF"><header class="hd"><h1 style="color:#1D5BFF">内页</h1></header><section class="bd"><p>前页正文内容</p></section><footer>02</footer></div>`;
+    const css = '#slide2 .hd{left:56px}\n#slide2 .bd{left:99px}';
+    respond = () => ({ text: page(3, '新3') });
+    const r = await run({ prompt: '继续生成第 3 页，讲落地计划', currentHtml: page(1) + inner, currentHeadCss: css });
+    expect(r.result.slideCount).toBe(3);
+    const { user, system } = calls[0];
+    for (const x of ['【增量追加模式】', '取自第 2 页', '.hd{left:56px}', '<footer>02</footer>', '#1D5BFF', 'P2=split', '可以自由设计']) expect(user, x).toContain(x);
+    expect(user).not.toMatch(/前页正文内容|left:99px|完整还原|严格一致/);
+    expect(system).not.toContain('【参考图】');
   });
 });

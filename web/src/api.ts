@@ -188,7 +188,7 @@ export interface SkillInfo {
   mode: 'instructions' | 'checker';
   stages: string[];
   description: string;
-  canvas?: Partial<Record<'outline' | 'draw' | 'revise', string>>;
+  canvas?: Partial<Record<'outline' | 'review', string>>;
 }
 
 export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
