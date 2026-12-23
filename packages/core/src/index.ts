@@ -8,3 +8,4 @@ export * from './check';
 export * from './validate';
 export * from './canvasIntent';
 export * from './modelError';
+export * from './noteAudience';

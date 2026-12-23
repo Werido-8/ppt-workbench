@@ -1,14 +1,15 @@
 /**
- * AI 评审单页：把页面截图交给视觉模型，按「汇报页面设计评审」Skill 找出看得见的问题。
- * 只给建议，不改稿；是否修复由用户勾选后决定。
+ * AI 评审单页：把页面截图交给视觉模型，同时发两次独立请求：
+ * 一次按评审 Skill 查看得见的问题，一次以设计总监身份出美化方案（混在一起时模型只会挑小错）。
+ * 只给建议，不改稿；是否修改由用户勾选后决定。
  */
 import { chatJson, getLlm, type LlmUsage } from '../llm';
 import { mergeUsages } from '../llmPricing';
 import { canvasSkillBlock, skillInstructions } from '../registry';
 
 export interface SlideReviewIssue {
-  /** redesign：建议整页换构图；polish：没有错，但可以更精致 */
-  severity: 'high' | 'medium' | 'low' | 'redesign' | 'polish';
+  /** redesign：换构图；restyle：保留版式、整体调轻重；polish：局部提升；其余为问题 */
+  severity: 'high' | 'medium' | 'low' | 'redesign' | 'restyle' | 'polish';
   title: string;
   detail: string;
   fix: string;
@@ -26,14 +27,62 @@ function parseBox(v: unknown): SlideReviewIssue['box'] {
 
 export interface SlideReview {
   summary: string;
+  /** 美化建议在前，问题在后 */
   issues: SlideReviewIssue[];
+  /** 两次请求中有一次没成功时，说明缺了哪部分 */
+  missing?: 'design' | 'check';
 }
 
 type RawIssue = Partial<SlideReviewIssue>;
-type RawReview = Partial<SlideReview> & { sawImage?: boolean; redesign?: RawIssue | null; polish?: RawIssue[] };
+type RawCheck = { sawImage?: boolean; summary?: string; issues?: RawIssue[] };
+type RawDesign = { sawImage?: boolean; look?: string; plan?: RawIssue & { kind?: string }; polish?: RawIssue[] };
 
-const RANK = { high: 0, medium: 1, low: 2, redesign: 3, polish: 4 } as const;
+const RANK = { high: 0, medium: 1, low: 2 } as const;
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const BLIND = '当前评审模型不支持看图，请在「模型与流程」里为“评审”换一个支持图片的模型';
+
+/** 按二级标题取评审 Skill 的一部分 */
+const skillSections = (want: (title: string) => boolean) =>
+  skillInstructions('slide-design-review')
+    .split(/^(?=## )/m)
+    .filter((x) => x.startsWith('## ') && want(x.slice(3).split(/\r?\n/)[0]))
+    .join('')
+    .trim();
+
+const checkPrompt = () => `你是企业汇报材料的设计评审专家。请看随附的 1280×720 页面截图，指出真正影响观感和理解的问题。
+
+评审依据：
+<skill id="slide-design-review">
+${skillSections((t) => /^[一二三]、/.test(t))}
+</skill>
+
+${canvasSkillBlock('revise')}
+
+要求：
+1. 只写截图里确实看得见的问题，说清位置；没有把握的不写，不为凑数挑刺。页面已经合格时 issues 返回空数组。
+2. 最多 4 条，按影响从大到小排列；同类问题合并成一条。
+3. 先查内容与排版错误（溢出、重叠、贴边、孤字换行、引线没指到对应部件、图文无关），再按「画面融合与样式」逐项看。整页好不好看、要不要换版式由另一位同事负责，这里不提。
+4. fix 写成可以直接执行的修改动作（改哪里、改成什么），只给一个做法，不写“若…则…”“或…”；只针对本页，不要求更换或新增图片，不新增文字结论，不编造数据。图片生硬时用现有图片处理：靠文字一侧渐隐到页面底色、降低不透明度、去掉分隔线。
+5. targets 填问题涉及的元素编号，从用户给出的元素清单里选，最多 6 个；只选真正有问题的元素，问题在文字就选文字，不选它外层的区块。清单里确实没有对应元素时才改填 box（[上, 左, 下, 右]，0～1000）。涉及全页的问题两者都省略。编号不要写进 title、detail、fix。
+6. 使用简体中文，写给不懂设计的人看：每条只说一件事，不堆多个并列要求。
+
+输出严格 JSON：{"sawImage":true,"summary":"一句话总评，30 字以内","issues":[{"severity":"high|medium|low","title":"12 字以内","detail":"位置与现象，40 字以内","fix":"修改动作，50 字以内","targets":["E1"]}]}
+如果你没有收到或无法查看图片，只返回 {"sawImage":false}。`;
+
+const designPrompt = () => `你是给企业做重要汇报材料的设计总监。随附一页 1280×720 的页面截图，你要让它明显更好看、更容易看懂。找错字、断行、对齐由另一位同事负责，你不管。
+
+${skillSections((t) => t.startsWith('美化方案'))}
+
+做法：
+1. 先看画面：眼睛第一下落在哪里？按内容它应该落在哪里？最拖后腿的是哪一点？写进 look。
+2. 拿同样的内容比较两种处理：保留版式、整体调整轻重（restyle），或换一种更能说出内容关系的构图（redesign）。选改完提升更大的一种写成 plan。每页都要给 plan，已经不错的页面也要指出怎样更进一步。
+3. plan.fix 写成设计师照着就能画的说明，依次交代：主角是什么、放哪里、占多大；其余内容怎么围绕它排；深色和强调色各留在哪；去掉哪些元素。用具体位置、比例、像素或颜色，只给一个方案，不写“若…则…”“或…”，不写“更高级”“优化层次”这类空话。
+4. polish 给 0～2 条局部提升，在保留现有版式的前提下也值得单独做，要一眼能看出区别；没有就给空数组。targets 从元素清单里选，编号不要写进文字。
+5. 只能用页面上已有的文字、数据、例子和图片，不增删事实，不改变原有的关系和箭头含义，不要求新图片。沿用整套的主色、字体和页眉页脚。页面会导出为 PPTX，不用滤镜、混合模式和毛玻璃。
+6. 使用简体中文，写给不懂设计的人也能看懂。
+
+输出严格 JSON：{"sawImage":true,"look":"现在第一眼看到什么、问题出在哪，40 字以内","plan":{"kind":"redesign|restyle","title":"14 字以内，说出改成什么样","detail":"改完观众会有什么不同感受，40 字以内","fix":"150～260 字"},"polish":[{"title":"12 字以内","detail":"改后的效果，30 字以内","fix":"修改动作，80 字以内","targets":["E1"]}]}
+如果你没有收到或无法查看图片，只返回 {"sawImage":false}。`;
 
 export async function reviewCanvasSlide(opts: {
   imageBase64: string;
@@ -43,79 +92,70 @@ export async function reviewCanvasSlide(opts: {
   deckTitle: string;
   /** 浏览器几何自检已发现的问题，供核对 */
   knownIssues?: string[];
-  /** 页面元素清单（编号、类型、文字、位置） */
-  elements?: { id: string; kind: string; text: string; box: number[] }[];
+  /** 页面元素清单（编号、类型、文字、位置、样式） */
+  elements?: { id: string; kind: string; text: string; box: number[]; style?: string }[];
   signal?: AbortSignal;
 }): Promise<{ review: SlideReview; model: string; usage?: LlmUsage }> {
   const llm = getLlm('review');
   if (!llm) throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   let usage: LlmUsage | undefined;
-  const raw = await chatJson<RawReview>(
-    llm,
-    [
-      {
-        role: 'system',
-        content: `你是企业汇报材料的设计评审专家。请看随附的 1280×720 页面截图，指出真正影响观感和理解的问题。
+  const ask = <T extends { sawImage?: boolean }>(system: string, withStyle: boolean, validate: (v: T) => string | null, temperature: number) =>
+    chatJson<T>(
+      llm,
+      [
+        { role: 'system', content: system },
+        {
+          role: 'user',
+          content: `演示文稿：${opts.deckTitle}\n当前是第 ${opts.pageNumber} 页，共 ${opts.total} 页。${
+            !withStyle && opts.knownIssues?.length ? `\n程序测量发现（请结合截图核对）：${opts.knownIssues.join('；')}` : ''
+          }${
+            opts.elements?.length
+              ? `\n\n元素清单（编号 类型 位置[上,左,下,右] ${withStyle ? '样式 ' : ''}文字）：\n${opts.elements
+                  .map((e) => `${e.id} ${e.kind} [${e.box.join(',')}] ${withStyle && e.style ? `{${e.style}} ` : ''}${e.text}`)
+                  .join('\n')}`
+              : ''
+          }`,
+          images: [{ mimeType: opts.mimeType, dataBase64: opts.imageBase64, label: `第 ${opts.pageNumber} 页截图` }],
+        },
+      ],
+      (v) => (v?.sawImage === false ? null : validate(v)),
+      { temperature, maxTokens: 4000, signal: opts.signal, onUsage: (u) => (usage = mergeUsages(usage ? [usage, u] : [u])) },
+    );
 
-评审依据：
-<skill id="slide-design-review">
-${skillInstructions('slide-design-review')}
-</skill>
-
-${canvasSkillBlock('revise')}
-
-要求：
-1. 只写截图里确实看得见的问题，说清位置；没有把握的不写，不为凑数挑刺。页面已经合格时 issues 返回空数组。
-2. 最多 5 条，按影响从大到小排列；同类问题合并成一条。
-3. 先查内容与排版错误（溢出、重叠、贴边、孤字换行、引线没指到对应部件、图文无关、重点不明显），再按「画面融合与样式」逐项看，尤其是图片边缘是否一刀切、是否过重。
-4. fix 写成可以直接执行的修改动作（改哪里、改成什么），只针对本页，不要求更换或新增图片，不编造数据。图片生硬时用现有图片处理：靠文字一侧渐隐到页面底色、降低不透明度、去掉分隔线。
-5. targets 填问题涉及的元素编号，从用户给出的元素清单里选，最多 6 个；只选真正有问题的元素，问题在文字就选文字，不选它外层的区块。清单里确实没有对应元素时才改填 box（[上, 左, 下, 右]，0～1000）。涉及全页的问题两者都省略。编号不要写进 title、detail、fix。
-6. 使用简体中文，写给不懂设计的人看：每条只说一件事，不堆多个并列要求。
-7. issues 只放问题。另外以设计总监的眼光，按「审美与提升」判断这页好不好看，不要因为没有错误就放过平庸的构图：
-   - redesign：构图平庸时给一条整页重排方案，fix 写清主角是什么、放在哪里、占多大、其余内容怎么围绕它、去掉哪些元素；构图已经出色时填 null。
-   - polish：1～3 条细节提升，挑对观感影响最大的，不和 issues、redesign 重复；写明改哪个元素、改成什么（给出倍数、像素或颜色）。
-   两者都沿用整套的主色与页眉页脚，不增删事实和数据，不用滤镜和混合模式；不写“更高级”“优化层次”这类没有动作的话。
-
-输出严格 JSON：{"sawImage":true,"summary":"一句话总评，30 字以内","issues":[{"severity":"high|medium|low","title":"12 字以内","detail":"位置与现象，40 字以内","fix":"修改动作，50 字以内","targets":["E1"]}],"redesign":{"title":"12 字以内","detail":"现在为什么平庸，40 字以内","fix":"重排方案，120 字以内"},"polish":[{"title":"12 字以内","detail":"改后的效果，40 字以内","fix":"修改动作，60 字以内","targets":["E1"]}]}
-如果你没有收到或无法查看图片，只返回 {"sawImage":false}。`,
-      },
-      {
-        role: 'user',
-        content: `演示文稿：${opts.deckTitle}\n当前是第 ${opts.pageNumber} 页，共 ${opts.total} 页。${
-          opts.knownIssues?.length ? `\n程序测量发现（请结合截图核对）：${opts.knownIssues.join('；')}` : ''
-        }${
-          opts.elements?.length
-            ? `\n\n元素清单（编号 类型 位置[上,左,下,右] 文字）：\n${opts.elements.map((e) => `${e.id} ${e.kind} [${e.box.join(',')}] ${e.text}`).join('\n')}`
-            : ''
-        }`,
-        images: [{ mimeType: opts.mimeType, dataBase64: opts.imageBase64, label: `第 ${opts.pageNumber} 页截图` }],
-      },
-    ],
-    (v) => (v?.sawImage === false || (v && typeof v.summary === 'string' && Array.isArray(v.issues)) ? null : '缺少 summary 或 issues'),
-    { temperature: 0.2, maxTokens: 4000, signal: opts.signal, onUsage: (u) => (usage = mergeUsages([usage, u])) },
-  );
-  if (raw.sawImage === false) throw new Error('当前评审模型不支持看图，请在「模型与流程」里为“评审”换一个支持图片的模型');
+  const [check, design] = await Promise.allSettled([
+    ask<RawCheck>(checkPrompt(), false, (v) => (v && typeof v.summary === 'string' && Array.isArray(v.issues) ? null : '缺少 summary 或 issues'), 0.2),
+    ask<RawDesign>(designPrompt(), true, (v) => (str(v?.plan?.title, 1) && str(v?.plan?.fix, 1) ? null : '缺少 plan.title 或 plan.fix'), 0.6),
+  ]);
+  opts.signal?.throwIfAborted();
+  if ([check, design].some((r) => r.status === 'fulfilled' && r.value.sawImage === false)) throw new Error(BLIND);
+  if (check.status === 'rejected' && design.status === 'rejected') throw check.reason;
+  const found = check.status === 'fulfilled' ? check.value : undefined;
+  const idea = design.status === 'fulfilled' ? design.value : undefined;
 
   const known = new Set(opts.elements?.map((e) => e.id));
-  const clean = (list: unknown, max: number, kind?: 'redesign' | 'polish') =>
+  const clean = (list: unknown, max: number, kind?: 'redesign' | 'restyle' | 'polish') =>
     (Array.isArray(list) ? (list as RawIssue[]) : [])
       .map((x) => ({
-        severity: kind ?? (x?.severity && x.severity in RANK ? x.severity : ('medium' as const)),
+        severity: kind ?? (x?.severity && x.severity in RANK ? (x.severity as keyof typeof RANK) : ('medium' as const)),
         title: str(x?.title, 40),
         detail: str(x?.detail, 300),
-        fix: str(x?.fix, 400),
+        fix: str(x?.fix, 700),
         targets: [...new Set(Array.isArray(x?.targets) ? x.targets : [])].filter((t) => known.has(t)).slice(0, 6),
         box: parseBox(x?.box),
       }))
       .filter((x) => x.title && x.fix)
-      .sort((a, b) => RANK[a.severity] - RANK[b.severity])
+      .sort((a, b) => (kind ? 0 : RANK[a.severity as keyof typeof RANK] - RANK[b.severity as keyof typeof RANK]))
       .slice(0, max);
-  // 前端按此顺序分组：问题在前，提升建议在后
-  const issues = [...clean(raw.issues, 5), ...clean([raw.redesign], 1, 'redesign'), ...clean(raw.polish, 3, 'polish')];
+  const issues = [
+    ...clean([idea?.plan], 1, idea?.plan?.kind === 'redesign' ? 'redesign' : 'restyle'),
+    ...clean(idea?.polish, 2, 'polish'),
+    ...clean(found?.issues, 5),
+  ];
   return {
     review: {
-      summary: str(raw.summary, 200),
+      summary: str(idea?.look, 200) || str(found?.summary, 200),
       issues,
+      ...(!idea ? { missing: 'design' as const } : !found ? { missing: 'check' as const } : {}),
     },
     model: llm.label,
     ...(usage ? { usage } : {}),

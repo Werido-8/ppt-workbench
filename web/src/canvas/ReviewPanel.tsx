@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { briefModelError } from '@pptw/core';
 import type { LlmUsage, SlideReview } from '../api';
 import { Icon, type IconName } from '../components/Icons';
@@ -23,10 +23,52 @@ export interface PageReview {
   pageHtml?: string;
 }
 
-/** 提升建议：页面没有错，但可以更好看 */
-export const isUpgrade = (x: { severity: string }) => x.severity === 'redesign' || x.severity === 'polish';
+type Issue = SlideReview['issues'][number];
 
-const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节', redesign: '重新构图', polish: '提升' } as const;
+/** 美化建议：页面没有错，但可以更好看 */
+export const isUpgrade = (x: { severity: string }) => x.severity === 'redesign' || x.severity === 'restyle' || x.severity === 'polish';
+
+/** 默认勾选明显的问题，加上一项不改变版式的美化；换构图改动大，留给用户决定 */
+export function defaultPicks(issues: Issue[]): number[] {
+  const look = issues.findIndex((x) => x.severity === 'restyle');
+  const pick = look >= 0 ? look : issues.findIndex((x) => x.severity === 'polish');
+  return issues.flatMap((x, i) => (x.severity === 'high' || x.severity === 'medium' || i === pick ? [i] : []));
+}
+
+/** 换构图后旧版式不复存在，和针对旧版式的局部提升只能二选一 */
+export function togglePick(issues: Issue[], picked: number[], i: number, on: boolean): number[] {
+  if (!on) return picked.filter((n) => n !== i);
+  const rival = issues[i].severity === 'redesign' ? 'polish' : issues[i].severity === 'polish' ? 'redesign' : '';
+  return [...picked.filter((n) => n !== i && issues[n].severity !== rival), i];
+}
+
+/** 把勾选的意见拼成修改要求；开头一句用于识别和重试，【美化方案】标记后端会用到 */
+export function buildFixPrompt(page: number, list: Issue[]): string {
+  const line = (x: Issue, i: number) => `${i + 1}. ${x.title}：${x.fix}`;
+  const plan = list.find((x) => x.severity === 'redesign' || x.severity === 'restyle');
+  const polish = list.filter((x) => x.severity === 'polish');
+  const problems = list.filter((x) => !isUpgrade(x));
+  const redesign = plan?.severity === 'redesign';
+  return [
+    `第 ${page} 页按评审意见修改：`,
+    plan ? `【美化方案】${plan.title}\n${plan.fix}${plan.detail ? `\n改完要达到的效果：${plan.detail}` : ''}` : '',
+    polish.length ? `【局部提升】\n${polish.map(line).join('\n')}` : '',
+    problems.length
+      ? `${redesign ? '【新版里要避免的问题】' : '【需要修正】'}\n${problems.map((x, i) => (redesign ? `${i + 1}. ${x.title}${x.detail ? `：${x.detail}` : ''}` : line(x, i))).join('\n')}`
+      : '',
+    redesign
+      ? '按上面的方案整页重新构图，不沿用原来的排列；文字、数据、页眉页脚、主色和已有图片保留。'
+      : plan
+        ? '版式骨架保留，大小、留白、底色和层次按方案调整到位；文字、数据、页眉页脚和已有图片保留。'
+        : polish.length
+          ? '以上每条都要改到位；没提到的文字、数据和图片保持不变。'
+          : '只做以上修改，其余内容、图片和整体风格保持不变。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+const SEVERITY_LABEL = { high: '重要', medium: '建议', low: '细节', redesign: '重新构图', restyle: '整体美化', polish: '局部提升' } as const;
 
 const CHECKS: [IconName, string][] = [
   ['layers', '重点与层级'],
@@ -80,7 +122,7 @@ export function ReviewPanel(p: {
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    if (p.activeIdx !== null) listRef.current?.children[p.activeIdx]?.scrollIntoView({ block: 'nearest' });
+    if (p.activeIdx !== null) listRef.current?.querySelector(`[data-i="${p.activeIdx}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [p.activeIdx]);
 
   const r = p.review;
@@ -148,29 +190,35 @@ export function ReviewPanel(p: {
   return (
     <div className="hc-rv">
       <div className="hc-rv-head">
-        <h3>{problems ? `第 ${page} 页有 ${problems} 处问题` : `第 ${page} 页没有明显问题`}{upgrades ? `，${upgrades} 条提升建议` : ''}</h3>
+        <h3>{upgrades ? `第 ${page} 页有 ${upgrades} 条美化建议` : `第 ${page} 页`}{problems ? `${upgrades ? '，' : '有 '}${problems} 处问题` : upgrades ? '' : '没有明显问题'}</h3>
         <p>{r.data.summary}</p>
         <div className="hc-rv-meta">
           {p.costText}
           <button type="button" disabled={p.busy} onClick={p.onReview}>重新评审</button>
         </div>
       </div>
+      {r.data.missing ? <p className="hc-rv-missing">{r.data.missing === 'design' ? '美化方案这次没有生成，可以重新评审。' : '查错这次没有完成，下面只有美化建议。'}</p> : null}
       <ol className="hc-rv-list" ref={listRef}>
         {issues.map((x, i) => {
           const on = r.picked.includes(i);
           const open = p.activeIdx === i;
+          const plan = x.severity === 'redesign' || x.severity === 'restyle';
+          const heading = i === 0 && upgrades ? '怎样更好看' : i === upgrades ? '需要修正' : '';
           return (
-            <li key={i} className={`${x.severity} ${on ? '' : 'off'} ${open ? 'open' : ''} ${problems && i === problems ? 'first-upgrade' : ''}`} onMouseEnter={() => p.onHover(i)} onMouseLeave={() => p.onHover(null)}>
+            <Fragment key={i}>
+            {heading ? <li className="hc-rv-group" aria-hidden="true">{heading}</li> : null}
+            <li data-i={i} className={`${x.severity} ${on ? '' : 'off'} ${open ? 'open' : ''}`} onMouseEnter={() => p.onHover(i)} onMouseLeave={() => p.onHover(null)}>
               <button type="button" className="hc-rv-item" aria-expanded={open} onClick={() => p.onActive(open ? null : i)}>
                 <span className="hc-rv-num">{i + 1}</span>
                 <span className="hc-rv-text">
                   <span className="hc-rv-title"><b>{x.title}</b><em>{SEVERITY_LABEL[x.severity]}</em></span>
-                  {open && x.detail ? <span className="hc-rv-detail">{x.detail}</span> : null}
+                  {(open || plan) && x.detail ? <span className="hc-rv-detail">{x.detail}</span> : null}
                   <span className="hc-rv-fix">{x.fix}</span>
                 </span>
               </button>
               <input type="checkbox" checked={on} disabled={p.busy} aria-label={`修改：${x.title}`} onChange={(e) => p.onPick(i, e.target.checked)} />
             </li>
+            </Fragment>
           );
         })}
       </ol>

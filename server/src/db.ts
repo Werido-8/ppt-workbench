@@ -164,6 +164,8 @@ export interface HtmlDeckState {
   versions?: HtmlCanvasVersion[];
   activeVersionId?: string;
   presentMotion?: PresentMotion;
+  /** 分享页是否带上讲稿，默认不带 */
+  shareNotes?: boolean;
   model?: string;
   updatedAt: string;
 }

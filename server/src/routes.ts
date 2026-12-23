@@ -4,10 +4,11 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { Deck, EditScope, Outline } from '@pptw/core';
-import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
+import { briefModelError, buildDeckFromOutline, checkDeck, newId, NOTE_AUDIENCES, splitEditThenAppend, validateDeck, type NoteAudience } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
-import { deleteProvider, discoverModels, getEfforts, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
+import { deleteProvider, discoverModels, getEfforts, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting, type LlmUsage } from './llm';
+import { mergeUsages } from './llmPricing';
 import {
   copyProjectAssetsToTemplate, deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
@@ -24,10 +25,10 @@ import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
 import { reviewCanvasSlide } from './gen/canvasReview';
+import { generateHtmlCanvasNotes } from './gen/speakerNotes';
 import { generateProjectImage, generateProjectImageVariants, listImageModelOptions, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
 import {
-  generateHtmlCanvasNotes,
   generateHtmlCanvasSlides,
   generateHtmlSlideFromOutline,
   patchHtmlCanvasElement,
@@ -1171,6 +1172,7 @@ export async function registerRoutes(app: FastifyInstance) {
         currentHeadCss: z.string().max(100000).optional(),
         currentSlide: z.number().int().min(0).max(100).optional(),
         fixPage: z.number().int().min(1).max(100).optional(),
+        fixImage: z.string().max(8_000_000).regex(/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/, '截图格式不正确').optional(),
         target: TargetSchema.optional(),
         extraImageUrls: z.array(z.string().max(300)).max(8).optional(),
         extraFileNames: z.array(z.string().max(200)).max(12).optional(),
@@ -1191,15 +1193,45 @@ export async function registerRoutes(app: FastifyInstance) {
             ...(d.fixPage ? { fixPage: d.fixPage } : {}),
           },
           run: async (p, signal, onChunk) => {
+            // 「第 1 页配图不好看，继续生成第 2 页」：先改旧页，再追加；旧页没改成也不耽误新页
+            const both = d.fixPage || !d.currentHtml ? null : splitEditThenAppend(d.prompt, splitBalancedSlides(d.currentHtml).length);
+            let base = { html: d.currentHtml, css: d.currentHeadCss };
+            let editNote = '';
+            let editUsage: LlmUsage | undefined;
+            if (both) {
+              onChunk({ kind: 'status', text: `先修改第 ${both.page} 页，再生成新页…` });
+              try {
+                const r = await generateHtmlCanvasSlides({
+                  project: p,
+                  prompt: both.edit,
+                  currentHtml: d.currentHtml,
+                  currentHeadCss: d.currentHeadCss,
+                  prevMessages: p.htmlDeck?.messages,
+                  currentSlideIndex: both.page - 1,
+                  editPage: both.page,
+                  extraImageUrls: d.extraImageUrls,
+                  signal,
+                  onChunk,
+                });
+                base = { html: r.parsed.slidesHtml, css: r.parsed.headCss };
+                editUsage = r.usage;
+                editNote = `已按要求修改第 ${both.page} 页。${r.notice ?? ''}`;
+              } catch (e) {
+                signal.throwIfAborted();
+                editNote = `第 ${both.page} 页没有改成功（${briefModelError((e as Error).message)}），可以单独重试。`;
+              }
+              onChunk({ kind: 'status', text: '正在生成新页…' });
+            }
             const { parsed, model, action, focusSlideIndex, replacedPage, notice, usage } = await generateHtmlCanvasSlides({
               project: p,
-              prompt: d.prompt,
-              currentHtml: d.currentHtml,
-              currentHeadCss: d.currentHeadCss,
+              prompt: both?.append ?? d.prompt,
+              currentHtml: base.html,
+              currentHeadCss: base.css,
               prevMessages: p.htmlDeck?.messages,
               prevSlideCount: p.htmlDeck?.slideCount,
               currentSlideIndex: d.currentSlide,
               fixPage: d.fixPage,
+              fixImage: d.fixImage,
               extraImageUrls: d.extraImageUrls,
               signal,
               onChunk,
@@ -1211,7 +1243,7 @@ export async function registerRoutes(app: FastifyInstance) {
                 : d.currentHtml
                   ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
                   : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
-            return { parsed, model, action, focusSlideIndex, usage, reply: `${text}${notice ?? ''}`, changedPage: replacedPage ? replacedPage - 1 : undefined };
+            return { parsed, model, action, focusSlideIndex, usage: mergeUsages([editUsage, usage]), reply: `${editNote}${text}${notice ?? ''}`, changedPage: replacedPage ? replacedPage - 1 : undefined };
           },
         },
       ],
@@ -1279,7 +1311,6 @@ export async function registerRoutes(app: FastifyInstance) {
               action: idx > 0 && idx >= (project.htmlDeck?.slideCount ?? 0) ? 'append' : 'generate',
               changedPage: idx,
               reply: `已完成第 ${idx + 1} / ${total} 页「${slideTitle}」。${notice ?? ''}`,
-              outlineNote: outline.slides[idx]?.notes?.trim(),
             };
           },
         };
@@ -1313,7 +1344,7 @@ export async function registerRoutes(app: FastifyInstance) {
         total: z.number().int().min(1).max(100),
         knownIssues: z.array(z.string().max(200)).max(8).optional(),
         elements: z
-          .array(z.object({ id: z.string().regex(/^E\d{1,3}$/), kind: z.string().max(4), text: z.string().max(40), box: z.array(z.number().int().min(0).max(1000)).length(4) }))
+          .array(z.object({ id: z.string().regex(/^E\d{1,3}$/), kind: z.string().max(4), text: z.string().max(40), box: z.array(z.number().int().min(0).max(1000)).length(4), style: z.string().max(80).optional() }))
           .max(120)
           .optional(),
       })
@@ -1430,6 +1461,8 @@ export async function registerRoutes(app: FastifyInstance) {
       versions,
       activeVersionId,
       model: prev?.model,
+      ...(prev?.presentMotion ? { presentMotion: prev.presentMotion } : {}),
+      ...(prev?.shareNotes ? { shareNotes: true } : {}),
       updatedAt: nowIso,
     };
     const updatedAt = Projects.update(id, { htmlDeck: next, title: next.title, status: 'generated' });
@@ -1467,6 +1500,7 @@ export async function registerRoutes(app: FastifyInstance) {
         slidesHtml: z.string().min(10).max(1600000).optional(),
         existingNotes: z.array(z.string().max(8000)).max(100).optional(),
         instruction: z.string().max(2000).optional(),
+        audience: z.enum(NOTE_AUDIENCES.map((a) => a.id) as [NoteAudience, ...NoteAudience[]]).optional(),
       })
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
@@ -1480,11 +1514,14 @@ export async function registerRoutes(app: FastifyInstance) {
         slidesHtml,
         existingNotes: b.data.existingNotes ?? p.htmlDeck?.notes,
         instruction: b.data.instruction,
+        audience: b.data.audience,
       });
-      if (p.htmlDeck) {
-        Projects.update(id, {
-          htmlDeck: { ...p.htmlDeck, notes: res.notes, updatedAt: new Date().toISOString() },
-        });
+      // 生成要十几秒，期间页面可能已被修改：以最新稿为底，只写讲稿
+      const latest = Projects.get(id)?.htmlDeck;
+      if (latest) {
+        const page = res.changedPage;
+        const notes = page === undefined ? res.notes : Array.from({ length: Math.max(res.notes.length, latest.notes?.length ?? 0) }, (_, i) => (i === page ? res.notes[i] : latest.notes?.[i] ?? res.notes[i] ?? ''));
+        Projects.update(id, { htmlDeck: { ...latest, notes, updatedAt: new Date().toISOString() } });
       }
       return { ok: true, ...res };
     } catch (e) {
@@ -1504,6 +1541,7 @@ export async function registerRoutes(app: FastifyInstance) {
       url: p.shareToken ? `/s/${p.shareToken}` : null,
       hasPasscode: Boolean(p.sharePasscode),
       motion: p.htmlDeck?.presentMotion ?? 'stagger',
+      notes: p.htmlDeck?.shareNotes ?? false,
     };
   });
 
@@ -1517,6 +1555,7 @@ export async function registerRoutes(app: FastifyInstance) {
         regenerate: z.boolean().optional(),
         passcode: z.string().max(40).nullable().optional(),
         motion: z.enum(['none', 'fade', 'stagger', 'slide', 'zoom']).optional(),
+        notes: z.boolean().optional(),
       })
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
@@ -1529,9 +1568,14 @@ export async function registerRoutes(app: FastifyInstance) {
       ...(needNewToken ? { token: nextToken } : {}),
       ...(b.data.passcode !== undefined ? { passcode: b.data.passcode?.trim() || null } : {}),
     });
-    if (b.data.motion && updated?.htmlDeck) {
+    if ((b.data.motion || b.data.notes !== undefined) && updated?.htmlDeck) {
       Projects.update(id, {
-        htmlDeck: { ...updated.htmlDeck, presentMotion: b.data.motion, updatedAt: new Date().toISOString() },
+        htmlDeck: {
+          ...updated.htmlDeck,
+          ...(b.data.motion ? { presentMotion: b.data.motion } : {}),
+          ...(b.data.notes !== undefined ? { shareNotes: b.data.notes } : {}),
+          updatedAt: new Date().toISOString(),
+        },
       });
     }
     return {
@@ -1540,6 +1584,7 @@ export async function registerRoutes(app: FastifyInstance) {
       url: updated?.shareToken ? `/s/${updated.shareToken}` : null,
       hasPasscode: Boolean(updated?.sharePasscode),
       motion: b.data.motion ?? updated?.htmlDeck?.presentMotion ?? 'stagger',
+      notes: b.data.notes ?? updated?.htmlDeck?.shareNotes ?? false,
     };
   });
 

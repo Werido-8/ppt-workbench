@@ -71,7 +71,7 @@ function isDomElement(v: unknown): v is Element {
 export interface ReviewMarksState {
   /** 正在评审：显示扫描线 */
   scanning?: boolean;
-  marks: { n: number; severity: 'high' | 'medium' | 'low' | 'redesign' | 'polish'; boxes: ReviewBox[]; muted?: boolean }[];
+  marks: { n: number; severity: 'high' | 'medium' | 'low' | 'redesign' | 'restyle' | 'polish'; boxes: ReviewBox[]; muted?: boolean }[];
   /** 需要圈出范围的编号 */
   active: number | null;
 }
@@ -81,7 +81,7 @@ const REVIEW_CSS = `
 #pptw-review-layer .rv{position:absolute;inset:0;--c:#2563eb}
 #pptw-review-layer .rv.high{--c:#dc2626}
 #pptw-review-layer .rv.medium{--c:#d97706}
-#pptw-review-layer .rv.polish,#pptw-review-layer .rv.redesign{--c:#0f766e}
+#pptw-review-layer .rv.polish,#pptw-review-layer .rv.redesign,#pptw-review-layer .rv.restyle{--c:#0f766e}
 #pptw-review-layer .rv i{position:absolute;margin:-2px;border:1.5px solid var(--c);border-radius:5px;box-shadow:0 0 0 1px rgba(255,255,255,.85);background:color-mix(in srgb,var(--c) 7%,transparent);opacity:0;transition:opacity .15s;box-sizing:content-box;padding:.5px}
 #pptw-review-layer .rv.on i{opacity:1}
 #pptw-review-layer .rv button{position:absolute;margin:-7px 0 0 -31px;width:24px;height:24px;padding:0;border:2px solid #fff;border-radius:50%;background:var(--c);color:#fff;font:700 12px/1 system-ui,sans-serif;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(15,23,42,.28);transition:transform .15s}

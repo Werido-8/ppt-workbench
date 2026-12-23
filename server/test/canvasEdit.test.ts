@@ -272,35 +272,52 @@ describe('AI 评审本页', () => {
     return r.json().id ?? r.json().project?.id;
   };
 
-  it('带截图与评审 Skill 请求，结果排序并限量', async () => {
+  const isDesign = (c: Call) => c.system.includes('设计总监');
+  const answer = (check: object, design: object | null) => (c: Call) =>
+    isDesign(c) ? (design ? { text: JSON.stringify({ sawImage: true, ...design }) } : { status: 400 }) : { text: JSON.stringify({ sawImage: true, summary: '总评', issues: [], ...check }) };
+  const plan = { kind: 'restyle', title: '方案', detail: 'd', fix: 'f' };
+
+  it('查错与美化分两次请求，美化在前、问题按轻重排序并限量', async () => {
     const id = await newProject();
     const issue = (severity: string, n: number) => ({ severity, title: `问题${n}`, detail: 'd', fix: 'f' });
-    respond = () => ({ text: JSON.stringify({ sawImage: true, summary: '总评', issues: [{ ...issue('low', 1), box: [10, 20, 'a', 5], targets: ['E2', 'E2', 'E99'] }, { ...issue('high', 2), box: [100, 50, 300, 1200] }, issue('x', 3), { title: '无改法' }, issue('low', 4), issue('low', 5), issue('low', 6)] }) });
-    const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 2, total: 3, knownIssues: ['底部溢出'], elements: [{ id: 'E2', kind: '文字', text: '数据层说明', box: [1, 2, 3, 4] }] } });
+    const tip = (n: number) => ({ title: `提升${n}`, detail: 'd', fix: 'f', targets: ['E2'] });
+    respond = answer(
+      { issues: [{ ...issue('low', 1), box: [10, 20, 'a', 5], targets: ['E2', 'E2', 'E99'] }, { ...issue('high', 2), box: [100, 50, 300, 1200] }, issue('x', 3), { title: '无改法' }, issue('low', 4), issue('low', 5), issue('low', 6)] },
+      { look: '眼睛先落在深色块', plan: { ...plan, kind: 'redesign' }, polish: [tip(1), { title: '没有动作' }, tip(2), tip(3)] },
+    );
+    const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 2, total: 3, knownIssues: ['底部溢出'], elements: [{ id: 'E2', kind: '文字', text: '数据层说明', box: [1, 2, 3, 4], style: '22px 700 #112233' }] } });
     expect(r.statusCode).toBe(200);
     const { review, usage } = r.json();
-    expect(review.issues.map((x: { title: string }) => x.title)).toEqual(['问题2', '问题3', '问题1', '问题4', '问题5']);
-    expect(review.issues[0].box).toEqual([100, 50, 300, 1000]);
-    expect(review.issues[2].box).toBeUndefined();
-    expect(review.issues[2].targets).toEqual(['E2']);
-    expect(calls[0].user).toContain('E2 文字 [1,2,3,4] 数据层说明');
+    expect(review.issues.map((x: { severity: string; title: string }) => `${x.severity}:${x.title}`)).toEqual(['redesign:方案', 'polish:提升1', 'polish:提升2', 'high:问题2', 'medium:问题3', 'low:问题1', 'low:问题4', 'low:问题5']);
+    expect(review.issues[3].box).toEqual([100, 50, 300, 1000]);
+    expect(review.issues[5]).toMatchObject({ targets: ['E2'] });
+    expect(review.issues[5].box).toBeUndefined();
+    expect(review.summary).toBe('眼睛先落在深色块');
+    expect(review.missing).toBeUndefined();
     expect(usage.totalTokens).toBeGreaterThan(0);
-    expect(calls[0].system).toContain('slide-design-review');
-    expect(calls[0].user).toContain('底部溢出');
+
+    expect(calls).toHaveLength(2);
+    const design = calls.find(isDesign)!;
+    const check = calls.find((c) => !isDesign(c))!;
+    expect(check.system).toContain('slide-design-review');
+    expect(check.system).toContain('画面融合与样式');
+    expect(check.system).not.toContain('## 美化方案');
+    expect(check.user).toContain('底部溢出');
+    expect(check.user).toContain('E2 文字 [1,2,3,4] 数据层说明');
+    expect(design.system).toContain('## 美化方案');
+    expect(design.system).toContain('不算美化方案');
+    expect(design.system).not.toContain('评审维度');
+    expect(design.user).not.toContain('底部溢出');
+    expect(design.user).toContain('{22px 700 #112233}');
   });
 
-  it('重新构图和提升建议排在问题之后，单独标记并限量', async () => {
+  it('其中一次请求失败时保留另一半结果并说明', async () => {
     const id = await newProject();
-    const tip = (n: number) => ({ title: `提升${n}`, detail: 'd', fix: 'f', targets: ['E1'] });
-    const issues = [{ severity: 'low', title: '问题', detail: 'd', fix: 'f' }];
-    const ask = async (extra: object) => {
-      respond = () => ({ text: JSON.stringify({ sawImage: true, summary: '总评', issues, ...extra }) });
-      const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 1, total: 1, elements: [{ id: 'E1', kind: '文字', text: 't', box: [1, 2, 3, 4] }] } });
-      return (r.json().review.issues as { severity: string; title: string }[]).map((x) => `${x.severity}:${x.title}`);
-    };
-    expect(await ask({ redesign: { title: '换构图', detail: 'd', fix: 'f' }, polish: [tip(1), { title: '没有动作' }, tip(2), tip(3), tip(4)] })).toEqual(['low:问题', 'redesign:换构图', 'polish:提升1', 'polish:提升2', 'polish:提升3']);
-    expect(await ask({ redesign: null, polish: [] })).toEqual(['low:问题']);
-    expect(calls[0].system).toContain('审美与提升');
+    respond = answer({ issues: [{ severity: 'high', title: '问题', detail: 'd', fix: 'f' }] }, null);
+    const r = await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 1, total: 1 } });
+    expect(r.json().review).toMatchObject({ missing: 'design', summary: '总评', issues: [{ title: '问题' }] });
+    respond = () => ({ status: 400 });
+    expect((await app.inject({ method: 'POST', url: `/api/projects/${id}/canvas/review`, payload: { image: PNG, pageNumber: 1, total: 1 } })).statusCode).toBe(502);
   });
 
   it('模型看不到图或截图格式不对时报错', async () => {
@@ -331,5 +348,21 @@ describe('AI 评审本页', () => {
       expect(r.parsed.slidesHtml).toContain('已修复');
       expect(r.parsed.slidesHtml).toContain('原文3');
     }
+  });
+
+  it('按美化方案重画时带上当前截图，并放开版式改动', async () => {
+    const { generateHtmlCanvasSlides } = await import('../src/gen/htmlSlideCanvas');
+    const { Projects } = await import('../src/db');
+    const project = Projects.get(await newProject())!;
+    respond = () => ({ text: page(2, '已修复') });
+    const run = async (prompt: string) => {
+      calls = [];
+      await generateHtmlCanvasSlides({ project, prompt, currentHtml: deck(3), currentSlideIndex: 1, fixPage: 2, fixImage: PNG });
+      return calls[0].user;
+    };
+    const restyled = await run('第 2 页按评审意见修改：\n【美化方案】放大主角\n图占三分之二');
+    expect(restyled).toContain('以用户给出的美化方案为准');
+    expect(restyled).toContain('现在的效果图');
+    expect(await run('第 2 页按评审意见修改：\n【需要修正】\n1. 溢出：缩短')).toContain('只改用户要求的部分');
   });
 });

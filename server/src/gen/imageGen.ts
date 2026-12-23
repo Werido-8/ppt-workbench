@@ -169,9 +169,12 @@ export function buildVisualPrompt(
       ? `Color palette: ${opts.palette.accents.length ? `accents ${opts.palette.accents.join(', ')} with neutral tones` : 'restrained cool neutral tones'}, matching a ${opts.palette.dark ? 'dark' : 'light'} slide with background ${opts.palette.background}.`
       : '';
   const kindRule = compositionRule(opts.kind ?? 'illustration', opts.palette);
-  const refRule = opts.hasRefImages
-    ? 'STYLE REFERENCE: Follow the attached template reference image(s) closely for artistic style, color grading, material finish, lighting, and graphic language. Create a brand-new subject matching the prompt; DO NOT copy any text, logos, or layout from the reference.'
-    : '';
+  const sameMotif = opts.kind === 'hero-right' || opts.kind === 'ambient-bg' || opts.kind === 'banner-top';
+  const refRule = !opts.hasRefImages
+    ? ''
+    : sameMotif
+      ? 'STYLE REFERENCE: The new image must look like it belongs to the same series as the attached reference image(s). Keep the same main visual motif, shapes, flow, materials, colors, density and lighting, with equal richness of detail. Ignore every piece of text, logo, icon, card and page layout in the reference; never reproduce them.'
+      : 'STYLE REFERENCE: Follow the attached template reference image(s) closely for artistic style, color grading, material finish, lighting, and graphic language. Create a brand-new subject matching the prompt; DO NOT copy any text, logos, or layout from the reference.';
   return [
     rawPrompt.trim(),
     opts.styleGuide ?? '',

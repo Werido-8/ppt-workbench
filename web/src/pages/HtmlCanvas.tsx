@@ -7,7 +7,7 @@
  * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { briefModelError, detectCanvasIntent, explainModelError, type Outline } from '@pptw/core';
+import { briefModelError, detectCanvasIntent, explainModelError, inferNoteAudience, NOTE_AUDIENCES, type NoteAudience, type Outline } from '@pptw/core';
 import {
   api,
   type CanvasTask,
@@ -30,7 +30,7 @@ import {
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
 import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
-import { isUpgrade, ReviewPanel, type PageReview } from '../canvas/ReviewPanel';
+import { buildFixPrompt, defaultPicks, isUpgrade, ReviewPanel, togglePick, type PageReview } from '../canvas/ReviewPanel';
 import { getReviews, updateReviews, useReviews, type PageReviews } from '../canvas/reviewStore';
 import { ShareDialog } from '../canvas/ShareDialog';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
@@ -142,6 +142,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   active,
   disabled,
   busyLabel,
+  reviewing,
   hasOutline,
   onSelect,
   onContextMenu,
@@ -159,6 +160,8 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   disabled: boolean;
   /** 正在被 AI 修改：盖上柔光与文字，原内容仍隐约可见 */
   busyLabel?: string;
+  /** AI 正在看这一页 */
+  reviewing?: boolean;
   hasOutline?: boolean;
   onSelect: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
@@ -172,7 +175,7 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
   // 左侧缩略图净宽 168px -> scale = 168 / 1280 = 0.13125
   const thumbScale = 168 / 1280;
   return (
-    <div className={`hc-thumb-item ${active ? 'active' : ''} ${busyLabel ? 'hc-thumb-busy' : ''}`} aria-busy={!!busyLabel} onClick={onSelect} onContextMenu={onContextMenu}>
+    <div className={`hc-thumb-item ${active ? 'active' : ''} ${busyLabel ? 'hc-thumb-busy' : reviewing ? 'hc-thumb-scan' : ''}`} aria-busy={!!busyLabel || reviewing} onClick={onSelect} onContextMenu={onContextMenu}>
       <div className="hc-thumb-num">{String(index + 1).padStart(2, '0')}</div>
       <div className="hc-thumb-frame">
         <iframe
@@ -186,6 +189,11 @@ const SlideThumbCard = React.memo(function SlideThumbCard({
           <div className="hc-thumb-veil">
             <i aria-hidden="true" />
             <span><Icon name="loader" size={11} className="spin" />{busyLabel}</span>
+          </div>
+        ) : reviewing ? (
+          <div className="hc-thumb-scanner">
+            <i aria-hidden="true" />
+            <span><Icon name="eye" size={11} />评审中</span>
           </div>
         ) : null}
         <div className="hc-thumb-ops" onClick={(e) => e.stopPropagation()}>
@@ -271,7 +279,17 @@ export function HtmlCanvas({
     }
   });
 
-  // 每页 / 整份 AI 生成演讲提示词状态
+  // 讲稿：讲给谁听（没选过就按需求推断）、补充要求、生成状态
+  const noteAudienceKey = `pptw:noteAudience:${projectId}`;
+  const [pickedAudience, setPickedAudience] = useState<NoteAudience | null>(() => {
+    try {
+      const saved = localStorage.getItem(noteAudienceKey);
+      return NOTE_AUDIENCES.find((a) => a.id === saved)?.id ?? null;
+    } catch {
+      return null;
+    }
+  });
+  const noteAudience = pickedAudience ?? inferNoteAudience(project?.brief);
   const [noteGuidance, setNoteGuidance] = useState('');
   const [noteGenMode, setNoteGenMode] = useState<'single' | 'all' | null>(null);
 
@@ -279,17 +297,17 @@ export function HtmlCanvas({
   const [notesOpen, setNotesOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('pptw:hcNotesOpen');
-      return saved === null ? true : saved === '1';
+      return saved === '1';
     } catch {
-      return true;
+      return false;
     }
   });
   const [notesHeight, setNotesHeight] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem('pptw:hcNotesHeight'));
-      return Number.isFinite(n) && n >= 72 && n <= 300 ? n : 114;
+      return Number.isFinite(n) && n >= 72 && n <= 300 ? n : 168;
     } catch {
-      return 114;
+      return 168;
     }
   });
 
@@ -632,6 +650,7 @@ export function HtmlCanvas({
         target?: CanvasTask['target'];
         /** 强制只重绘该页（页码从 1 开始），不做关键词意图识别 */
         fixPage?: number;
+        fixImage?: string;
       } = {},
     ) => {
       const prompt = promptText.trim();
@@ -651,6 +670,7 @@ export function HtmlCanvas({
               extraImageUrls: opts.extraImageUrls,
               extraFileNames: opts.extraFileNames,
               fixPage: opts.fixPage,
+              fixImage: opts.fixImage,
               target,
             },
             onEvent,
@@ -1374,11 +1394,11 @@ export function HtmlCanvas({
         data: res.review,
         boxes: res.review.issues.map((x) => resolveReviewBoxes(x, targets)),
         usage: res.usage,
-        picked: res.review.issues.flatMap((x, i) => (x.severity === 'low' || isUpgrade(x) ? [] : [i])),
+        picked: defaultPicks(res.review.issues),
       });
       const n = res.review.issues.filter((x) => !isUpgrade(x)).length;
       const more = res.review.issues.length - n;
-      if (ok) petTaskDone(task, `第 ${page + 1} 页审好了`, `${n ? `有 ${n} 处建议修改` : '没有发现明显问题'}${more ? `，另有 ${more} 条提升建议` : ''}`, nav);
+      if (ok) petTaskDone(task, `第 ${page + 1} 页审好了`, `${more ? `${more} 条美化建议，` : ''}${n ? `${n} 处问题` : '没有明显问题'}`, nav);
     } catch (e) {
       const msg = (e as Error).message || '评审失败';
       if (settle({ error: msg })) {
@@ -1389,12 +1409,15 @@ export function HtmlCanvas({
   };
 
   const runReviewFix = async (page: number, prompt: string) => {
+    // 让模型看着现在的画面改；截图失败不影响修改
+    const fixImage = page === currentSlide ? await runtimeRef.current?.snapshotCurrentSlide().catch(() => undefined) : undefined;
     setRightTab('ai'); // 修改过程在对话里展示
     await runGenerate(prompt, {
       currentHtml: html || undefined,
       currentHeadCss: headCss || undefined,
       target: { mode: 'replace', slideIndex: page },
       fixPage: page + 1,
+      fixImage,
     });
   };
 
@@ -1421,22 +1444,15 @@ export function HtmlCanvas({
     void (fix ? runReviewFix(Number(fix[1]) - 1, m.content) : submitChatFollowup(m.content));
   };
 
-  const fixPrompt = (list: string[], redesign = false) =>
-    `第 ${currentSlide + 1} 页按评审意见修改：\n${list.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n${
-      redesign
-        ? '按上面的方案整页重新构图，不沿用原来的卡片排列；事实、数据、页眉页脚、主色和已有图片保留。'
-        : '只做以上修改，其余内容、图片和整体风格保持不变。'
-    }`;
-
   const handleFixReview = () => {
     if (!review?.data || !review.picked.length || generating) return;
     const list = review.data.issues.filter((_, i) => review.picked.includes(i));
-    void runReviewFix(currentSlide, fixPrompt(list.map((x) => `${x.title}：${x.fix}`), list.some((x) => x.severity === 'redesign')));
+    void runReviewFix(currentSlide, buildFixPrompt(currentSlide + 1, list));
   };
 
   const handleFixLocalIssues = () => {
     if (!slideIssues.length || generating) return;
-    void runReviewFix(currentSlide, fixPrompt(slideIssues.map((x) => `${x.label}：${x.fix}`)));
+    void runReviewFix(currentSlide, buildFixPrompt(currentSlide + 1, slideIssues.map((x) => ({ severity: 'high', title: x.label, detail: '', fix: x.fix }))));
   };
 
   const handleTriggerAppendSlide = () => {
@@ -1702,19 +1718,33 @@ export function HtmlCanvas({
 
   const handleGenerateNotes = async (mode: 'single' | 'all') => {
     if (!html || noteGenMode) return;
+    const page = currentSlide;
+    const written = notes.filter((n) => n.trim()).length;
+    if (mode === 'all' && written) {
+      const ok = await confirmDialog({
+        title: '重写整份讲稿？',
+        message: `已有 ${written} 页写了讲稿，重写后会被新的内容替换。`,
+        confirmText: '重写整份',
+        icon: 'wand',
+        danger: false,
+      });
+      if (!ok) return;
+    }
     setNoteGenMode(mode);
     try {
       const res = await api.canvasGenerateNotes(projectId, {
         mode,
-        slideIndex: currentSlide,
+        slideIndex: page,
         slidesHtml: html,
         existingNotes: notes,
         instruction: noteGuidance.trim() || undefined,
+        audience: noteAudience,
       });
-      setNotes(res.notes);
+      // 单页只换这一页，等待期间在别的页手写的内容不受影响
+      setNotes((prev) => (mode === 'all' ? res.notes : res.notes.map((n, i) => (i === page ? n : prev[i] ?? n))));
       setSavedFlag(true);
       const usageSuffix = res.usage ? `（${fmtUsageInline(res.usage)}）` : '';
-      toast(`${mode === 'all' ? `已为全部 ${res.notes.length} 页生成演讲提示词` : `已更新第 ${currentSlide + 1} 页演讲提示词`}${usageSuffix}`);
+      toast(`${mode === 'all' ? `已写好全部 ${res.notes.length} 页讲稿` : `已写好第 ${page + 1} 页讲稿`}${usageSuffix}`);
     } catch (e) {
       toastError(e);
     } finally {
@@ -2258,6 +2288,7 @@ export function HtmlCanvas({
                             ? '正在修改'
                             : undefined
                     }
+                    reviewing={Boolean(reviews[idx]?.loading)}
                     hasOutline={Boolean(outline?.slides[idx])}
                     onSelect={() => goSlide(idx)}
                     onContextMenu={(e) => {
@@ -2622,15 +2653,31 @@ export function HtmlCanvas({
             ) : null}
           </div>
 
-          {/* 底部可拖拽演讲者备注 / 演讲提示词栏（支持单页/整份 AI 生成、人工调试给意见重写，导出 PPTX 自动写入） */}
+          {/* 底部讲稿栏：默认为空，按听众生成单页或整份，也可手写；导出 PPTX 时写入备注 */}
           {!fullscreen && notesOpen ? (
             <div className="hc-wb-notes" style={{ height: notesHeight }}>
-              <div className="hc-notes-drag" onMouseDown={startResizeNotes} title="拖拽调整演讲提示词区域高度" />
+              <div className="hc-notes-drag" onMouseDown={startResizeNotes} title="拖拽调整讲稿区高度" />
               <div className="hc-notes-bar">
                 <span className="hc-notes-label">
                   <Icon name="fileText" size={12} />
-                  第 {currentSlide + 1} 页演讲提示词
+                  第 {currentSlide + 1} 页讲稿
                 </span>
+                <label className="hc-notes-who" title={NOTE_AUDIENCES.find((a) => a.id === noteAudience)?.hint}>
+                  讲给
+                  <select
+                    value={noteAudience}
+                    disabled={!!noteGenMode}
+                    onChange={(e) => {
+                      const next = e.target.value as NoteAudience;
+                      setPickedAudience(next);
+                      try { localStorage.setItem(noteAudienceKey, next); } catch { /* ignore */ }
+                    }}
+                  >
+                    {NOTE_AUDIENCES.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </select>
+                </label>
                 <input
                   className="hc-notes-guide-input"
                   value={noteGuidance}
@@ -2642,33 +2689,33 @@ export function HtmlCanvas({
                       void handleGenerateNotes('single');
                     }
                   }}
-                  placeholder="可输入用户说明或调试意见（如：面向集团领导、口语简洁、强调业务价值）…"
+                  placeholder="补充要求（可不填），如：重点讲成本，控制在半分钟"
                 />
                 <button
                   type="button"
                   className="hc-notes-ai-btn"
                   disabled={!html || !!noteGenMode || generating}
                   onClick={() => void handleGenerateNotes('single')}
-                  title="结合上方说明为当前页生成或重写演讲提示词"
+                  title="只写当前这一页"
                 >
                   <Icon name={noteGenMode === 'single' ? 'loader' : 'sparkles'} size={12} />
-                  {noteGenMode === 'single' ? '生成中…' : curNote.trim() ? '重写本页' : 'AI 生成本页'}
+                  {noteGenMode === 'single' ? '生成中…' : curNote.trim() ? '重写本页' : '写本页'}
                 </button>
                 <button
                   type="button"
                   className="hc-notes-ai-btn ghost"
                   disabled={!html || !!noteGenMode || generating}
                   onClick={() => void handleGenerateNotes('all')}
-                  title="结合上方说明为整份 PPT 逐页生成连贯演讲提示词"
+                  title="一次写完所有页，前后连贯"
                 >
                   <Icon name={noteGenMode === 'all' ? 'loader' : 'wand'} size={12} />
-                  {noteGenMode === 'all' ? '整份生成中…' : '整份重新生成'}
+                  {noteGenMode === 'all' ? '整份生成中…' : notes.some((n) => n.trim()) ? '重写整份' : '写整份'}
                 </button>
               </div>
               <textarea
                 value={curNote}
                 onChange={(e) => handleNoteChange(e.target.value)}
-                placeholder={`第 ${currentSlide + 1} 页演讲提示词（可直接手写修改，或填上方意见点「重写本页」/「整份重新生成」，导出 PPTX 时自动写入备注）…`}
+                placeholder={'这一页还没有讲稿。选好讲给谁听，点「写本页」或「写整份」，也可以直接在这里写。导出 PPTX 时会写进备注。'}
               />
             </div>
           ) : null}
@@ -2699,7 +2746,7 @@ export function HtmlCanvas({
                 ) : null}
                 <button type="button" className={`hc-st-pill ${notesOpen ? 'active' : ''}`} onClick={toggleNotes}>
                   <Icon name="fileText" size={12} />
-                  备注{curNote.trim() ? ` (${curNote.trim().length}字)` : ''}
+                  讲稿{curNote.trim() ? ` (${curNote.trim().length}字)` : ''}
                 </button>
                 <button type="button" className="hc-st-btn" onClick={toggleDarkStage} title={darkStage ? '浅色舞台' : '深色舞台'}>
                   <Icon name={darkStage ? 'sun' : 'moon'} size={13} />
@@ -2943,7 +2990,7 @@ export function HtmlCanvas({
                   handleUndo();
                   patchReview(currentSlide, { fixed: undefined });
                 }}
-                onPick={(i, on) => patchReview(currentSlide, { picked: on ? [...(review?.picked ?? []), i] : (review?.picked ?? []).filter((n) => n !== i) })}
+                onPick={(i, on) => patchReview(currentSlide, { picked: togglePick(review?.data?.issues ?? [], review?.picked ?? [], i, on) })}
                 onHover={setReviewHover}
                 onActive={setReviewActive}
               />

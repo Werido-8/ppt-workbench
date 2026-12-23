@@ -104,14 +104,14 @@ describe('画布后台任务', () => {
     expect((await app.inject({ method: 'GET', url: `/api/projects/${id}/canvas/follow` })).statusCode).toBe(404);
   });
 
-  it('按大纲逐页：离开后仍画完所有页，备注保留', async () => {
+  it('按大纲逐页：离开后仍画完所有页，大纲要点不当作讲稿', async () => {
     const id = await create();
     const outline = { title: '三页', slides: [1, 2, 3].map((n) => ({ layout: 'content', title: `第${n}节`, notes: `备注${n}` })) };
     await startThenLeave(`/api/projects/${id}/canvas/generate-slide`, { slideIndex: 0, toEnd: true, outline });
     await idle(id);
     const p = await json(`/api/projects/${id}`);
     expect(p.htmlDeck.slideCount).toBe(3);
-    expect(p.htmlDeck.notes).toEqual(['备注1', '备注2', '备注3']);
+    expect((p.htmlDeck.notes ?? []).join('')).toBe('');
     expect(p.htmlDeck.messages).toHaveLength(6);
     expect(calls).toBe(3);
   });

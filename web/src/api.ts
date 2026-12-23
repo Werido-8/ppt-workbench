@@ -1,5 +1,5 @@
 /** 后端 API 封装 */
-import type { Deck, EditScope, Issue, Outline, PatchOp, Template } from '@pptw/core';
+import type { Deck, EditScope, Issue, NoteAudience, Outline, PatchOp, Template } from '@pptw/core';
 
 export interface Brief {
   topic: string;
@@ -84,6 +84,8 @@ export interface ShareConfig {
   url: string | null;
   hasPasscode: boolean;
   motion: PresentMotion;
+  /** 分享页是否带上讲稿 */
+  notes: boolean;
 }
 
 export interface HtmlDeckState {
@@ -173,8 +175,10 @@ export interface Pipeline {
 
 export interface SlideReview {
   summary: string;
-  /** redesign / polish 是提升建议，排在问题之后 */
-  issues: { severity: 'high' | 'medium' | 'low' | 'redesign' | 'polish'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
+  /** 美化建议在前：redesign 换构图、restyle 保留版式整体调整、polish 局部提升；其余是问题 */
+  issues: { severity: 'high' | 'medium' | 'low' | 'redesign' | 'restyle' | 'polish'; title: string; detail: string; fix: string; targets?: string[]; box?: [number, number, number, number] }[];
+  /** 有一部分没生成成功 */
+  missing?: 'design' | 'check';
 }
 
 export interface SkillInfo {
@@ -452,7 +456,7 @@ export const api = {
   // ---------------- AI 直出 HTML 幻灯片画布 ----------------
   canvasGenerateStream: (
     id: string,
-    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; fixPage?: number; target?: CanvasTask['target']; extraImageUrls?: string[]; extraFileNames?: string[] },
+    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; fixPage?: number; fixImage?: string; target?: CanvasTask['target']; extraImageUrls?: string[]; extraFileNames?: string[] },
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),
@@ -466,7 +470,7 @@ export const api = {
   canvasTask: (id: string) => req<{ task: CanvasTask | null; title: string; slideCount: number }>('GET', `/api/projects/${id}/canvas/task`),
   canvasCancel: (id: string) => req<{ ok: boolean; cancelled: boolean }>('POST', `/api/projects/${id}/canvas/cancel`, {}),
   canvasTasks: () => req<{ projectId: string; title: string; task: CanvasTask }[]>('GET', '/api/canvas/tasks'),
-  canvasReview: (id: string, body: { image: string; pageNumber: number; total: number; knownIssues?: string[]; elements?: { id: string; kind: string; text: string; box: number[] }[] }) =>
+  canvasReview: (id: string, body: { image: string; pageNumber: number; total: number; knownIssues?: string[]; elements?: { id: string; kind: string; text: string; box: number[]; style?: string }[] }) =>
     req<{ review: SlideReview; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/review`, body),
   canvasPatchElement: (
     id: string,
@@ -488,12 +492,12 @@ export const api = {
     req<{ ok: boolean; updatedAt: string; htmlDeck: HtmlDeckState }>('POST', `/api/projects/${id}/canvas/versions/${encodeURIComponent(vid)}/restore`),
   canvasGenerateNotes: (
     id: string,
-    body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string },
-  ) => req<{ ok: boolean; notes: string[]; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/notes`, body),
+    body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string; audience?: NoteAudience },
+  ) => req<{ ok: boolean; notes: string[]; changedPage?: number; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/notes`, body),
   canvasGetShare: (id: string) => req<ShareConfig>('GET', `/api/projects/${id}/canvas/share`),
   canvasUpdateShare: (
     id: string,
-    body: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion },
+    body: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion; notes?: boolean },
   ) => req<ShareConfig>('POST', `/api/projects/${id}/canvas/share`, body),
   canvasToDeck: (id: string, deck: Deck) =>
     req<{ ok: boolean; updatedAt: string; deck: Deck }>('POST', `/api/projects/${id}/canvas/to-deck`, { deck }),

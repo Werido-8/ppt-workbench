@@ -23,7 +23,7 @@ let mock: http.Server;
 let textReply = '';
 let imageFails = false;
 let lastText: { system: string; user: string } = { system: '', user: '' };
-let imageCalls: { prompt: string; aspectRatio: string }[] = [];
+let imageCalls: { prompt: string; aspectRatio: string; refs: number }[] = [];
 
 beforeAll(async () => {
   mock = http.createServer((req, res) => {
@@ -33,7 +33,7 @@ beforeAll(async () => {
       const j = JSON.parse(body || '{}');
       const partsText = (ps: { text?: string }[] = []) => ps.map((p) => p.text ?? '').join('\n');
       if (j.generationConfig?.responseModalities?.includes('IMAGE')) {
-        imageCalls.push({ prompt: partsText(j.contents[0].parts), aspectRatio: j.generationConfig.imageConfig.aspectRatio });
+        imageCalls.push({ prompt: partsText(j.contents[0].parts), aspectRatio: j.generationConfig.imageConfig.aspectRatio, refs: j.contents[0].parts.filter((x: { inlineData?: unknown }) => x.inlineData).length });
         if (imageFails) {
           res.writeHead(500);
           return res.end('{"error":"boom"}');
@@ -263,6 +263,30 @@ describe('画布接口：自动配图端到端', () => {
     expect(imageCalls).toHaveLength(0);
     expect(lastText.system).toContain('本次不使用 AI 配图');
     expect(f.deck.html).not.toContain('data-ai-image');
+  });
+
+  it('说过要参考的上传图会传给生图模型；一句话里先改旧页再追加，两件事都做', async () => {
+    const pid = await newProject();
+    const { Assets } = await import('../src/db');
+    const dir = path.join(storage, 'assets', pid);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ref.png'), Buffer.concat([Buffer.from(PNG_B64, 'base64'), Buffer.alloc(400)]));
+    Assets.create({ projectId: pid, mime: 'image/png', size: 1, text: null, id: `r-${pid}`, filename: '参考.png', stored: 'ref.png', kind: 'image', isReference: true });
+    textReply = slide(1, slot('hero-right'));
+    const plain = await generate(pid, { prompt: '做一页 AI 平台介绍' });
+    expect(imageCalls[0].refs).toBe(0);
+    const first = await generate(pid, { prompt: '参考这个图生成一页' });
+    expect(imageCalls[0].refs).toBe(1);
+    expect(imageCalls[0].prompt).toContain('same main visual motif');
+    expect(plain.deck).toBeTruthy();
+
+    const both = await generate(pid, { prompt: '第一页的配图没有参考图好看，第一页结束后需要继续生成第2页，保持风格一致性', currentHtml: first.deck.html });
+    expect(both.deck.slideCount).toBe(2);
+    expect(both.deck.messages.at(-1).content).toContain('已按要求修改第 1 页');
+    expect(both.deck.messages.at(-1).content).toContain('追加新页面');
+    expect(imageCalls).toHaveLength(2);
+    expect(both.deck.html).not.toContain(first.deck.html.match(/ai-[\w-]+\.\w+/)[0]);
+    expect(lastText.user).toContain('延续封面画面');
   });
 
   it('生图接口报错时仍保存排版结果', async () => {

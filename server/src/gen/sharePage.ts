@@ -104,7 +104,10 @@ export function renderSharePresentationPage(opts: {
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/\scontenteditable=["'][^"']*["']/gi, '');
   const headCss = (opts.htmlDeck.headCss || '').replace(/<\/style>/gi, '');
-  const notesJson = JSON.stringify(opts.htmlDeck.notes ?? []).replace(/</g, '\\u003c');
+  // 没开启时讲稿不写进页面，查看源码也看不到
+  const notes = opts.htmlDeck.shareNotes ? opts.htmlDeck.notes ?? [] : [];
+  const hasNotes = notes.some((n) => n?.trim());
+  const notesJson = JSON.stringify(notes).replace(/</g, '\\u003c');
   const initMotion: PresentMotion = opts.defaultMotion ?? opts.htmlDeck.presentMotion ?? 'stagger';
 
   return `<!DOCTYPE html>
@@ -216,7 +219,7 @@ export function renderSharePresentationPage(opts: {
     .hud-counter { font-size: 12px; font-variant-numeric: tabular-nums; color: #cbd5e1; padding: 0 6px; }
     .hud-sep { width: 1px; height: 16px; background: rgba(148, 163, 184, 0.24); margin: 0 2px; }
 
-    /* 演讲者提词抽屉 */
+    /* 讲稿抽屉 */
     #notes-drawer {
       position: fixed; right: 20px; bottom: 68px; width: min(380px, calc(100vw - 40px)); max-height: 40vh;
       z-index: 960; display: none; flex-direction: column; border-radius: 14px;
@@ -268,9 +271,9 @@ export function renderSharePresentationPage(opts: {
     <div id="slideshow-wrapper">${safeHtml}</div>
   </div>
 
-  <div id="notes-drawer" role="region" aria-label="演讲者提词">
+  <div id="notes-drawer" role="region" aria-label="讲稿">
     <div class="notes-hd">
-      <span id="notes-title">演讲提词</span>
+      <span id="notes-title">讲稿</span>
       <button type="button" class="hud-btn" id="notes-close" style="height:22px;padding:0 6px;">✕</button>
     </div>
     <div class="notes-bd" id="notes-body"></div>
@@ -289,9 +292,9 @@ export function renderSharePresentationPage(opts: {
       <i class="fa-solid fa-wand-magic-sparkles"></i>
       <span id="motion-label">错峰</span>
     </button>
-    <button type="button" class="hud-btn" id="btn-notes" title="显示/隐藏演讲提词 (N)">
+    <button type="button" class="hud-btn" id="btn-notes" title="显示/隐藏讲稿 (N)"${hasNotes ? '' : ' style="display:none"'}>
       <i class="fa-regular fa-note-sticky"></i>
-      <span>提词</span>
+      <span>讲稿</span>
     </button>
     <button type="button" class="hud-btn" id="btn-fs" title="全屏放映 (F)">
       <i class="fa-solid fa-expand"></i>
@@ -407,8 +410,8 @@ export function renderSharePresentationPage(opts: {
       btnPrev.disabled = current <= 0;
       btnNext.disabled = current >= slides.length - 1;
       const note = (NOTES[current] || '').trim();
-      notesTitle.textContent = '第 ' + (current + 1) + ' 页演讲提词';
-      notesBody.textContent = note || '本页暂无演讲提词。';
+      notesTitle.textContent = '第 ' + (current + 1) + ' 页讲稿';
+      notesBody.textContent = note || '本页暂无讲稿。';
       btnNotes.style.opacity = note ? '' : '0.6';
     }
 
@@ -519,6 +522,7 @@ export function renderSharePresentationPage(opts: {
       applyStaggerToSlide(slides[current]);
     });
     function toggleNotes() {
+      if (!NOTES.some((n) => (n || '').trim())) return;
       const open = notesDrawer.classList.toggle('open');
       btnNotes.classList.toggle('active', open);
     }

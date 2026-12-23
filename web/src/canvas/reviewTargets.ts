@@ -8,9 +8,27 @@ export interface ReviewTarget {
   kind: '文字' | '图片' | '图形' | '区块';
   text: string;
   box: ReviewBox;
+  /** 字号字重颜色，或底色描边圆角，让模型按真实数值提建议 */
+  style?: string;
 }
 
 const MAX_TARGETS = 90;
+
+const hex = (c: string) => {
+  const m = c.match(/[\d.]+/g)?.map(Number);
+  if (!m || m[3] === 0) return '';
+  return `#${m.slice(0, 3).map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`;
+};
+const textStyle = (cs: CSSStyleDeclaration) => `${Math.round(parseFloat(cs.fontSize))}px ${cs.fontWeight} ${hex(cs.color)}`;
+const blockStyle = (cs: CSSStyleDeclaration) =>
+  [
+    cs.backgroundImage !== 'none' ? '底:渐变' : hex(cs.backgroundColor) && `底:${hex(cs.backgroundColor)}`,
+    parseFloat(cs.borderTopWidth) > 0 && `边:${hex(cs.borderTopColor)}`,
+    parseFloat(cs.borderTopLeftRadius) > 0 && `圆角:${Math.round(parseFloat(cs.borderTopLeftRadius))}`,
+    cs.boxShadow !== 'none' && '阴影',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
 export function collectReviewTargets(slide: HTMLElement): ReviewTarget[] {
   const win = slide.ownerDocument.defaultView!;
@@ -51,12 +69,12 @@ export function collectReviewTargets(slide: HTMLElement): ReviewTarget[] {
       // 中文字体的行内容区比字形高约三成，上下各收一点，圈框才不会压到相邻行
       const trim = Math.min(line.height * 0.2, (parseFloat(cs.fontSize) || 16) * (root.width / 1280) * 0.14);
       const tight = new DOMRect(line.left, line.top + trim, line.width, line.height - trim * 2);
-      found.push({ kind: '文字', text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 28), box: toBox(tight.width > 2 ? tight : rect) });
+      found.push({ kind: '文字', text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 28), box: toBox(tight.width > 2 ? tight : rect), style: textStyle(cs) });
       continue;
     }
     const filled = (cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') || cs.backgroundImage !== 'none' || parseFloat(cs.borderTopWidth) > 0;
     if (filled && el.childElementCount > 0 && area > 0.008 && area < 0.85) {
-      found.push({ kind: '区块', text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 20), box: toBox(rect) });
+      found.push({ kind: '区块', text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 20), box: toBox(rect), style: blockStyle(cs) });
     }
   }
   return found

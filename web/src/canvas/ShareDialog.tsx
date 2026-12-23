@@ -1,5 +1,5 @@
 /** 在线演示分享设置：画布顶栏与首页卡片共用 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, type PresentMotion, type ShareConfig } from '../api';
 import { Icon } from '../components/Icons';
 import { Modal, toast, toastError } from '../ui';
@@ -18,6 +18,7 @@ export function ShareDialog({
   const [cfg, setCfg] = useState<ShareConfig | null>(null);
   const [busy, setBusy] = useState(true);
   const [pass, setPass] = useState('');
+  const linkRef = useRef<HTMLInputElement>(null);
   const motion = cfg?.motion ?? initialMotion;
 
   const accept = (next: ShareConfig) => {
@@ -36,7 +37,7 @@ export function ShareDialog({
     };
   }, [projectId]);
 
-  const update = async (patch: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion }) => {
+  const update = async (patch: { enabled?: boolean; regenerate?: boolean; passcode?: string | null; motion?: PresentMotion; notes?: boolean }) => {
     setBusy(true);
     try {
       const next = await api.canvasUpdateShare(projectId, patch);
@@ -47,6 +48,7 @@ export function ShareDialog({
       else if (patch.regenerate) toast('已重置分享链接，旧链接自动失效');
       else if (patch.passcode === null) toast('已清除访问口令');
       else if (patch.passcode) toast('已设置访问口令');
+      else if (patch.notes !== undefined) toast(patch.notes ? '分享页会显示讲稿' : '分享页不再显示讲稿');
     } catch (e) {
       toastError(e);
     } finally {
@@ -84,6 +86,7 @@ export function ShareDialog({
         {cfg?.enabled && cfg.url ? (
           <div className="hc-share-link-box">
             <input
+              ref={linkRef}
               className="input"
               readOnly
               value={`${window.location.origin}${cfg.url}`}
@@ -94,10 +97,12 @@ export function ShareDialog({
               className="btn primary sm"
               onClick={() => {
                 const full = `${window.location.origin}${cfg.url}`;
-                void navigator.clipboard?.writeText(full).then(
-                  () => toast('已复制在线演示链接'),
-                  () => toastError(new Error('复制失败，请手动选中复制')),
-                );
+                const failed = () => toastError(new Error('复制失败，请手动选中复制'));
+                if (navigator.clipboard) return void navigator.clipboard.writeText(full).then(() => toast('已复制在线演示链接'), failed);
+                // 非 HTTPS 访问时浏览器不提供剪贴板接口，退回选中复制
+                linkRef.current?.select();
+                if (document.execCommand('copy')) toast('已复制在线演示链接');
+                else failed();
               }}
             >
               <Icon name="copy" size={13} />
@@ -122,6 +127,24 @@ export function ShareDialog({
             </button>
           </div>
         ) : null}
+
+        <div className="hc-share-row">
+          <div>
+            <b id="share-notes-label">分享时带上讲稿</b>
+            <p>开启后，拿到链接的人可以在演示页查看每页讲稿。发给客户时建议关闭。</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cfg?.notes ?? false}
+            aria-labelledby="share-notes-label"
+            className="hc-share-switch"
+            disabled={busy}
+            onClick={() => void update({ notes: !cfg?.notes })}
+          >
+            <i />
+          </button>
+        </div>
 
         <div className="hc-share-section">
           <label className="hc-ol-field">

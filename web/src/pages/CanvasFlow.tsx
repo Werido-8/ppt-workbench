@@ -96,6 +96,7 @@ function buildPhases(cfg: AppConfig, skills: SkillInfo[], standard: Pipeline | u
         },
         { icon: 'wand', name: '重绘或修复本页', desc: '按你的要求或勾选的评审意见重画', actor: 'ai', model: model('default'), skills: inCanvas('revise') },
         { icon: 'sliders', name: '局部修改', desc: '只改选中的元素，费用最低', actor: 'ai', model: model('edit') },
+        { icon: 'fileText', name: '写讲稿', desc: '点击后才运行：按听众写每页怎么讲', actor: 'ai', model: model('default'), skills: skills.filter((s) => s.id === 'speaker-notes') },
       ],
     },
   ];

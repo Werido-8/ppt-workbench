@@ -1,3 +1,4 @@
+import { splitEditThenAppend } from '../src/canvasIntent';
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -319,5 +320,19 @@ describe('原生 PPTX 模型校验与安全边界', () => {
     const partialDeck = structuredClone(d);
     partialDeck.slides[0].elements.push({ id: 'no_style', type: 'text', x: 80, y: 260, w: 300, h: 40, text: '无 style 的新增元素' } as unknown as typeof d.slides[0]['elements'][number]);
     expect(() => checkDeck(partialDeck)).not.toThrow();
+  });
+});
+
+describe('一句话里改旧页并追加新页', () => {
+  it('只在确实有两件事时拆开', () => {
+    expect(splitEditThenAppend('第一页的配图没有参考图好看，  第一页结束后需要继续生成第2页，内容你自己来，3D风格', 1)).toEqual({
+      page: 1,
+      edit: '第一页的配图没有参考图好看',
+      append: '第一页结束后需要继续生成第2页，内容你自己来，3D风格',
+    });
+    expect(splitEditThenAppend('封面标题改短一点；再加一页讲实施计划', 3)).toMatchObject({ page: 1, append: '再加一页讲实施计划' });
+    for (const p of ['继续生成第 2 页，内容和排版你自己来', '参考第一页的风格，继续生成第二页', '第一页不用改，继续生成第二页', '第一页的配图换一张', '保持第一页配色，新增一页，换个版式']) {
+      expect(splitEditThenAppend(p, 1), p).toBeNull();
+    }
   });
 });

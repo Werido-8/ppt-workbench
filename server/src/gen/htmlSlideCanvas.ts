@@ -263,16 +263,30 @@ export function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: s
   return { images, docText: docSnippets.join('\n\n'), designText };
 }
 
-/** 配图风格参考：优先沿用本套已生成的首张配图，其次用户标记的风格图，让整套材质与光线一致 */
-function loadImageStyleRefs(project: ProjectRow, slides: string[]): StyleReferenceImage[] {
+const WANT_REF_RE = /参考|照着|仿照|模仿|还原|类似|(?:按|像|跟)[^，。；\n]{0,6}图/;
+
+/**
+ * 配图风格参考：默认沿用本套已生成的首张配图，再加用户给的参考图，让整套材质与光线一致；
+ * 用户这次点名参考图时只看参考图，避免被不满意的旧图带偏。
+ */
+function loadImageStyleRefs(project: ProjectRow, slides: string[], prompt = ''): StyleReferenceImage[] {
+  const said = [prompt, project.brief?.topic, project.brief?.requirements?.split('【视觉风格预设')[0], ...(project.htmlDeck?.messages ?? []).filter((m) => m.role === 'user').map((m) => m.content)];
+  // 上传的图也可能是产品截图或 Logo，用户说过要参考时才当作风格图
+  const wantsRef = said.some((t) => t && WANT_REF_RE.test(t));
+  const uploaded = Assets.list(project.id)
+    .filter((a) => a.isReference && a.kind === 'image' && (a.role === 'style' || wantsRef))
+    .map((a) => `/assets/${project.id}/${a.stored}`)
+    .slice(0, 2);
   const existing = listAiImageUrls(slides.join('\n')).slice(0, 1);
-  const urls = existing.length
-    ? existing
-    : Assets.list(project.id)
-        .filter((a) => a.kind === 'image' && a.role === 'style')
-        .map((a) => `/assets/${project.id}/${a.stored}`)
-        .slice(0, 2);
+  const urls = uploaded.length && /参考图|原图|参考[^，。；\n]{0,6}图/.test(prompt) ? uploaded : [...existing, ...uploaded].slice(0, 2);
   return loadVisualImagesFromItems(urls.map((url) => ({ url })), { maxCount: 2, maxTotalBytes: 4_000_000 });
+}
+
+/** 把封面主视觉交给内页当淡背景，整套画风连贯，也不用再生成一张图 */
+function coverBackdropHint(slides: string[]): string {
+  const url = listAiImageUrls(slides[0] ?? '')[0];
+  if (!url) return '';
+  return `【延续封面画面】封面主视觉图：${url}（无文字）。本页没有占大面积的主视觉图时，请把它作为淡背景，放在根容器的第一个子元素：<img src="${url}" alt="" style="position:absolute;left:0;top:0;width:1280px;height:720px;object-fit:cover;opacity:0.28;pointer-events:none;">。可按需要调整位置和不透明度（0.15–0.4），让画面主要露在右上或边角，标题和正文下方保持干净，卡片用接近不透明的浅底。`;
 }
 
 function countSlides(html: string): number {
@@ -422,16 +436,19 @@ export function cssForSlide(css: string | undefined, slideHtml: string): string 
     .slice(0, 8000);
 }
 
-function replacePagePrompt(pageNumber: number, total: number, slideHtml: string, headCss?: string): string {
+function replacePagePrompt(pageNumber: number, total: number, slideHtml: string, headCss?: string, restyling = false): string {
   const css = cssForSlide(headCss, slideHtml);
   return `【定向重绘第 ${pageNumber} 页模式（重要）】：当前演示文稿共 ${total} 页，系统会自动保留其余页面不变，只替换第 ${pageNumber} 页。
 请你**只输出重绘后的第 ${pageNumber} 页完整 <div class="slide-container" id="slide${pageNumber}" ...>...</div>**，切勿输出其他页！
 要求：
-1. 只改用户要求的部分，未提到的文字、数据和图片保持不变；延续整份演示文稿的视觉风格与配色。若用户要求更换背景，请使用干净纯粹的 CSS 渐变 / 几何光影 / 纯矢量 SVG 装饰，严禁复用包含封面文字的图片作为内页背景；
+1. ${restyling ? '以用户给出的美化方案为准，版式、大小、留白、底色和装饰都可以改动，改完要一眼看得出区别；所有文字、数据、关系、已有图片和页眉页脚保留' : '只改用户要求的部分，未提到的文字、数据和图片保持不变'}；延续整份演示文稿的视觉风格与配色。若用户要求更换背景，请使用干净纯粹的 CSS 渐变 / 几何光影 / 纯矢量 SVG 装饰，严禁复用包含封面文字的图片作为内页背景；
 2. 内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${pageNumber}_ 前缀，避免与其他页 ID 冲突。
 ${css ? `\n本页相关样式：\n<style>\n${css}\n</style>` : ''}
 当前第 ${pageNumber} 页原 HTML（请基于此页按用户指令修改）：\n${slideHtml}`;
 }
+
+/** 前端拼修改要求时，美化方案放在这个标记后面 */
+const PLAN_MARK = '【美化方案】';
 
 const TRUNCATED_MSG = '模型输出达到长度上限，返回内容不完整';
 /** 整套修改时同时进行的页数 */
@@ -466,7 +483,7 @@ async function rewriteDeckPages(o: {
   const bare = o.slides.map((s, i) => ({ i, has: listAiImageUrls(s).length > 0 })).filter((x) => !x.has).map((x) => x.i);
   const quota = Math.min(o.imageBudget, bare.length);
   const imagePages = new Set(Array.from({ length: quota }, (_, k) => bare[Math.floor((k * bare.length) / quota)]));
-  const styleRefs = quota > 0 ? loadImageStyleRefs(o.project, o.slides) : [];
+  const styleRefs = quota > 0 ? loadImageStyleRefs(o.project, o.slides, o.prompt) : [];
 
   const work = async (i: number) => {
     // 被点名当样板的页保持原样
@@ -565,6 +582,10 @@ export async function generateHtmlCanvasSlides(opts: {
   currentSlideIndex?: number;
   /** 明确指定只重绘某一页（如按评审意见修复），跳过关键词意图识别，且不新增配图 */
   fixPage?: number;
+  /** 明确指定重做某一页，可以配图 */
+  editPage?: number;
+  /** 该页当前效果的截图（Data URL），让模型看着画面改 */
+  fixImage?: string;
   extraImageUrls?: string[];
   signal?: AbortSignal;
   onChunk?: (chunk: CanvasChunk) => void;
@@ -574,6 +595,8 @@ export async function generateHtmlCanvasSlides(opts: {
   const fixing = Boolean(opts.fixPage && opts.fixPage <= prevCount);
   const intent: CanvasGenIntent = fixing
     ? { mode: 'replace', pageNumber: opts.fixPage! }
+    : opts.editPage && opts.editPage <= prevCount
+      ? { mode: 'replace', pageNumber: opts.editPage }
     : detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
 
   const deckTitle = opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片';
@@ -682,9 +705,15 @@ export async function generateHtmlCanvasSlides(opts: {
   const needHistoricalImages =
     existingSlides.length === 0 ||
     Boolean(opts.extraImageUrls?.length) ||
-    (!fixing && /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt));
+    (!fixing && /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt)) ||
+    // 追加页要延续参考图的风格
+    (intent.mode === 'append' && WANT_REF_RE.test((opts.prevMessages ?? []).map((m) => (m.role === 'user' ? m.content : '')).join('\n')));
   const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
-  const images = needHistoricalImages ? allImages : [];
+  const shot = fixing ? opts.fixImage?.match(/^data:(image\/\w+);base64,(.+)$/) : null;
+  const images = [
+    ...(needHistoricalImages ? allImages : []),
+    ...(shot ? [{ mimeType: shot[1], dataBase64: shot[2], label: `第 ${opts.fixPage} 页当前效果` }] : []),
+  ];
 
   // 首次生成按页数配图；追问轮次仅在用户要图或要求重做视觉时配图，普通微调不产生生图费用
   const deckAiImages = listAiImageUrls(existingSlides.join('\n')).length;
@@ -747,7 +776,8 @@ export async function generateHtmlCanvasSlides(opts: {
   userParts.push(`本次用户需求：${opts.prompt}`);
 
   if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
-    userParts.push(replacePagePrompt(intent.pageNumber, prevCount, existingSlides[intent.pageNumber - 1] ?? '', opts.currentHeadCss));
+    userParts.push(replacePagePrompt(intent.pageNumber, prevCount, existingSlides[intent.pageNumber - 1] ?? '', opts.currentHeadCss, fixing && opts.prompt.includes(PLAN_MARK)));
+    if (shot) userParts.push(`随附第 ${intent.pageNumber} 页现在的效果图，用来看清画面问题；文字内容以 HTML 为准。`);
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
@@ -764,6 +794,8 @@ export async function generateHtmlCanvasSlides(opts: {
 ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
 ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（请复用其标题区及周边徽章样式）：\n${headerChromeRef}` : `\n前页根容器样式参考：\n${openingHeader}`}`,
     );
+    const backdrop = coverBackdropHint(existingSlides);
+    if (backdrop) userParts.push(backdrop);
   } else if (existingSlides.length > 0) {
     userParts.push(
       `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${existingSlides.join('\n\n')}`,
@@ -814,7 +846,7 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
     slides: rawSlides,
     maxImages: turnMode === 'full' ? Math.min(imageBudget, imageQuotaForPages(rawSlides.length)) : imageBudget,
     headCss: [opts.currentHeadCss, newParsed.headCss].filter(Boolean).join('\n'),
-    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, existingSlides) : [],
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, existingSlides, opts.prompt) : [],
     signal: opts.signal,
     onProgress: (text) => opts.onChunk?.({ kind: 'status', text }),
   });
@@ -941,7 +973,7 @@ export async function patchHtmlCanvasElement(opts: {
     projectId: opts.project.id,
     slides: [patched],
     maxImages: imageBudget,
-    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, [opts.slideHtml]) : [],
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, [opts.slideHtml], opts.instruction) : [],
     signal: opts.signal,
   });
   const html = hydrated.slides[0];
@@ -956,7 +988,7 @@ export async function patchHtmlCanvasElement(opts: {
   };
 }
 
-function extractReadableText(slideHtml: string): string {
+export function extractReadableText(slideHtml: string): string {
   return slideHtml
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
@@ -965,100 +997,6 @@ function extractReadableText(slideHtml: string): string {
     .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-/** 为单页或整份直出幻灯片生成/调试演讲稿（口播提示词），支持用户自定义风格与修改意见 */
-export async function generateHtmlCanvasNotes(opts: {
-  project: ProjectRow;
-  mode: 'single' | 'all';
-  slideIndex?: number;
-  slidesHtml: string;
-  existingNotes?: string[];
-  instruction?: string;
-}): Promise<{ notes: string[]; model: string; usage?: LlmUsage }> {
-  const llm = getLlm('edit') ?? getLlm('generate');
-  if (!llm) {
-    throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
-  }
-
-  const slides = splitBalancedSlides(opts.slidesHtml);
-  if (!slides.length) throw new Error('当前画布暂无可生成演讲稿的页面');
-
-  const slideTexts = slides.map((s, i) => `【第 ${i + 1} 页】${extractReadableText(s).slice(0, 1400)}`);
-  const baseNotes = Array.from({ length: slides.length }, (_, i) => opts.existingNotes?.[i] ?? '');
-  const guidance = opts.instruction?.trim();
-
-  let usage: LlmUsage | undefined;
-  if (opts.mode === 'single') {
-    const idx = Math.max(0, Math.min(slides.length - 1, opts.slideIndex ?? 0));
-    const curNote = baseNotes[idx]?.trim();
-    const res = await chatJson<{ note: string }>(
-      llm,
-      [
-        {
-          role: 'system',
-          content: `你是资深企业汇报演讲教练，擅长为 PPT 撰写自然流畅、重点突出、可直接口播的演讲稿（演讲提示词）。
-只输出严格 JSON：{"note":"本页演讲稿纯文本"}，不要输出 Markdown 符号（如 **、#）。`,
-        },
-        {
-          role: 'user',
-          content: [
-            `演示标题：${opts.project.htmlDeck?.title || opts.project.title}`,
-            `当前需要撰写演讲稿的页面：第 ${idx + 1} 页 / 共 ${slides.length} 页`,
-            `本页画面文字内容：\n${slideTexts[idx]}`,
-            idx > 0 ? `上一页概要（用于自然承接）：${slideTexts[idx - 1].slice(0, 300)}` : '',
-            idx + 1 < slides.length ? `下一页概要（用于自然过渡）：${slideTexts[idx + 1].slice(0, 300)}` : '',
-            curNote ? `当前已有演讲稿（请结合用户意见优化重写）：\n${curNote}` : '',
-            guidance ? `用户特别说明 / 修改意见：${guidance}` : '默认要求：约 80–150 字，口语自然、逻辑清晰、突出核心结论与业务价值。',
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-        },
-      ],
-      (v) => (!v || typeof v.note !== 'string' || !v.note.trim() ? 'note 必须是非空字符串' : null),
-      {
-        temperature: 0.45,
-        maxTokens: 2000,
-        onUsage: (u) => {
-          usage = u;
-        },
-      },
-    );
-    baseNotes[idx] = res.note.replace(/\*\*/g, '').trim();
-    return { notes: baseNotes, model: llm.label, ...(usage ? { usage } : {}) };
-  }
-
-  const res = await chatJson<{ notes: string[] }>(
-    llm,
-    [
-      {
-        role: 'system',
-        content: `你是资深企业汇报演讲教练，负责为整份演示文稿逐页撰写连贯、自然、重点突出的演讲稿（演讲提示词），页与页之间具备自然的过渡衔接。
-只输出严格 JSON：{"notes":["第1页演讲稿","第2页演讲稿",...]}，数组长度必须严格等于总页数，严禁输出 Markdown 符号（如 **、#）。`,
-      },
-      {
-        role: 'user',
-        content: [
-          `演示标题：${opts.project.htmlDeck?.title || opts.project.title}（共 ${slides.length} 页）`,
-          `全部页面画面文字内容：\n${slideTexts.join('\n\n')}`,
-          guidance ? `用户特别说明 / 风格要求：${guidance}` : '默认要求：每页约 80–140 字，口语自然流畅、紧扣画面核心观点，前后页过渡自然。',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      },
-    ],
-    (v) => (!v || !Array.isArray(v.notes) || v.notes.length === 0 ? 'notes 必须是非空字符串数组' : null),
-    {
-      temperature: 0.45,
-      maxTokens: 6000,
-      onUsage: (u) => {
-        usage = u;
-      },
-    },
-  );
-
-  const nextNotes = slides.map((_, i) => String(res.notes[i] ?? baseNotes[i] ?? '').replace(/\*\*/g, '').trim());
-  return { notes: nextNotes, model: llm.label, ...(usage ? { usage } : {}) };
 }
 
 /** 从前序内页（通常为第 2 页）提取精简的页眉标题区（含装饰竖条/眉标胶囊/H1/副标题/右上角页码徽章）与页脚片段，供后续内页保持 100% 统一标题风格 */
@@ -1206,8 +1144,9 @@ export async function generateHtmlSlideFromOutline(opts: {
     `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
     `要求：
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
-2. 大纲是内容依据而不是排版清单：先确定本页唯一的视觉主角，再精炼文字围绕它排布，不要把每条要点都做成同样的白卡；事实与数字不得改动或编造。
-3. ${imageBudget > 0 ? '本页是整套中安排配图的页面，请使用 1 个 data-ai-image 占位块作为视觉主角。' : '本页不使用 AI 配图，视觉主角用图表、架构图、主色实底中枢或特大数字承担。'}`,
+2. 大纲是内容依据而不是排版清单：先确定本页的视觉重心和层次，再把每条要点讲充实，不要把所有要点都做成同样的白卡；事实与数字不得改动或编造。
+3. ${imageBudget > 0 ? '本页是整套中安排配图的页面，请使用 1 个 data-ai-image 占位块作为视觉主角。' : '本页不使用 AI 配图，视觉主角用图表、架构图、主色实底中枢或大字承担。'}`,
+    idx > 0 && !imageBudget ? coverBackdropHint(existingSlides) : '',
     designText,
     docText.slice(0, idx === 0 ? 12000 : 2400),
   ].filter(Boolean);

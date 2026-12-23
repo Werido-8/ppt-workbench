@@ -70,3 +70,25 @@ export function detectCanvasIntent(prompt: string, prevSlideCount: number, curre
   const implicit = page ? {} : { implicit: true };
   return { mode: textOnly ? 'text-patch' : 'replace', pageNumber: target, ...implicit };
 }
+
+const COMPLAINT_RE = /换|改|调|重做|重画|重绘|重新|优化|美化|去掉|删|不好看|难看|太丑|不如|不满意|没有[^，。；]{0,8}(?:好看|好|精致)/;
+const KEEP_RE = /(?:不用|不要|不必|别|无需)(?:再)?(?:改|动|换|调)|保持不变|(?:参考|参照|按照?|延续|沿用|保持)[^，。；]{0,3}(?:第|封面|首页)/;
+
+/**
+ * 一句话里既要改已有的某页、又要继续生成新页时，拆成两件事；不是这种情况返回 null。
+ * 例：「第一页的配图没有参考图好看，继续生成第 2 页」
+ */
+export function splitEditThenAppend(prompt: string, slideCount: number): { page: number; edit: string; append: string } | null {
+  if (slideCount <= 0 || detectCanvasIntent(prompt, slideCount).mode !== 'append') return null;
+  const parts = prompt.split(/(?<=[，,。；;\n])/);
+  const isAppend = (t: string) => {
+    const pages = [...t.matchAll(/第\s*(\d+|[一二两三四五六七八九十])\s*页/g)].map((m) => (/^\d+$/.test(m[1]) ? parseInt(m[1], 10) : CN_NUM[m[1]]));
+    return APPEND_RE.test(t) || pages.some((n) => n > slideCount);
+  };
+  const at = parts.findIndex(isAppend);
+  if (at < 1) return null;
+  const edit = parts.slice(0, at).join('').trim().replace(/[，,；;]$/, '');
+  const page = parseCanvasPage(edit, slideCount, 0);
+  if (!page || page > slideCount || !COMPLAINT_RE.test(edit) || KEEP_RE.test(edit)) return null;
+  return { page, edit, append: parts.slice(at).join('').trim() };
+}

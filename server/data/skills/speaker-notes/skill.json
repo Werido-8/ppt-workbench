@@ -1,0 +1,1 @@
+{ "id": "speaker-notes", "name": "汇报讲稿", "source": "workspace", "mode": "instructions", "stages": ["notes"], "description": "按听众（客户、领导、技术专家、内部团队）写逐页讲稿：从对方关心的事讲起，用真人汇报的口气，不念页面、不编内容。", "maxChars": 6000 }

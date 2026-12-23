@@ -17,8 +17,6 @@ export interface CanvasStepResult {
   reply: string;
   usage?: LlmUsage;
   focusSlideIndex?: number;
-  /** 本页大纲自带的备注，用户没写时填入 */
-  outlineNote?: string;
 }
 
 interface CanvasJob {
@@ -77,11 +75,7 @@ function saveStep(projectId: string, start: ProjectRow, userMsg: HtmlCanvasMessa
   const next = buildHtmlDeckState(base, parsed, r.model, userMsg, r.reply, r.action, r.usage);
   next.notes = prev?.notes;
   if (prev?.presentMotion) next.presentMotion = prev.presentMotion;
-  if (r.outlineNote && r.changedPage !== undefined) {
-    const notes = Array.from({ length: Math.max(parsed.slideCount, prev?.notes?.length ?? 0) }, (_, i) => prev?.notes?.[i] ?? '');
-    if (!notes[r.changedPage]?.trim()) notes[r.changedPage] = r.outlineNote;
-    next.notes = notes;
-  }
+  if (prev?.shareNotes) next.shareNotes = true;
   Projects.update(projectId, { htmlDeck: next, title: parsed.title || latest.title, status: 'generated' });
   return next;
 }
