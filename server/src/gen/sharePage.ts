@@ -18,7 +18,8 @@ function escHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export function renderSharePasscodePage(title: string, token: string, errorMsg?: string): string {
+/** veil：首页去掉内容后的背景文档，见 shareVeil.ts */
+export function renderSharePasscodePage(title: string, token: string, veil: string): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -28,44 +29,51 @@ export function renderSharePasscodePage(title: string, token: string, errorMsg?:
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     body {
-      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden;
       font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
-      background: radial-gradient(circle at 20% 20%, #1e293b 0%, #0b0f17 65%);
-      color: #f8fafc; padding: 20px;
+      background: #dfe4ea; color: #17181a; padding: 20px;
+    }
+    #veil {
+      position: fixed; left: 50%; top: 50%; width: 1280px; height: 720px; border: 0; pointer-events: none;
+      transform: translate(-50%, -50%) scale(var(--cover, 1.6)); filter: blur(16px) saturate(1.15);
     }
     .gate {
-      width: min(400px, 100%); padding: 30px 28px; border-radius: 18px;
-      background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(148, 163, 184, 0.22);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48); backdrop-filter: blur(18px);
+      position: relative; width: min(400px, 100%); padding: 32px 30px 30px; border-radius: 20px;
+      background: rgba(255, 255, 255, 0.76); border: 1px solid rgba(255, 255, 255, 0.7);
+      box-shadow: 0 24px 70px rgba(16, 24, 40, 0.24); -webkit-backdrop-filter: blur(28px); backdrop-filter: blur(28px);
     }
-    .kicker { font-size: 11px; letter-spacing: 1px; color: #38bdf8; font-weight: 700; text-transform: uppercase; margin-bottom: 8px; }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; line-height: 1.35; }
-    p { margin: 0 0 20px; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    h1 { margin: 0 0 8px; font-size: 21px; font-weight: 700; line-height: 1.4; text-wrap: balance; overflow-wrap: anywhere; }
+    p { margin: 0 0 22px; font-size: 13.5px; color: #4b5260; line-height: 1.6; }
     input {
-      width: 100%; height: 42px; padding: 0 14px; border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.3); background: rgba(15, 23, 42, 0.9);
-      color: #f8fafc; font-size: 14px; outline: none; margin-bottom: 12px;
+      width: 100%; height: 44px; padding: 0 14px; border-radius: 10px; margin-bottom: 12px;
+      border: 1px solid rgba(23, 24, 26, 0.2); background: rgba(255, 255, 255, 0.85); color: #17181a; font-size: 15px; outline: none;
     }
-    input:focus { border-color: #38bdf8; box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18); }
+    input::placeholder { color: #6b7280; }
+    input:focus { border-color: #17181a; box-shadow: 0 0 0 3px rgba(23, 24, 26, 0.12); }
     button {
-      width: 100%; height: 42px; border: 0; border-radius: 10px;
-      background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%);
-      color: #ffffff; font-size: 14px; font-weight: 650; cursor: pointer;
+      width: 100%; height: 44px; border: 0; border-radius: 10px;
+      background: #17181a; color: #fff; font-size: 14.5px; font-weight: 600; cursor: pointer;
     }
-    button:hover { filter: brightness(1.08); }
-    .err { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 12.5px; }
+    button:hover { background: #2c2e33; }
+    button:focus-visible { outline: 3px solid rgba(23, 24, 26, 0.3); outline-offset: 2px; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .err { margin: -2px 0 12px; font-size: 13px; color: #b42318; }
   </style>
 </head>
 <body>
+  <iframe id="veil" sandbox="" tabindex="-1" aria-hidden="true" title="" srcdoc="${escHtml(veil)}"></iframe>
   <form class="gate" id="gate-form">
-    <div class="kicker">PPT Workbench · 在线演示</div>
     <h1>${escHtml(title)}</h1>
-    <p>该在线演示已启用访问口令保护，请输入口令进入全屏演示。</p>
-    <div class="err" id="gate-err" style="display:${errorMsg ? 'block' : 'none'}">${escHtml(errorMsg || '')}</div>
-    <input type="password" id="gate-pass" name="passcode" placeholder="输入访问口令…" autofocus required />
-    <button type="submit" id="gate-btn">进入在线演示</button>
+    <p>这份演示需要口令才能观看。</p>
+    <input type="password" id="gate-pass" name="passcode" placeholder="输入访问口令" aria-label="访问口令" autofocus required />
+    <div class="err" id="gate-err" role="alert" style="display:none"></div>
+    <button type="submit" id="gate-btn">进入演示</button>
   </form>
   <script>
+    // 铺满窗口并多放大一点，避免模糊后边缘发虚
+    const fit = () => document.documentElement.style.setProperty('--cover', Math.max(innerWidth / 1280, innerHeight / 720) * 1.08);
+    fit();
+    addEventListener('resize', fit);
     document.getElementById('gate-form').addEventListener('submit', async function (e) {
       e.preventDefault();
       const err = document.getElementById('gate-err');

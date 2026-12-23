@@ -579,9 +579,7 @@
 }
 
 /* ---------- 分享管理 ---------- */
-.shares { max-width: 1240px; margin: 0 auto; padding: 28px 32px 64px; }
-.shares-lead { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
-.shares .gallery-grid { margin-top: 22px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.shares .gallery-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .share-card { display: flex; flex-direction: column; cursor: default; }
 .share-cover { position: relative; display: block; }
 .share-cover iframe { pointer-events: none; }
@@ -598,7 +596,6 @@
 .hc-share-manage { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--muted); }
 .hc-share-manage:hover { color: var(--accent); }
 @media (max-width: 860px) {
-  .shares { padding: 20px 16px 48px; }
   .shares .gallery-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .share-play { transition: none; } }

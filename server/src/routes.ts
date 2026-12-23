@@ -35,6 +35,7 @@ import {
   splitBalancedSlides,
 } from './gen/htmlSlideCanvas';
 import { cancelCanvasJob, followCanvasJob, isCanvasRunning, listCanvasTasks, newCanvasUserMsg, startCanvasJob, unfollowCanvasJob, type CanvasEvent } from './gen/canvasJobs';
+import { buildShareVeil } from './gen/shareVeil';
 import { renderSharePasscodePage, renderSharePresentationPage, shareUsesAsset } from './gen/sharePage';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
@@ -1643,7 +1644,7 @@ export async function registerRoutes(app: FastifyInstance) {
       );
     }
     if (!shareUnlocked(token, p.sharePasscode, req.headers.cookie)) {
-      return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token));
+      return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token, buildShareVeil(p.htmlDeck, resolveAsset)));
     }
     return reply
       .type('text/html; charset=utf-8')

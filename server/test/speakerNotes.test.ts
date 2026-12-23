@@ -180,6 +180,30 @@ describe('讲稿', () => {
     expect((await img('used.png')).statusCode).toBe(404);
   });
 
+  it('口令页背景：有首页的版式和配色，源码里读不到内容和原图', async () => {
+    const id = await create({});
+    const dir = path.join(storage, 'assets', id);
+    fs.mkdirSync(dir, { recursive: true });
+    const { PNG } = await import('pngjs');
+    const jpeg = (await import('jpeg-js')).default;
+    const red = new PNG({ width: 200, height: 100 });
+    for (let i = 0; i < red.data.length; i += 4) red.data.set([200, 10, 10, 255], i);
+    fs.writeFileSync(path.join(dir, 'a.png'), PNG.sync.write(red));
+    fs.writeFileSync(path.join(dir, 'b.jpg'), jpeg.encode({ width: 200, height: 100, data: red.data }, 90).data);
+    const cover = `<div class="slide-container" data-secret="机密甲" style="background:#0a3d62 url(&quot;/assets/${id}/b.jpg&quot;)"><!-- 机密乙 --><style>.k::after{content:"SECRET1"}</style><h1 title="机密丙" onclick="x()">营收 SECRET2 &yen;42</h1><img src="/assets/${id}/a.png" alt="机密丁"><img src="https://x.com/SECRET3.png"><svg><title>机密戊</title><text x="1">SECRET4</text></svg><script>SECRET5</script></div>`;
+    await call('PATCH', `/api/projects/${id}/canvas`, { title: '季度汇报', html: cover + page('第二页SECRET6'), slideCount: 2, headCss: '/* 机密己 */.a{color:red}.b::before{content:"SECRET7"}' });
+    const { url } = (await call('POST', `/api/projects/${id}/canvas/share`, { enabled: true, passcode: 'p1' })).json();
+    const body = (await call('GET', url)).body;
+    expect(body).toContain('季度汇报');
+    expect(body).toContain('#0a3d62');
+    expect(body.match(/data:image\/png;base64/g)).toHaveLength(2);
+    expect(body).toContain('国国 nnnnnnn');
+    expect(body).not.toMatch(/机密|SECRET|营收|\/assets\/|onclick|x\.com/);
+    const tiny = PNG.sync.read(Buffer.from(/data:image\/png;base64,([\w+/=]+)/.exec(body)![1], 'base64'));
+    expect([tiny.width, tiny.height]).toEqual([28, 14]);
+    expect(tiny.data[0]).toBeGreaterThan(180);
+  });
+
   it('整份：指定听众优先；页数不对时要求模型重写', async () => {
     const id = await create({ audience: '电网客户' });
     answers = [{ notes: ['只有一页'] }, { notes: ['一', '二', '三'] }];

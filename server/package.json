@@ -15,8 +15,10 @@
     "@pptw/core": "workspace:*",
     "@xmldom/xmldom": "^0.9.12",
     "fastify": "^5.4.0",
+    "jpeg-js": "^0.4.4",
     "jszip": "^3.10.1",
     "mammoth": "^1.10.0",
+    "pngjs": "^7.0.0",
     "pptxgenjs": "4.0.1",
     "tsx": "^4.20.3",
     "unpdf": "^1.1.0",
@@ -24,6 +26,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/pngjs": "^6.0.5",
     "typescript": "~5.9.3",
     "vitest": "^3.2.4"
   }

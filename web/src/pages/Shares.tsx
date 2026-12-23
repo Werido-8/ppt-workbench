@@ -29,15 +29,18 @@ export function Shares() {
   };
 
   return (
-    <div className="shares">
+    <div className="container shares">
       <div className="page-title">
+        <span className="page-title-ico">
+          <Icon name="share" size={18} />
+        </span>
         <div className="page-title-group">
           <h1>分享管理</h1>
-          <p className="shares-lead">
+          <span className="desc">
             {!items.length
               ? '分享出去的演示都会列在这里。'
               : `正在分享 ${items.length} 份演示，${open ? `其中 ${open} 份没有口令，拿到链接就能看。` : '都设了访问口令。'}`}
-          </p>
+          </span>
         </div>
       </div>
       {list.error ? <div className="err">{list.error.message}</div> : null}
