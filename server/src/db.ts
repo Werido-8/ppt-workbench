@@ -71,6 +71,11 @@ try {
   /* column already exists */
 }
 try {
+  db.exec(`ALTER TABLE projects ADD COLUMN shared_at TEXT`);
+} catch {
+  /* column already exists */
+}
+try {
   db.exec(`ALTER TABLE projects ADD COLUMN slide_count INTEGER`);
 } catch {
   /* column already exists */
@@ -274,12 +279,40 @@ export const Projects = {
     const r = db.prepare('SELECT * FROM projects WHERE share_token = ? AND share_enabled = 1').get(token);
     return r ? rowToProject(r as Record<string, unknown>) : null;
   },
+  /** 所有生成过分享链接的项目，开启中的在前；不读整份画布，避免列表变慢 */
+  listShares() {
+    return db
+      .prepare(
+        `SELECT id, title, share_token, share_enabled, shared_at, COALESCE(slide_count, 0) AS slides,
+         COALESCE(share_passcode, '') <> '' AS has_passcode,
+         COALESCE(json_extract(html_deck_json, '$.shareNotes'), 0) AS notes
+         FROM projects WHERE share_token IS NOT NULL
+         ORDER BY share_enabled DESC, COALESCE(shared_at, updated_at) DESC`,
+      )
+      .all()
+      .map((r) => ({
+        projectId: r.id as string,
+        title: r.title as string,
+        url: `/s/${r.share_token as string}`,
+        enabled: Boolean(r.share_enabled),
+        hasPasscode: Boolean(r.has_passcode),
+        notes: Boolean(r.notes),
+        slides: r.slides as number,
+        /** 旧数据没有记录开启时间 */
+        sharedAt: (r.shared_at as string) ?? null,
+      }));
+  },
+  /** 不改 updated_at：开关分享不算编辑稿件，避免打乱项目排序或误报“已在其他窗口被修改” */
   setShare(id: string, opts: { enabled?: boolean; token?: string | null; passcode?: string | null }) {
     const sets: string[] = [];
     const vals: (string | number | null)[] = [];
     if (opts.enabled !== undefined) {
       sets.push('share_enabled = ?');
       vals.push(opts.enabled ? 1 : 0);
+      if (opts.enabled) {
+        sets.push('shared_at = CASE WHEN share_enabled = 1 AND shared_at IS NOT NULL THEN shared_at ELSE ? END');
+        vals.push(now());
+      }
     }
     if (opts.token !== undefined) {
       sets.push('share_token = ?');
@@ -290,8 +323,6 @@ export const Projects = {
       vals.push(opts.passcode ? opts.passcode : null);
     }
     if (!sets.length) return this.get(id);
-    sets.push('updated_at = ?');
-    vals.push(now());
     db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
     return this.get(id);
   },

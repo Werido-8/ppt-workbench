@@ -88,6 +88,18 @@ export interface ShareConfig {
   notes: boolean;
 }
 
+/** 分享管理列表的一项 */
+export interface ShareItem {
+  projectId: string;
+  title: string;
+  url: string;
+  enabled: boolean;
+  hasPasscode: boolean;
+  notes: boolean;
+  slides: number;
+  sharedAt: string | null;
+}
+
 export interface HtmlDeckState {
   title: string;
   html: string;
@@ -494,6 +506,8 @@ export const api = {
     id: string,
     body: { mode: 'single' | 'all'; slideIndex?: number; slidesHtml?: string; existingNotes?: string[]; instruction?: string; audience?: NoteAudience },
   ) => req<{ ok: boolean; notes: string[]; changedPage?: number; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/notes`, body),
+  shares: () => req<ShareItem[]>('GET', '/api/shares'),
+  revokeShare: (id: string) => req<{ ok: boolean }>('DELETE', `/api/projects/${id}/canvas/share`),
   canvasGetShare: (id: string) => req<ShareConfig>('GET', `/api/projects/${id}/canvas/share`),
   canvasUpdateShare: (
     id: string,

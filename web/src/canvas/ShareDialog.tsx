@@ -8,11 +8,14 @@ export function ShareDialog({
   projectId,
   motion: initialMotion = 'stagger',
   onMotion,
+  manageLink = true,
   onClose,
 }: {
   projectId: string;
   motion?: PresentMotion;
   onMotion?: (m: PresentMotion) => void;
+  /** 在分享管理页内打开时不再显示跳转入口 */
+  manageLink?: boolean;
   onClose: () => void;
 }) {
   const [cfg, setCfg] = useState<ShareConfig | null>(null);
@@ -62,9 +65,16 @@ export function ShareDialog({
       icon="share"
       onClose={onClose}
       footer={
-        <button type="button" className="btn primary sm" onClick={onClose}>
-          完成
-        </button>
+        <>
+          {manageLink ? (
+            <a className="hc-share-manage" href="#/shares">
+              管理全部分享
+            </a>
+          ) : null}
+          <button type="button" className="btn primary sm" onClick={onClose}>
+            完成
+          </button>
+        </>
       }
     >
       <div className="hc-share-body">

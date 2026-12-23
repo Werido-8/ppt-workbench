@@ -577,3 +577,25 @@
   .gsearch, .deck-tray-dot, .deck-tray-btn, .deck-tray-btn span, .deck-tray-frost, .deck-card:hover .deck-tray-frost, .deck-card:hover .deck-tray-btn { transition-duration: 0.01s; transition-delay: 0s; }
   .deck-menu, .pet-task-bar.unknown span { animation: none; }
 }
+
+/* ---------- 分享管理 ---------- */
+.shares { max-width: 1080px; margin: 0 auto; padding: 28px 32px 64px; }
+.shares-lead { margin: 0; color: var(--muted); font-size: 13px; }
+.share-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.share-item { display: flex; align-items: center; gap: 20px; padding: 14px 18px; }
+.share-item + .share-item { border-top: 1px solid var(--line); }
+.share-main { flex: 1; min-width: 0; }
+.share-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: var(--text); }
+.share-name:hover { color: var(--accent); }
+.share-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; font-size: 12px; color: var(--muted); }
+.share-meta .open { color: var(--warn); }
+.share-url { font-family: var(--font-mono); user-select: all; }
+.share-item.off .share-url { text-decoration: line-through; color: var(--faint); }
+.share-acts { display: flex; flex: none; gap: 6px; }
+.hc-share-manage { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--muted); }
+.hc-share-manage:hover { color: var(--accent); }
+@media (max-width: 860px) {
+  .shares { padding: 20px 16px 48px; }
+  .share-item { flex-direction: column; align-items: stretch; gap: 12px; }
+  .share-acts { flex-wrap: wrap; }
+}

@@ -5,6 +5,7 @@ import { Home } from './pages/Home';
 import { NewProject } from './pages/NewProject';
 import { Templates } from './pages/Templates';
 import { Prompts } from './pages/Prompts';
+import { Shares } from './pages/Shares';
 import { Settings } from './pages/Settings';
 import { HtmlCanvas } from './pages/HtmlCanvas';
 import { Workbench } from './editor/Workbench';
@@ -52,7 +53,7 @@ function TokenGate() {
 }
 
 /** 1.5px 极细线性 SVG 导航图标（去 Emoji 化） */
-function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'settings' }) {
+function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'shares' | 'settings' }) {
   const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
   switch (kind) {
     case '':
@@ -84,6 +85,15 @@ function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'setti
           <circle cx="19" cy="12" r="1.5" />
         </svg>
       );
+    case 'shares':
+      return (
+        <svg {...common}>
+          <circle cx="18" cy="5" r="2.6" />
+          <circle cx="6" cy="12" r="2.6" />
+          <circle cx="18" cy="19" r="2.6" />
+          <path d="M8.3 10.7l7.4-4.3M8.3 13.3l7.4 4.3" />
+        </svg>
+      );
     case 'settings':
       return (
         <svg {...common}>
@@ -99,6 +109,7 @@ const NAV = [
   ['new', '新建与大纲'],
   ['templates', '企业母版库'],
   ['prompts', '提示词中心'],
+  ['shares', '分享管理'],
   ['settings', '模型与流程'],
 ] as const;
 
@@ -180,6 +191,9 @@ export function App() {
       break;
     case 'prompts':
       page = <Prompts />;
+      break;
+    case 'shares':
+      page = <Shares />;
       break;
     case 'settings':
       page = <Settings />;

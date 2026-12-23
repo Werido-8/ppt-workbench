@@ -35,9 +35,19 @@ import {
   splitBalancedSlides,
 } from './gen/htmlSlideCanvas';
 import { cancelCanvasJob, followCanvasJob, isCanvasRunning, listCanvasTasks, newCanvasUserMsg, startCanvasJob, unfollowCanvasJob, type CanvasEvent } from './gen/canvasJobs';
-import { renderSharePasscodePage, renderSharePresentationPage } from './gen/sharePage';
+import { renderSharePasscodePage, renderSharePresentationPage, shareUsesAsset } from './gen/sharePage';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
+
+const SHARE_IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+};
 
 /** /assets/<projectId>/<file> → 本地路径（防目录穿越） */
 export function resolveAsset(src: string): string | null {
@@ -1530,6 +1540,17 @@ export async function registerRoutes(app: FastifyInstance) {
     }
   });
 
+  /** 分享管理：列出所有生成过链接的项目 */
+  app.get('/api/shares', async () => Projects.listShares());
+
+  /** 作废链接：清掉地址和口令，旧链接永久失效；以后再分享会生成新链接 */
+  app.delete('/api/projects/:id/canvas/share', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!Projects.title(id)) return notFound(reply);
+    Projects.setShare(id, { enabled: false, token: null, passcode: null });
+    return { ok: true };
+  });
+
   /** 在线只读演示分享配置（开启/关闭、口令保护、重置链接、默认入场动效） */
   app.get('/api/projects/:id/canvas/share', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -1589,6 +1610,30 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   /** 公开在线只读演示页（拿到链接即可大屏/桌面/手机打开演示，无需登录工作台） */
+  /** 没设口令，或已用口令解锁过 */
+  const shareUnlocked = (token: string, passcode: string | null | undefined, cookies: string | undefined) => {
+    if (!passcode) return true;
+    const cookieKey = `pptw_s_${token.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const match = new RegExp(`(?:^|;\\s*)${cookieKey}=([^;]+)`).exec(cookies ?? '');
+    return match?.[1] === crypto.createHash('sha256').update(`${token}:${passcode}`).digest('hex').slice(0, 24);
+  };
+
+  /** 分享页里的图片：只放行该稿件用到的素材，关闭分享或口令未解锁时一并失效 */
+  app.get('/s/:token/assets/:dir/:file', async (req, reply) => {
+    const { token, dir, file } = req.params as { token: string; dir: string; file: string };
+    const p = Projects.getByShareToken(token);
+    const local = resolveAsset(`/assets/${dir}/${file}`);
+    if (!p?.htmlDeck || !local || !shareUnlocked(token, p.sharePasscode, req.headers.cookie)) return notFound(reply);
+    if (!shareUsesAsset(p.htmlDeck, `${dir}/${file}`) || !fs.existsSync(local)) return notFound(reply);
+    const type = SHARE_IMAGE_TYPES[path.extname(file).toLowerCase()];
+    if (!type) return notFound(reply);
+    return reply
+      .type(type)
+      .header('cache-control', 'private, max-age=3600')
+      .header('content-security-policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+      .send(fs.createReadStream(local));
+  });
+
   app.get('/s/:token', async (req, reply) => {
     const token = (req.params as { token: string }).token;
     const p = Projects.getByShareToken(token);
@@ -1597,17 +1642,12 @@ export async function registerRoutes(app: FastifyInstance) {
         '<!DOCTYPE html><html lang="zh-CN"><meta charset="UTF-8"><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#94a3b8;font-family:sans-serif;">该在线演示链接不存在或已被作者关闭。</body></html>',
       );
     }
-    if (p.sharePasscode) {
-      const cookieKey = `pptw_s_${token.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-      const match = new RegExp(`(?:^|;\\s*)${cookieKey}=([^;]+)`).exec(req.headers.cookie ?? '');
-      const expected = crypto.createHash('sha256').update(`${token}:${p.sharePasscode}`).digest('hex').slice(0, 24);
-      if (match?.[1] !== expected) {
-        return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token));
-      }
+    if (!shareUnlocked(token, p.sharePasscode, req.headers.cookie)) {
+      return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token));
     }
     return reply
       .type('text/html; charset=utf-8')
-      .send(renderSharePresentationPage({ title: p.htmlDeck.title || p.title, htmlDeck: p.htmlDeck }));
+      .send(renderSharePresentationPage({ token, title: p.htmlDeck.title || p.title, htmlDeck: p.htmlDeck }));
   });
 
   app.post('/s/:token/unlock', async (req, reply) => {

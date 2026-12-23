@@ -284,6 +284,24 @@ export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, n
   return [ref, w];
 }
 
+/** 复制文本；非 HTTPS 访问时浏览器不提供剪贴板接口，退回选中复制 */
+export async function copyText(text: string, done = '已复制') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(done);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (ok) toast(done);
+    else toastError(new Error('复制失败，请手动选中复制'));
+  }
+}
+
 export const fmtTime = (s: string) => {
   const d = new Date(s);
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

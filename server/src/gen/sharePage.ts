@@ -95,15 +95,26 @@ export function renderSharePasscodePage(title: string, token: string, errorMsg?:
 </html>`;
 }
 
+/** 稿件里引用的本地素材地址；前面是域名的外链不算 */
+const LOCAL_ASSET = /(?<![\w.:/-])\/assets\/([A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+)/g;
+
+/** 分享页只放行稿件实际用到的素材 */
+export function shareUsesAsset(deck: HtmlDeckState, rel: string): boolean {
+  return [deck.html ?? '', deck.headCss ?? ''].some((s) => [...s.matchAll(LOCAL_ASSET)].some((m) => m[1] === rel));
+}
+
 export function renderSharePresentationPage(opts: {
+  /** /assets/ 需要访问令牌，外部观众改从分享链接下取图 */
+  token: string;
   title: string;
   htmlDeck: HtmlDeckState;
   defaultMotion?: PresentMotion;
 }): string {
-  const safeHtml = (opts.htmlDeck.html || '')
+  const viaShare = (s: string) => s.replace(LOCAL_ASSET, `/s/${opts.token}/assets/$1`);
+  const safeHtml = viaShare(opts.htmlDeck.html || '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/\scontenteditable=["'][^"']*["']/gi, '');
-  const headCss = (opts.htmlDeck.headCss || '').replace(/<\/style>/gi, '');
+  const headCss = viaShare(opts.htmlDeck.headCss || '').replace(/<\/style>/gi, '');
   // 没开启时讲稿不写进页面，查看源码也看不到
   const notes = opts.htmlDeck.shareNotes ? opts.htmlDeck.notes ?? [] : [];
   const hasNotes = notes.some((n) => n?.trim());

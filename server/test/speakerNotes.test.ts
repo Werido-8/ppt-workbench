@@ -60,7 +60,7 @@ beforeEach(() => {
   onCall = null;
 });
 
-const call = async (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object) => app.inject({ method, url, payload });
+const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => app.inject({ method, url, payload });
 async function create(brief: object, notes?: string[]) {
   const id = (await call('POST', '/api/projects', { brief: { topic: '智能巡检', ...brief } })).json().id as string;
   await call('PATCH', `/api/projects/${id}/canvas`, { html, slideCount: 3, ...(notes ? { notes } : {}) });
@@ -119,6 +119,65 @@ describe('讲稿', () => {
     expect(await view()).toContain('内部讲稿');
     await share({ notes: false });
     expect(await view()).not.toContain('内部讲稿');
+  });
+
+  it('分享管理：列出链接，关闭可恢复，作废后旧链接永久失效', async () => {
+    const id = await create({});
+    const share = async (body: object) => (await call('POST', `/api/projects/${id}/canvas/share`, body)).json();
+    const row = async () => (await call('GET', '/api/shares')).json().find((x: { projectId: string }) => x.projectId === id);
+    const status = async (url: string) => (await call('GET', url)).statusCode;
+    const edited = async () => (await call('GET', `/api/projects/${id}`)).json().updatedAt;
+    expect(await row()).toBeUndefined();
+    const before = await edited();
+    const s = await share({ enabled: true, passcode: 'p1' });
+    const first = await row();
+    expect(first).toMatchObject({ url: s.url, enabled: true, hasPasscode: true, notes: false, slides: 3 });
+    expect(JSON.stringify(first)).not.toContain('p1');
+    await share({ passcode: null });
+    expect((await row()).sharedAt).toBe(first.sharedAt);
+
+    await share({ enabled: false });
+    expect(await status(s.url)).toBe(404);
+    expect((await row()).enabled).toBe(false);
+    await share({ enabled: true });
+    expect(await status(s.url)).toBe(200);
+    expect(await edited()).toBe(before);
+
+    expect((await call('DELETE', `/api/projects/${id}/canvas/share`)).statusCode).toBe(200);
+    expect(await status(s.url)).toBe(404);
+    expect(await row()).toBeUndefined();
+    const again = await share({ enabled: true });
+    expect(again).toMatchObject({ hasPasscode: false });
+    expect(again.url).not.toBe(s.url);
+    expect(await status(s.url)).toBe(404);
+    expect((await call('DELETE', '/api/projects/none/canvas/share')).statusCode).toBe(404);
+  });
+
+  it('分享页图片：不用访问令牌也能加载，只放行稿件用到的图，受口令和关闭控制', async () => {
+    const id = await create({});
+    const dir = path.join(storage, 'assets', id);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ['used.png', 'bg.png', 'private.png']) fs.writeFileSync(path.join(dir, f), f);
+    const withImg = html.replace('<h1>封面</h1>', `<img src="/assets/${id}/used.png"><img src="https://x.com/assets/${id}/used.png">`);
+    await call('PATCH', `/api/projects/${id}/canvas`, { html: withImg, slideCount: 3, headCss: `.a{background:url(/assets/${id}/bg.png)}` });
+    const { url } = (await call('POST', `/api/projects/${id}/canvas/share`, { enabled: true })).json();
+    const body = (await call('GET', url)).body;
+    expect(body).toContain(`src="${url}/assets/${id}/used.png"`);
+    expect(body).toContain(`url(${url}/assets/${id}/bg.png)`);
+    expect(body).toContain(`https://x.com/assets/${id}/used.png`);
+    const img = (f: string, cookie = '') => app.inject({ method: 'GET', url: `${url}/assets/${id}/${f}`, headers: { cookie } });
+    const ok = await img('used.png');
+    expect([ok.statusCode, ok.headers['content-type'], ok.body]).toEqual([200, 'image/png', 'used.png']);
+    expect((await img('bg.png')).statusCode).toBe(200);
+    expect((await img('private.png')).statusCode).toBe(404);
+    expect((await img('..%2F..%2Fpptw.sqlite')).statusCode).toBe(404);
+
+    await call('POST', `/api/projects/${id}/canvas/share`, { passcode: 'p1' });
+    expect((await img('used.png')).statusCode).toBe(404);
+    const unlock = await call('POST', `${url}/unlock`, { passcode: 'p1' });
+    expect((await img('used.png', String(unlock.headers['set-cookie']).split(';')[0])).statusCode).toBe(200);
+    await call('POST', `/api/projects/${id}/canvas/share`, { enabled: false, passcode: null });
+    expect((await img('used.png')).statusCode).toBe(404);
   });
 
   it('整份：指定听众优先；页数不对时要求模型重写', async () => {
