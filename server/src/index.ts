@@ -53,7 +53,7 @@ export async function buildApp() {
   // 生产模式：托管前端构建产物
   const webDist = path.join(ROOT, 'web/dist');
   if (fs.existsSync(webDist)) {
-    await app.register(fastifyStatic, { root: webDist, prefix: '/', decorateReply: true });
+    await app.register(fastifyStatic, { root: webDist, prefix: '/', decorateReply: true, preCompressed: true });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/assets/') || req.url.startsWith('/renders/')) return reply.code(404).send({ error: 'Not found' });
       return reply.sendFile('index.html');

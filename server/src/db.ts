@@ -90,6 +90,12 @@ try {
   /* ignore backfill error */
 }
 
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN canvas_task_json TEXT`);
+} catch {
+  /* column already exists */
+}
+
 const now = () => new Date().toISOString();
 const j = <T>(s: unknown): T | null => (typeof s === 'string' && s ? (JSON.parse(s) as T) : null);
 
@@ -162,6 +168,21 @@ export interface HtmlDeckState {
   updatedAt: string;
 }
 
+/** 画布生成任务。成功后清空；失败或停止时保留，用于展示原因和重试 */
+export interface CanvasTask {
+  kind: 'prompt' | 'outline';
+  status: 'running' | 'error' | 'cancelled';
+  userMsg: HtmlCanvasMessage;
+  target: { mode: 'full' } | { mode: 'append' | 'replace'; slideIndex: number };
+  /** 按评审意见只重绘这一页（页码从 1 开始） */
+  fixPage?: number;
+  /** 按大纲一直画到最后一页，共 total 页 */
+  toEnd?: boolean;
+  total?: number;
+  error?: string;
+  startedAt: string;
+}
+
 export interface ProjectRow {
   id: string;
   title: string;
@@ -170,6 +191,7 @@ export interface ProjectRow {
   outline: Outline | null;
   deck: Deck | null;
   htmlDeck: HtmlDeckState | null;
+  canvasTask: CanvasTask | null;
   genLog: GenLogEntry[];
   templateId: string | null;
   pipelineId: string | null;
@@ -189,6 +211,7 @@ function rowToProject(r: Record<string, unknown>): ProjectRow {
     outline: j<Outline>(r.outline_json),
     deck: j<Deck>(r.deck_json),
     htmlDeck: j<HtmlDeckState>(r.html_deck_json),
+    canvasTask: j<CanvasTask>(r.canvas_task_json),
     genLog: j<GenLogEntry[]>(r.gen_log_json) ?? [],
     templateId: (r.template_id as string) ?? null,
     pipelineId: (r.pipeline_id as string) ?? null,
@@ -206,20 +229,40 @@ export const Projects = {
       .prepare(
         `SELECT id, title, status, template_id, created_at, updated_at,
          COALESCE(slide_count, 0) AS slides,
-         CASE WHEN html_deck_json IS NOT NULL AND length(html_deck_json) > 2 THEN 1 ELSE 0 END AS is_html_canvas
+         CASE WHEN html_deck_json IS NOT NULL AND length(html_deck_json) > 2 THEN 1 ELSE 0 END AS is_html_canvas,
+         deck_json IS NOT NULL AS has_deck, canvas_task_json
          FROM projects ORDER BY updated_at DESC`,
       )
       .all()
-      .map((r) => ({
-        id: r.id,
-        title: r.title,
-        status: r.status,
-        templateId: r.template_id,
-        slides: (r.slides as number) ?? 0,
-        isHtmlCanvas: Boolean(r.is_html_canvas),
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
+      .map((r) => {
+        const task = j<CanvasTask>(r.canvas_task_json);
+        return {
+          id: r.id,
+          title: r.title,
+          status: r.status,
+          templateId: r.template_id,
+          slides: (r.slides as number) ?? 0,
+          // 首次生成还没出结果时靠任务记录识别；已有模板稿的项目，画布没生成成功就仍按模板稿打开
+          isHtmlCanvas: Boolean(r.is_html_canvas) || (!!task && (task.status === 'running' || !r.has_deck)),
+          canvasStatus: task?.status ?? null,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        };
+      });
+  },
+  title(id: string): string | null {
+    return (db.prepare('SELECT title FROM projects WHERE id = ?').get(id)?.title as string) ?? null;
+  },
+  /** 不改 updated_at：任务状态变化不算编辑，避免打乱列表排序和保存冲突检查 */
+  setCanvasTask(id: string, task: CanvasTask | null) {
+    db.prepare('UPDATE projects SET canvas_task_json = ? WHERE id = ?').run(task ? JSON.stringify(task) : null, id);
+  },
+  /** 服务启动时调用：上次没跑完的任务已随进程结束，标记为可重试 */
+  interruptCanvasTasks() {
+    for (const r of db.prepare('SELECT id, canvas_task_json FROM projects WHERE canvas_task_json IS NOT NULL').all()) {
+      const task = j<CanvasTask>(r.canvas_task_json);
+      if (task?.status === 'running') this.setCanvasTask(r.id as string, { ...task, status: 'error', error: '服务重启，生成中断了，可以重试' });
+    }
   },
   get(id: string): ProjectRow | null {
     const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);

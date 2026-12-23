@@ -10,12 +10,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { detectCanvasIntent, type Outline } from '@pptw/core';
 import {
   api,
+  type CanvasTask,
   type HtmlCanvasMessage,
   type HtmlCanvasVersion,
   type HtmlDeckState,
   type LlmUsage,
   type PresentMotion,
   type Project,
+  type StreamEvent,
 } from '../api';
 import { Icon } from '../components/Icons';
 import { ThemeSwitcher } from '../theme';
@@ -34,6 +36,7 @@ import { ShareDialog } from '../canvas/ShareDialog';
 import { petTaskDone, petTaskError, petTaskStart } from '../components/petStore';
 import { resolveReviewBoxes } from '../canvas/reviewTargets';
 import type { SlideIssue } from '../canvas/slideAudit';
+import { syncCanvasTasks } from '../canvas/canvasTaskStore';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
 
 const REVIEW_FIX_RE = /^第 (\d+) 页按评审意见修改：/;
@@ -229,7 +232,6 @@ export function HtmlCanvas({
   // 大纲关联与自动连续逐页生成队列状态
   const [outline, setOutline] = useState<Outline | null>(null);
   const [queueRunning, setQueueRunning] = useState(false);
-  const queuePausedRef = useRef(false);
   const [thumbMenu, setThumbMenu] = useState<{ x: number; y: number; index: number } | null>(null);
   const [outlineModalIdx, setOutlineModalIdx] = useState<number | null>(null);
   const [outlineDraft, setOutlineDraft] = useState<{ title: string; subtitle: string; bulletsText: string; notes: string } | null>(null);
@@ -297,9 +299,9 @@ export function HtmlCanvas({
 
   // 生成流状态（思考过程默认收起；支持单页生成时不阻塞查看/编辑其他页）
   const [generating, setGenerating] = useState(false);
-  const [generatingTarget, setGeneratingTarget] = useState<
-    null | { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' }
-  >(null);
+  /** 上一次没成功的生成，用于说明原因和重试 */
+  const [failedTask, setFailedTask] = useState<CanvasTask | null>(null);
+  const [generatingTarget, setGeneratingTarget] = useState<CanvasTask['target'] | null>(null);
   const [streamThought, setStreamThought] = useState('');
   const [streamChars, setStreamChars] = useState(0);
   const [streamStatus, setStreamStatus] = useState('');
@@ -450,6 +452,165 @@ export function HtmlCanvas({
     [projectId],
   );
 
+  const applyDeck = useCallback(
+    (res: HtmlDeckState, task: CanvasTask) => {
+      // 还没落盘的旧稿不能再写回去，否则会盖掉刚生成的页面
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      const target = task.target;
+      const hadPages = !!docHtmlRef.current.html;
+      const nextCss = res.headCss || '';
+      const nextCount = res.slideCount || 1;
+      const cur = latestStateRef.current.currentSlide;
+      // 逐页生成时不打断用户正在看的页
+      const wanted = task.kind === 'outline' && target.mode !== 'full' ? (!hadPages || cur === target.slideIndex ? target.slideIndex : cur) : (res.focusSlideIndex ?? 0);
+      const nextFocus = Math.max(0, Math.min(nextCount - 1, wanted));
+      // 整页重绘后旧意见作废；按评审意见修改的页面标记为已修改
+      if (target.mode === 'full') setReviews({});
+      else if (task.fixPage) {
+        const page = task.fixPage - 1;
+        const fixed = { count: task.userMsg.content.match(/^\d+\. /gm)?.length ?? 1, html: res.html };
+        const pageHtml = splitClientSlides(res.html)[page];
+        setReviews((all) => ({ ...all, [page]: { ...(all[page] ?? { id: Date.now(), picked: [] }), error: undefined, fixed, pageHtml } }));
+      } else if (target.mode === 'replace') {
+        setReviews(({ [target.slideIndex]: _old, ...rest }) => rest);
+      }
+      setTitle(res.title || 'AI 直出幻灯片');
+      setHtml(res.html);
+      setHeadCss(nextCss);
+      setSlideCount(nextCount);
+      setCurrentSlide(nextFocus);
+      initSlideRef.current = nextFocus;
+      if (res.notes) setNotes(res.notes);
+      setMessages(res.messages ?? []);
+      if (res.versions) setVersions(res.versions);
+      if (res.activeVersionId) setActiveVersionId(res.activeVersionId);
+      if (res.model) setModelLabel(res.model);
+      docHtmlRef.current = { html: res.html, headCss: nextCss };
+      setDocEpoch((n) => n + 1);
+      setHistory((prev) => {
+        const next = [...prev, { html: res.html, headCss: nextCss, slideCount: nextCount }].slice(-40);
+        setHistoryIdx(next.length - 1);
+        return next;
+      });
+      setSavedFlag(true);
+    },
+    [setReviews],
+  );
+
+  /**
+   * 跟随一个画布任务直到结束，返回是否全部成功。任务在服务端跑，这里只订阅进度：
+   * 离开页面只断开订阅；连接意外断开会自动接回。
+   */
+  const followTask = useCallback(
+    async (open: (onEvent: (ev: StreamEvent) => void, signal: AbortSignal) => Promise<void>, pending?: HtmlCanvasMessage): Promise<boolean> => {
+      abortRef.current?.abort();
+      const ac = new AbortController();
+      abortRef.current = ac;
+      let task: CanvasTask | null = null;
+      let ended = false;
+      let completed = false;
+
+      const resetStream = () => {
+        setStreamThought('');
+        setStreamChars(0);
+        setStreamStatus('');
+      };
+      const showTask = (t: CanvasTask) => {
+        task = t;
+        setFailedTask(null);
+        setGenerating(true);
+        setGeneratingTarget(t.target);
+        setQueueRunning(!!t.toEnd);
+        const { target } = t;
+        if (target.mode !== 'full' && (!docHtmlRef.current.html || !t.toEnd || target.slideIndex === 0)) setCurrentSlide(target.slideIndex);
+        setMessages((prev) => [...prev.filter((m) => m.id !== pending?.id && m.id !== t.userMsg.id), { ...t.userMsg, status: 'pending' }]);
+      };
+      const fail = (status: 'error' | 'cancelled', errorMsg?: string) => {
+        ended = true;
+        completed = false;
+        const id = task?.userMsg.id ?? pending?.id;
+        setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, status, ...(errorMsg ? { errorMsg } : {}) } : m)));
+        if (task) setFailedTask({ ...task, status, error: errorMsg });
+        if (status === 'error') toastError(new Error(errorMsg || '生成失败'));
+      };
+      const onEvent = (ev: StreamEvent) => {
+        if (ac.signal.aborted) return;
+        if (ev.type === 'start' && ev.task) {
+          showTask(ev.task);
+          resetStream();
+          void syncCanvasTasks();
+        } else if (ev.type === 'snapshot' && ev.task) {
+          showTask(ev.task);
+          setStreamThought(ev.thought ?? '');
+          setStreamChars(ev.chars ?? 0);
+          setStreamStatus(ev.text ?? '');
+        } else if (ev.type === 'chunk' && ev.text) {
+          const text = ev.text;
+          if (ev.kind === 'thought') setStreamThought((prev) => (prev + text).slice(-8000));
+          else if (ev.kind === 'text') setStreamChars((n) => n + text.length);
+          else if (ev.kind === 'status') setStreamStatus(text);
+        } else if (ev.type === 'result' && ev.data && task) {
+          applyDeck(ev.data as HtmlDeckState, task);
+        } else if (ev.type === 'end') {
+          if (ev.status === 'done') ended = completed = true;
+          else fail(ev.status === 'cancelled' ? 'cancelled' : 'error', ev.message);
+        }
+      };
+
+      setGenerating(true);
+      setSelected(null);
+      setShowThought(false);
+      resetStream();
+      if (pending) setMessages((prev) => [...prev, pending]);
+
+      try {
+        let openError: Error | null = null;
+        try {
+          await open(onEvent, ac.signal);
+        } catch (e) {
+          openError = e as Error;
+        }
+        // 没等到结束就断开：向服务端核对，还在跑就接回去
+        for (let misses = 0; !ended && !ac.signal.aborted; ) {
+          try {
+            const { task: now } = await api.canvasTask(projectId);
+            if (ac.signal.aborted) break;
+            if (now?.status === 'running') {
+              await api.canvasFollow(projectId, onEvent, ac.signal);
+              misses = 0;
+            } else if (!task) {
+              fail('error', openError?.message || '没有成功开始，请重试');
+            } else if (now) {
+              task = now;
+              fail(now.status === 'cancelled' ? 'cancelled' : 'error', now.error);
+            } else {
+              const p = await api.project(projectId);
+              if (ac.signal.aborted) break;
+              if (p.htmlDeck) applyDeck(p.htmlDeck, task);
+              ended = completed = true;
+            }
+          } catch {
+            if (ac.signal.aborted) break;
+            if (++misses >= 20) fail('error', '连接不上服务器，恢复后刷新页面可查看结果');
+          }
+          if (!ended && !ac.signal.aborted) await new Promise((r) => setTimeout(r, 1500));
+        }
+      } finally {
+        // 已离开页面或被新的订阅取代时，不再改动界面状态
+        if (abortRef.current === ac && !ac.signal.aborted) {
+          abortRef.current = null;
+          setGenerating(false);
+          setGeneratingTarget(null);
+          setQueueRunning(false);
+          void syncCanvasTasks();
+        }
+      }
+      return completed;
+    },
+    [projectId, applyDeck],
+  );
+
   // 流式直出生成 / 追加 / 定向重绘
   const runGenerate = useCallback(
     async (
@@ -459,273 +620,74 @@ export function HtmlCanvas({
         currentHeadCss?: string;
         extraImageUrls?: string[];
         extraFileNames?: string[];
-        target?: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' };
+        target?: CanvasTask['target'];
         /** 强制只重绘该页（页码从 1 开始），不做关键词意图识别 */
         fixPage?: number;
       } = {},
     ) => {
-      if (!promptText.trim()) return false;
-      abortRef.current?.abort();
-      const ac = new AbortController();
-      abortRef.current = ac;
-
-      const resolvedTarget = opts.target ?? { mode: 'full' as const };
-      setGenerating(true);
-      setGeneratingTarget(resolvedTarget);
-      if (resolvedTarget.mode === 'append' || resolvedTarget.mode === 'replace') {
-        setCurrentSlide(resolvedTarget.slideIndex);
-      }
-      setSelected(null);
-      setStreamThought('');
-      setStreamChars(0);
-      setStreamStatus('');
-      setShowThought(false);
-
-      const localMsgId = `m-local-${Date.now()}`;
-      const optimisticUser: HtmlCanvasMessage = {
-        id: localMsgId,
-        role: 'user',
-        content: promptText.trim(),
-        ...(opts.extraImageUrls?.length ? { images: opts.extraImageUrls } : {}),
-        ...(opts.extraFileNames?.length ? { files: opts.extraFileNames } : {}),
-        status: 'pending',
-        at: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, optimisticUser]);
-
-      const markLocalStatus = (status: 'error' | 'cancelled', errorMsg?: string) => {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === localMsgId ? { ...m, status, ...(errorMsg ? { errorMsg } : {}) } : m)),
-        );
-      };
-
-      let completed = false;
-      let hadError = false;
-      try {
-        await api.canvasGenerateStream(
-          projectId,
-          {
-            prompt: promptText.trim(),
-            currentHtml: opts.currentHtml,
-            currentHeadCss: opts.currentHeadCss,
-            currentSlide: opts.target && opts.target.mode === 'replace' ? opts.target.slideIndex : currentSlide,
-            extraImageUrls: opts.extraImageUrls,
-            extraFileNames: opts.extraFileNames,
-            fixPage: opts.fixPage,
-          },
-          (ev) => {
-            if (ev.type === 'chunk') {
-              if (ev.kind === 'thought' && ev.text) {
-                setStreamThought((prev) => (prev + ev.text).slice(-8000));
-              } else if (ev.kind === 'text' && ev.text) {
-                setStreamChars((c) => c + ev.text!.length);
-              } else if (ev.kind === 'status' && ev.text) {
-                setStreamStatus(ev.text);
-              }
-            } else if (ev.type === 'result' && ev.data) {
-              completed = true;
-              // 整页重绘后旧意见作废；按评审意见修改的页面由调用方标记为已修改
-              if (resolvedTarget.mode === 'full') setReviews({});
-              else if (resolvedTarget.mode === 'replace' && !opts.fixPage) {
-                setReviews(({ [resolvedTarget.slideIndex]: _old, ...rest }) => rest);
-              }
-              const res = ev.data as HtmlDeckState;
-              const nextCss = res.headCss || '';
-              const nextFocus =
-                typeof res.focusSlideIndex === 'number'
-                  ? Math.max(0, Math.min((res.slideCount || 1) - 1, res.focusSlideIndex))
-                  : 0;
-              setTitle(res.title || 'AI 直出幻灯片');
-              setHtml(res.html);
-              setHeadCss(nextCss);
-              setSlideCount(res.slideCount || 1);
-              setCurrentSlide(nextFocus);
-              initSlideRef.current = nextFocus;
-              setMessages(res.messages ?? []);
-              if (res.versions) setVersions(res.versions);
-              if (res.activeVersionId) setActiveVersionId(res.activeVersionId);
-              if (res.model) setModelLabel(res.model);
-              docHtmlRef.current = { html: res.html, headCss: nextCss };
-              setDocEpoch((n) => n + 1);
-              setHistory((prev) => {
-                const next = [...prev, { html: res.html, headCss: nextCss, slideCount: res.slideCount || 1 }].slice(-40);
-                setHistoryIdx(next.length - 1);
-                return next;
-              });
-              setSavedFlag(true);
-            } else if (ev.type === 'error') {
-              hadError = true;
-              const errMsg = ev.message || '生成失败';
-              markLocalStatus('error', errMsg);
-              toastError(new Error(errMsg));
-            }
-          },
-          ac.signal,
-        );
-        if (!completed && !hadError) {
-          if (ac.signal.aborted) markLocalStatus('cancelled');
-          else markLocalStatus('error', '未收到完整结果');
-        }
-      } catch (e) {
-        if (ac.signal.aborted) {
-          markLocalStatus('cancelled');
-        } else {
-          const errMsg = (e as Error)?.message || '请求异常';
-          markLocalStatus('error', errMsg);
-          toastError(e);
-        }
-      } finally {
-        if (abortRef.current === ac) abortRef.current = null;
-        setGenerating(false);
-        setGeneratingTarget(null);
-      }
-      return completed;
-    },
-    [projectId],
-  );
-
-  // 按大纲单页轻上下文流式生成（返回最新 html/headCss 供自动逐页队列无缝续传）
-  const runOutlineSingleSlide = useCallback(
-    async (
-      slideIdx: number,
-      outlineObj: Outline,
-      baseHtml: string,
-      baseCss: string,
-      opts: { focusWhenStart?: boolean } = {},
-    ): Promise<{ ok: boolean; html: string; headCss: string; slideCount: number }> => {
-      abortRef.current?.abort();
-      const ac = new AbortController();
-      abortRef.current = ac;
-
-      const curSlideLen = baseHtml ? splitClientSlides(baseHtml).length : 0;
-      const mode: 'append' | 'replace' = slideIdx >= curSlideLen ? 'append' : 'replace';
-      setGenerating(true);
-      setGeneratingTarget({ mode, slideIndex: slideIdx });
-      if (opts.focusWhenStart || curSlideLen === 0) {
-        setCurrentSlide(slideIdx);
-      }
-      setSelected(null);
-      setStreamThought('');
-      setStreamChars(0);
-      setStreamStatus('');
-      setShowThought(false);
-
-      const slideTitle = outlineObj.slides[slideIdx]?.title || `第 ${slideIdx + 1} 页`;
-      const localMsgId = `m-ol-${Date.now()}-${slideIdx}`;
-      setMessages((prev) => [
-        ...prev,
+      const prompt = promptText.trim();
+      if (!prompt) return false;
+      const target = opts.target ?? { mode: 'full' as const };
+      setGeneratingTarget(target);
+      if (target.mode !== 'full') setCurrentSlide(target.slideIndex);
+      return followTask(
+        (onEvent, signal) =>
+          api.canvasGenerateStream(
+            projectId,
+            {
+              prompt,
+              currentHtml: opts.currentHtml,
+              currentHeadCss: opts.currentHeadCss,
+              currentSlide: target.mode === 'replace' ? target.slideIndex : latestStateRef.current.currentSlide,
+              extraImageUrls: opts.extraImageUrls,
+              extraFileNames: opts.extraFileNames,
+              fixPage: opts.fixPage,
+              target,
+            },
+            onEvent,
+            signal,
+          ),
         {
-          id: localMsgId,
+          id: `m-local-${Date.now()}`,
           role: 'user',
-          content: `按大纲创作第 ${slideIdx + 1} 页：${slideTitle}`,
+          content: prompt,
+          ...(opts.extraImageUrls?.length ? { images: opts.extraImageUrls } : {}),
+          ...(opts.extraFileNames?.length ? { files: opts.extraFileNames } : {}),
           status: 'pending',
           at: new Date().toISOString(),
         },
-      ]);
+      );
+    },
+    [projectId, followTask],
+  );
 
-      let nextHtml = baseHtml;
-      let nextCss = baseCss;
-      let nextCount = curSlideLen;
-      let ok = false;
-      try {
-        await api.canvasGenerateSlideStream(
+  /** 按大纲生成：只画一页，或从这一页起在后台一直画到最后 */
+  const runOutline = useCallback(
+    async (slideIndex: number, outlineObj: Outline, baseHtml: string, baseCss: string, toEnd = false) => {
+      if (!outlineObj.slides[slideIndex]) return false;
+      const mode = slideIndex >= splitClientSlides(baseHtml).length ? ('append' as const) : ('replace' as const);
+      setGeneratingTarget({ mode, slideIndex });
+      const ok = await followTask((onEvent, signal) =>
+        api.canvasGenerateSlideStream(
           projectId,
-          { slideIndex: slideIdx, outline: outlineObj, currentHtml: baseHtml || undefined, currentHeadCss: baseCss || undefined },
-          (ev) => {
-            if (ev.type === 'chunk') {
-              if (ev.kind === 'thought' && ev.text) setStreamThought((prev) => (prev + ev.text).slice(-8000));
-              else if (ev.kind === 'text' && ev.text) setStreamChars((c) => c + ev.text!.length);
-              else if (ev.kind === 'status' && ev.text) setStreamStatus(ev.text);
-            } else if (ev.type === 'result' && ev.data) {
-              ok = true;
-              const res = ev.data as HtmlDeckState;
-              nextHtml = res.html;
-              nextCss = res.headCss || '';
-              nextCount = res.slideCount || slideIdx + 1;
-              setTitle(res.title || outlineObj.title || 'AI 直出幻灯片');
-              setHtml(nextHtml);
-              setHeadCss(nextCss);
-              setSlideCount(nextCount);
-              if (res.notes) setNotes(res.notes);
-              setMessages(res.messages ?? []);
-              if (res.versions) setVersions(res.versions);
-              if (res.activeVersionId) setActiveVersionId(res.activeVersionId);
-              if (res.model) setModelLabel(res.model);
-              setCurrentSlide((cur) => {
-                const targetFocus = curSlideLen === 0 || cur === slideIdx ? slideIdx : cur;
-                initSlideRef.current = targetFocus;
-                return targetFocus;
-              });
-              docHtmlRef.current = { html: nextHtml, headCss: nextCss };
-              setDocEpoch((n) => n + 1);
-              setHistory((prev) => {
-                const next = [...prev, { html: nextHtml, headCss: nextCss, slideCount: nextCount }].slice(-40);
-                setHistoryIdx(next.length - 1);
-                return next;
-              });
-              setSavedFlag(true);
-            } else if (ev.type === 'error') {
-              throw new Error(ev.message || `第 ${slideIdx + 1} 页生成失败`);
-            }
-          },
-          ac.signal,
-        );
-        return { ok, html: nextHtml, headCss: nextCss, slideCount: nextCount };
-      } catch (err) {
-        const isAbort = ac.signal.aborted || (err instanceof Error && err.name === 'AbortError');
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === localMsgId
-              ? { ...m, status: isAbort ? 'cancelled' : 'error', ...(isAbort ? {} : { errorMsg: (err as Error).message }) }
-              : m,
-          ),
-        );
-        if (!isAbort) toastError(err);
-        return { ok: false, html: nextHtml, headCss: nextCss, slideCount: nextCount };
-      } finally {
-        setGenerating(false);
-        setGeneratingTarget(null);
-        if (abortRef.current === ac) abortRef.current = null;
-      }
+          { slideIndex, toEnd, outline: outlineObj, currentHtml: baseHtml || undefined, currentHeadCss: baseCss || undefined },
+          onEvent,
+          signal,
+        ),
+      );
+      if (ok && toEnd) toast(`全部 ${outlineObj.slides.length} 页已按大纲逐页创作完成`);
+      return ok;
     },
-    [projectId],
+    [projectId, followTask],
   );
 
-  // 自动连续逐页生成队列（页 1 出完自动画页 2..N，随时可点击暂停/继续）
-  const runOutlineQueue = useCallback(
-    async (startIdx: number, outlineObj: Outline, initHtml: string, initCss: string) => {
-      if (!outlineObj.slides.length) return;
-      queuePausedRef.current = false;
-      setQueueRunning(true);
-      let curHtml = initHtml;
-      let curCss = initCss;
-      let completedAll = true;
-      for (let i = startIdx; i < outlineObj.slides.length; i++) {
-        if (queuePausedRef.current) {
-          completedAll = false;
-          break;
-        }
-        const res = await runOutlineSingleSlide(i, outlineObj, curHtml, curCss, { focusWhenStart: i === 0 });
-        curHtml = res.html;
-        curCss = res.headCss;
-        if (!res.ok || queuePausedRef.current) {
-          completedAll = false;
-          break;
-        }
-      }
-      setQueueRunning(false);
-      if (completedAll) {
-        toast(`全部 ${outlineObj.slides.length} 页已按大纲逐页创作完成`);
-      }
-    },
-    [runOutlineSingleSlide],
-  );
-
-  const pauseOutlineQueue = () => {
-    queuePausedRef.current = true;
-    abortRef.current?.abort();
-    setQueueRunning(false);
-    toast('已暂停逐页生成队列，可随时点击「继续逐页生成」');
+  const stopTask = async (note: string) => {
+    try {
+      await api.canvasCancel(projectId);
+      toast(note);
+    } catch (e) {
+      toastError(e);
+    }
   };
 
   const openOutlineModal = (idx: number) => {
@@ -771,7 +733,7 @@ export function HtmlCanvas({
       setOutlineDraft(null);
       toast(`已更新第 ${idx + 1} 页大纲`);
       if (redrawAfter) {
-        await runOutlineSingleSlide(idx, nextOutline, html, headCss, { focusWhenStart: true });
+        void runOutline(idx, nextOutline, html, headCss);
       }
     } catch (e) {
       toastError(e);
@@ -806,6 +768,12 @@ export function HtmlCanvas({
           setHistory([{ html: p.htmlDeck.html, headCss: css, slideCount: p.htmlDeck.slideCount || 1 }]);
           setHistoryIdx(0);
         }
+        const task = p.canvasTask;
+        if (task && task.status !== 'running') {
+          const { status, error } = task;
+          setFailedTask(task);
+          setMessages((prev) => [...prev.filter((m) => m.id !== task.userMsg.id), { ...task.userMsg, status, errorMsg: error }]);
+        }
         // 离开期间页面内容变过的，旧评审对不上，丢弃
         const pages = p.htmlDeck?.html ? splitClientSlides(p.htmlDeck.html) : [];
         setReviews((all) => {
@@ -838,16 +806,22 @@ export function HtmlCanvas({
               extraImageUrls?: string[];
               extraFileNames?: string[];
             };
-            if (parsed.projectId === projectId && parsed.prompt) autoPayload = parsed;
+            if (parsed.projectId === projectId && parsed.prompt) {
+              // 已经开始过的不再自动重来
+              if (p.canvasTask || p.htmlDeck?.html) window.sessionStorage.removeItem('pptw:canvasAutoPrompt');
+              else autoPayload = parsed;
+            }
           }
         } catch {
           /* ignore */
         }
 
-        if (autoOutlineQueue && p.outline?.slides?.length) {
+        if (task?.status === 'running') {
+          void followTask((onEvent, signal) => api.canvasFollow(projectId, onEvent, signal));
+        } else if (autoOutlineQueue && p.outline?.slides?.length) {
           const existingCnt = p.htmlDeck?.html ? splitClientSlides(p.htmlDeck.html).length : 0;
           const startAt = existingCnt < p.outline.slides.length ? existingCnt : 0;
-          void runOutlineQueue(startAt, p.outline, p.htmlDeck?.html || '', p.htmlDeck?.headCss || '');
+          void runOutline(startAt, p.outline, p.htmlDeck?.html || '', p.htmlDeck?.headCss || '', true);
         } else if (autoPayload) {
           void runGenerate(autoPayload.prompt, {
             extraImageUrls: autoPayload.extraImageUrls,
@@ -863,7 +837,7 @@ export function HtmlCanvas({
               /* ignore */
             }
           });
-        } else if (!p.htmlDeck?.html && !p.outline?.slides?.length) {
+        } else if (!p.htmlDeck?.html && !p.outline?.slides?.length && !task) {
           toast('请先在首页输入需求或附带参考素材后再开始生成');
           navigate('/');
         }
@@ -1400,28 +1374,35 @@ export function HtmlCanvas({
 
   const runReviewFix = async (page: number, prompt: string) => {
     setRightTab('ai'); // 修改过程在对话里展示
-    const task = `review-fix-${projectId}-${page}`;
-    const route = `/canvas/${projectId}`;
-    petTaskStart(task, `修改第 ${page + 1} 页`, '正在按评审意见重做这一页', null, { route: `${route}/ai/${page + 1}`, actionLabel: '查看进度' });
-    const ok = await runGenerate(prompt, {
+    await runGenerate(prompt, {
       currentHtml: html || undefined,
       currentHeadCss: headCss || undefined,
       target: { mode: 'replace', slideIndex: page },
       fixPage: page + 1,
     });
-    if (!ok) {
-      petTaskError(task, `第 ${page + 1} 页修改`, '原页面没有变化，可在对话里重试', { route: `${route}/ai/${page + 1}`, actionLabel: '去重试' });
-      return;
-    }
-    const fixed = { count: prompt.match(/^\d+\. /gm)?.length ?? 1, html: docHtmlRef.current.html };
-    const pageHtml = splitClientSlides(fixed.html)[page];
-    setReviews((all) => ({ ...all, [page]: { ...(all[page] ?? { id: Date.now(), picked: [] }), error: undefined, fixed, pageHtml } }));
-    petTaskDone(task, `第 ${page + 1} 页改好了`, `处理了 ${fixed.count} 处，不满意可以撤销`, { route: `${route}/review/${page + 1}`, actionLabel: '查看结果' });
   };
 
-  const retryMessage = (content: string) => {
-    const fix = content.match(REVIEW_FIX_RE);
-    void (fix ? runReviewFix(Number(fix[1]) - 1, content) : submitChatFollowup(content));
+  /** 按原样重来：保留当时的附件、目标页和大纲进度 */
+  const retryFailedTask = (t: CanvasTask) => {
+    setMessages((prev) => prev.filter((m) => m.id !== t.userMsg.id));
+    if (t.kind === 'outline' && t.target.mode !== 'full' && outline) {
+      void runOutline(t.target.slideIndex, outline, html, headCss, t.toEnd);
+      return;
+    }
+    void runGenerate(t.userMsg.content, {
+      currentHtml: html || undefined,
+      currentHeadCss: headCss || undefined,
+      extraImageUrls: t.userMsg.images,
+      extraFileNames: t.userMsg.files,
+      target: t.target,
+      fixPage: t.fixPage,
+    });
+  };
+
+  const retryMessage = (m: HtmlCanvasMessage) => {
+    if (failedTask?.userMsg.id === m.id) return retryFailedTask(failedTask);
+    const fix = m.content.match(REVIEW_FIX_RE);
+    void (fix ? runReviewFix(Number(fix[1]) - 1, m.content) : submitChatFollowup(m.content));
   };
 
   const fixPrompt = (list: string[]) =>
@@ -1902,7 +1883,7 @@ export function HtmlCanvas({
             {modelLabel ? <span className="hc-model-chip">{modelLabel}</span> : null}
             {outline?.slides?.length ? (
               queueRunning ? (
-                <button type="button" className="hc-queue-pill running" onClick={pauseOutlineQueue} title="点击暂停逐页生成队列">
+                <button type="button" className="hc-queue-pill running" onClick={() => void stopTask('已暂停，可随时点「继续逐页生成」')} title="点击暂停逐页生成队列">
                   <Icon name="loader" size={12} />
                   <span>
                     逐页创作 {Math.min(slideHtmlList.length + 1, outline.slides.length)} / {outline.slides.length} · 暂停
@@ -1913,7 +1894,7 @@ export function HtmlCanvas({
                   type="button"
                   className="hc-queue-pill paused"
                   disabled={generating}
-                  onClick={() => void runOutlineQueue(slideHtmlList.length, outline, html, headCss)}
+                  onClick={() => void runOutline(slideHtmlList.length, outline, html, headCss, true)}
                   title="从剩余大纲继续自动逐页创作"
                 >
                   <Icon name="sparkles" size={12} />
@@ -2476,12 +2457,7 @@ export function HtmlCanvas({
                     <button
                       type="button"
                       className="hc-stop-btn"
-                      onClick={() => {
-                        abortRef.current?.abort();
-                        setGenerating(false);
-                        setGeneratingTarget(null);
-                        toast('已中止本次生成');
-                      }}
+                      onClick={() => void stopTask('已停止本次生成')}
                     >
                       停止
                     </button>
@@ -2505,6 +2481,30 @@ export function HtmlCanvas({
                 srcDoc={iframeSrcDoc}
                 onLoad={mountIframeRuntime}
               />
+            ) : !isViewingLoadingSlide && failedTask ? (
+              <div className="hc-failed">
+                <h3>{failedTask.status === 'cancelled' ? '已停止生成' : '这次没有生成出来'}</h3>
+                {failedTask.error ? <p className="hc-failed-why">{failedTask.error}</p> : null}
+                <blockquote>{failedTask.userMsg.content}</blockquote>
+                <div className="hc-failed-actions">
+                  <button type="button" className="btn primary" onClick={() => retryFailedTask(failedTask)}>
+                    重新生成
+                  </button>
+                  {failedTask.kind === 'prompt' ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setRightTab('ai');
+                        setChatInput(failedTask.userMsg.content);
+                        requestAnimationFrame(() => chatTextareaRef.current?.focus());
+                      }}
+                    >
+                      修改需求
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             ) : !isViewingLoadingSlide ? (
               <div className="hc-aurora-stage">
                 <div className="hc-aurora-sweep" />
@@ -2791,7 +2791,7 @@ export function HtmlCanvas({
                                         type="button"
                                         className="hc-msg-retry"
                                         disabled={generating}
-                                        onClick={() => retryMessage(m.content)}
+                                        onClick={() => retryMessage(m)}
                                       >
                                         重试
                                       </button>
@@ -2804,7 +2804,7 @@ export function HtmlCanvas({
                                         type="button"
                                         className="hc-msg-retry"
                                         disabled={generating}
-                                        onClick={() => retryMessage(m.content)}
+                                        onClick={() => retryMessage(m)}
                                       >
                                         重试
                                       </button>
@@ -3222,7 +3222,7 @@ export function HtmlCanvas({
                 onClick={() => {
                   const idx = thumbMenu.index;
                   setThumbMenu(null);
-                  if (outline) void runOutlineSingleSlide(idx, outline, html, headCss, { focusWhenStart: true });
+                  if (outline) void runOutline(idx, outline, html, headCss);
                 }}
               >
                 <Icon name="zap" size={13} />

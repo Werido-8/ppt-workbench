@@ -484,8 +484,15 @@ export function HomeAmbientCanvas({ enabled }: { enabled: boolean }) {
     }
 
     let raf = 0;
+    // 粒子和涟漪按帧推进，锁定约 60 帧，避免在 120/144Hz 显示器上变快
+    const FRAME = 1000 / 60;
+    let last = 0;
     const loop = (t: number) => {
-      if (!document.hidden) draw(t);
+      const passed = t - last;
+      if (!document.hidden && passed >= FRAME - 0.5) {
+        last = passed > FRAME * 4 ? t : last + FRAME;
+        draw(t);
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);

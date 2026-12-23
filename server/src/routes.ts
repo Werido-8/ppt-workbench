@@ -27,13 +27,13 @@ import { reviewCanvasSlide } from './gen/canvasReview';
 import { generateProjectImage, generateProjectImageVariants, listImageModelOptions, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
 import {
-  buildHtmlDeckState,
   generateHtmlCanvasNotes,
   generateHtmlCanvasSlides,
   generateHtmlSlideFromOutline,
   patchHtmlCanvasElement,
   splitBalancedSlides,
 } from './gen/htmlSlideCanvas';
+import { cancelCanvasJob, followCanvasJob, isCanvasRunning, listCanvasTasks, newCanvasUserMsg, startCanvasJob, unfollowCanvasJob, type CanvasEvent } from './gen/canvasJobs';
 import { renderSharePasscodePage, renderSharePresentationPage } from './gen/sharePage';
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
@@ -181,7 +181,12 @@ export async function registerRoutes(app: FastifyInstance) {
         .optional(),
     });
     const parsed = Body.parse(req.body);
-    const llm = parsed.draft ? makeDraftClient(parsed.draft) : parsed.ref ? getLlmByRef(parsed.ref) : null;
+    let llm: ReturnType<typeof makeDraftClient>;
+    try {
+      llm = parsed.draft ? makeDraftClient(parsed.draft) : parsed.ref ? getLlmByRef(parsed.ref) : null;
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
     if (!llm) return reply.code(400).send({ error: '该模型未配置有效密钥' });
     const t0 = Date.now();
     try {
@@ -547,6 +552,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
   app.delete('/api/projects/:id', async (req) => {
     const id = (req.params as { id: string }).id;
+    await cancelCanvasJob(id);
     Projects.delete(id);
     fs.rmSync(path.join(ASSET_DIR, id), { recursive: true, force: true });
     fs.rmSync(path.join(RENDER_DIR, id), { recursive: true, force: true });
@@ -1122,10 +1128,33 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------------- Gemini 同款：AI 直出 HTML 幻灯片画布 ----------------
+  Projects.interruptCanvasTasks();
+
+  /** 把画布任务的进度推给页面；页面断开只取消订阅，任务继续在后台跑 */
+  function openCanvasSse(projectId: string, reply: FastifyReply): (ev: CanvasEvent) => void {
+    const write = sse(reply);
+    const stopHeartbeat = startSseHeartbeat(reply.raw);
+    const send = (ev: CanvasEvent) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      write(ev);
+      if (ev.type === 'end') reply.raw.end();
+    };
+    // 注意：Node 20+ 中 req.raw 在请求体读取完毕后即会触发 close，必须监听 reply.raw 的 close 来判断客户端真实断连
+    reply.raw.on('close', () => {
+      stopHeartbeat();
+      unfollowCanvasJob(projectId, send);
+    });
+    return send;
+  }
+
+  const TargetSchema = z.union([
+    z.object({ mode: z.literal('full') }),
+    z.object({ mode: z.enum(['append', 'replace']), slideIndex: z.number().int().min(0).max(100) }),
+  ]);
+
   app.post('/api/projects/:id/canvas/generate', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const p = Projects.get(id);
-    if (!p) return notFound(reply);
+    if (!Projects.get(id)) return notFound(reply);
     const b = z
       .object({
         prompt: z.string().min(1, '请输入演示主题或指令').max(12000),
@@ -1133,80 +1162,55 @@ export async function registerRoutes(app: FastifyInstance) {
         currentHeadCss: z.string().max(100000).optional(),
         currentSlide: z.number().int().min(0).max(100).optional(),
         fixPage: z.number().int().min(1).max(100).optional(),
+        target: TargetSchema.optional(),
         extraImageUrls: z.array(z.string().max(300)).max(8).optional(),
         extraFileNames: z.array(z.string().max(200)).max(12).optional(),
       })
       .safeParse(req.body ?? {});
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message ?? '参数错误' });
+    if (isCanvasRunning(id)) return reply.code(409).send({ error: '这个项目正在生成中，请等它完成或先停止' });
+    const d = b.data;
 
-    reply.hijack();
-    reply.raw.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-    });
-    const send = (ev: Record<string, unknown>) => {
-      if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
-    };
-    const ac = new AbortController();
-    const stopHeartbeat = startSseHeartbeat(reply.raw);
-    // 注意：Node 20+ 中 req.raw 在请求体读取完毕后即会触发 close，必须监听 reply.raw 的 close 来判断客户端真实断连
-    reply.raw.on('close', () => {
-      if (!reply.raw.writableEnded) ac.abort();
-    });
-
-    const userMsg = {
-      id: `m-${Date.now().toString(36)}-u`,
-      role: 'user' as const,
-      content: b.data.prompt,
-      ...(b.data.extraImageUrls?.length ? { images: b.data.extraImageUrls } : {}),
-      ...(b.data.extraFileNames?.length ? { files: b.data.extraFileNames } : {}),
-      at: new Date().toISOString(),
-    };
-
-    try {
-      send({ type: 'start' });
-      const { parsed, model, action, focusSlideIndex, replacedPage, notice, usage } = await generateHtmlCanvasSlides({
-        project: p,
-        prompt: b.data.prompt,
-        currentHtml: b.data.currentHtml,
-        currentHeadCss: b.data.currentHeadCss,
-        prevMessages: p.htmlDeck?.messages,
-        prevSlideCount: p.htmlDeck?.slideCount,
-        currentSlideIndex: b.data.currentSlide,
-        fixPage: b.data.fixPage,
-        extraImageUrls: b.data.extraImageUrls,
-        signal: ac.signal,
-        onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
-      });
-
-      const baseReply = replacedPage
-        ? `已为你更新第 ${replacedPage} 页（当前共 ${parsed.slideCount} 页）。`
-        : action === 'append'
-          ? `已为你追加新页面，当前共 ${parsed.slideCount} 页。`
-          : b.data.currentHtml
-            ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
-            : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
-      const assistantReply = notice ? `${baseReply}${notice}` : baseReply;
-
-      const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
-      Projects.update(id, {
-        htmlDeck: nextHtmlDeck,
-        title: parsed.title || p.title,
-        status: 'generated',
-      });
-      send({ type: 'result', data: { ...nextHtmlDeck, focusSlideIndex } });
-    } catch (e) {
-      if (!ac.signal.aborted) {
-        send({ type: 'error', message: (e as Error).message || '生成失败' });
-      }
-    } finally {
-      stopHeartbeat();
-      if (!reply.raw.writableEnded) reply.raw.end();
-    }
+    startCanvasJob(
+      id,
+      [
+        {
+          task: {
+            kind: 'prompt',
+            userMsg: newCanvasUserMsg(d.prompt, d.extraImageUrls, d.extraFileNames),
+            target: d.target ?? { mode: 'full' },
+            ...(d.fixPage ? { fixPage: d.fixPage } : {}),
+          },
+          run: async (p, signal, onChunk) => {
+            const { parsed, model, action, focusSlideIndex, replacedPage, notice, usage } = await generateHtmlCanvasSlides({
+              project: p,
+              prompt: d.prompt,
+              currentHtml: d.currentHtml,
+              currentHeadCss: d.currentHeadCss,
+              prevMessages: p.htmlDeck?.messages,
+              prevSlideCount: p.htmlDeck?.slideCount,
+              currentSlideIndex: d.currentSlide,
+              fixPage: d.fixPage,
+              extraImageUrls: d.extraImageUrls,
+              signal,
+              onChunk,
+            });
+            const text = replacedPage
+              ? `已为你更新第 ${replacedPage} 页（当前共 ${parsed.slideCount} 页）。`
+              : action === 'append'
+                ? `已为你追加新页面，当前共 ${parsed.slideCount} 页。`
+                : d.currentHtml
+                  ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
+                  : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
+            return { parsed, model, action, focusSlideIndex, usage, reply: `${text}${notice ?? ''}`, changedPage: replacedPage ? replacedPage - 1 : undefined };
+          },
+        },
+      ],
+      openCanvasSse(id, reply),
+    );
   });
 
-  /** 大纲驱动：逐页轻上下文流式生成单页直出幻灯片（页 1 定调，页 2..N 仅传目录+视觉锚点+本页大纲） */
+  /** 大纲驱动：逐页轻上下文生成（页 1 定调，页 2..N 仅传目录+视觉锚点+本页大纲）；toEnd 时在后台一直画到最后一页 */
   app.post('/api/projects/:id/canvas/generate-slide', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const p = Projects.get(id);
@@ -1214,6 +1218,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const b = z
       .object({
         slideIndex: z.number().int().min(0).max(60),
+        toEnd: z.boolean().optional(),
         outline: z.any().optional(),
         currentHtml: z.string().max(1600000).optional(),
         currentHeadCss: z.string().max(200000).optional(),
@@ -1225,74 +1230,68 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!outline || !Array.isArray(outline.slides) || outline.slides.length === 0) {
       return reply.code(400).send({ error: '该项目尚无大纲，无法按大纲逐页生成' });
     }
+    if (isCanvasRunning(id)) return reply.code(409).send({ error: '这个项目正在生成中，请等它完成或先停止' });
     if (b.data.outline) {
       Projects.update(id, { outline, title: outline.title || p.title });
     }
 
-    reply.hijack();
-    reply.raw.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-    });
-    const send = (ev: Record<string, unknown>) => {
-      if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
-    };
-    const ac = new AbortController();
-    const stopHeartbeat = startSseHeartbeat(reply.raw);
-    reply.raw.on('close', () => {
-      if (!reply.raw.writableEnded) ac.abort();
-    });
-
-    const pageNum = b.data.slideIndex + 1;
-    const slideTitle = outline.slides[b.data.slideIndex]?.title ?? `第 ${pageNum} 页`;
-    const userMsg = {
-      id: `m-${Date.now().toString(36)}-u`,
-      role: 'user' as const,
-      content: `按大纲创作第 ${pageNum} 页：${slideTitle}`,
-      at: new Date().toISOString(),
-    };
-
-    try {
-      send({ type: 'start', slideIndex: b.data.slideIndex });
-      const latestProj = Projects.get(id) ?? p;
-      const { parsed, model, focusSlideIndex, notice, usage } = await generateHtmlSlideFromOutline({
-        project: latestProj,
-        outline,
-        slideIndex: b.data.slideIndex,
-        currentHtml: b.data.currentHtml ?? latestProj.htmlDeck?.html,
-        currentHeadCss: b.data.currentHeadCss ?? latestProj.htmlDeck?.headCss,
-        signal: ac.signal,
-        onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
-      });
-
-      const assistantReply = `已完成第 ${pageNum} / ${outline.slides.length} 页「${slideTitle}」。${notice ?? ''}`;
-      const action = b.data.slideIndex > 0 && b.data.slideIndex >= (latestProj.htmlDeck?.slideCount ?? 0) ? 'append' : 'generate';
-      const nextHtmlDeck = buildHtmlDeckState(latestProj.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
-      // 同步本页大纲里的演讲备注（若用户尚未手写）
-      const prevNotes = latestProj.htmlDeck?.notes ?? [];
-      const nextNotes = Array.from({ length: parsed.slideCount }, (_, i) => prevNotes[i] ?? '');
-      const outlineNote = outline.slides[b.data.slideIndex]?.notes?.trim();
-      if (outlineNote && !nextNotes[b.data.slideIndex]?.trim()) {
-        nextNotes[b.data.slideIndex] = outlineNote;
-      }
-      nextHtmlDeck.notes = nextNotes;
-
-      Projects.update(id, {
-        htmlDeck: nextHtmlDeck,
-        title: parsed.title || latestProj.title,
-        status: 'generated',
-      });
-      send({ type: 'result', data: { ...nextHtmlDeck, focusSlideIndex, slideIndex: b.data.slideIndex, usage } });
-    } catch (e) {
-      if (!ac.signal.aborted) {
-        send({ type: 'error', message: (e as Error).message || '单页生成失败' });
-      }
-    } finally {
-      stopHeartbeat();
-      if (!reply.raw.writableEnded) reply.raw.end();
-    }
+    const { slideIndex: first, toEnd } = b.data;
+    const total = outline.slides.length;
+    const existing = splitBalancedSlides(b.data.currentHtml ?? p.htmlDeck?.html ?? '').length;
+    const pages = toEnd ? Array.from({ length: Math.max(1, total - first) }, (_, i) => first + i) : [first];
+    startCanvasJob(
+      id,
+      pages.map((idx) => {
+        const slideTitle = outline.slides[idx]?.title ?? `第 ${idx + 1} 页`;
+        return {
+          task: {
+            kind: 'outline' as const,
+            userMsg: newCanvasUserMsg(`按大纲创作第 ${idx + 1} 页：${slideTitle}`),
+            target: { mode: idx >= existing ? ('append' as const) : ('replace' as const), slideIndex: idx },
+            ...(toEnd ? { toEnd, total } : {}),
+          },
+          run: async (project, signal, onChunk) => {
+            // 第一页用页面上的稿子（可能有还没保存的修改），后面的页都以已保存的最新稿为准
+            const fromPage = idx === first;
+            const { parsed, model, focusSlideIndex, notice, usage } = await generateHtmlSlideFromOutline({
+              project,
+              outline,
+              slideIndex: idx,
+              currentHtml: (fromPage ? b.data.currentHtml : undefined) ?? project.htmlDeck?.html,
+              currentHeadCss: (fromPage ? b.data.currentHeadCss : undefined) ?? project.htmlDeck?.headCss,
+              signal,
+              onChunk,
+            });
+            return {
+              parsed,
+              model,
+              focusSlideIndex,
+              usage,
+              action: idx > 0 && idx >= (project.htmlDeck?.slideCount ?? 0) ? 'append' : 'generate',
+              changedPage: idx,
+              reply: `已完成第 ${idx + 1} / ${total} 页「${slideTitle}」。${notice ?? ''}`,
+              outlineNote: outline.slides[idx]?.notes?.trim(),
+            };
+          },
+        };
+      }),
+      openCanvasSse(id, reply),
+    );
   });
+
+  /** 重新接上正在跑的画布任务 */
+  app.get('/api/projects/:id/canvas/follow', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!isCanvasRunning(id)) return reply.code(404).send({ error: '当前没有正在进行的生成' });
+    followCanvasJob(id, openCanvasSse(id, reply));
+  });
+  app.get('/api/projects/:id/canvas/task', async (req, reply) => {
+    const p = Projects.get((req.params as { id: string }).id);
+    if (!p) return notFound(reply);
+    return { task: p.canvasTask, title: p.title, slideCount: p.htmlDeck?.slideCount ?? 0 };
+  });
+  app.post('/api/projects/:id/canvas/cancel', async (req) => ({ ok: true, cancelled: await cancelCanvasJob((req.params as { id: string }).id) }));
+  app.get('/api/canvas/tasks', async () => listCanvasTasks());
 
   /** AI 评审单页：前端上传本页截图，返回问题清单，不改稿 */
   app.post('/api/projects/:id/canvas/review', async (req, reply) => {

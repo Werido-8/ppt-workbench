@@ -37,7 +37,7 @@ export function followupImageBudget(prompt: string, mode: 'full' | 'append' | 'r
 
 /** 未配置生图模型时给用户的提示，避免悄悄退化成代码画图 */
 export const NO_IMAGE_MODEL_NOTICE =
-  '注意：尚未配置生图模型，本次没有 AI 配图，画面图形由代码绘制，质感有限。请到「模型与流程」编辑供应商，在模型列表中加入 gemini-nano-banana-3 后重新生成。';
+  '注意：尚未配置生图模型，本次没有 AI 配图，画面图形由代码绘制，质感有限。请到「模型与流程」编辑供应商，在模型列表中加入生图模型（Gemini 用 gemini-nano-banana-3，硅基流动用 Qwen/Qwen-Image）后重新生成。';
 
 export function wantsNoImages(text: string): boolean {
   return NO_IMAGE_RE.test(text);

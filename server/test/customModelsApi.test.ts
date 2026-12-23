@@ -240,4 +240,30 @@ describe('自定义模型供应商与页面级配置（无内置预设、生产�
     expect(pingGem.json().ok).toBe(true);
     expect(pingGem.json().reply).toBe('正常');
   });
+
+  it('转发地址只返回打码结果；原样传回沿用旧地址，填写新地址则覆盖', async () => {
+    const { loadModelConfig, maskBaseUrl } = await import('../src/llm');
+    const secret = 'a1b2c3d4'.repeat(6);
+    const full = `https://gemini-relay-123.asia-southeast1.run.app/${secret}/v1beta`;
+    const save = (baseUrl: string) =>
+      app.inject({ method: 'POST', url: '/api/models/providers', payload: { id: 'relay', type: 'gemini', baseUrl, apiKey: 'AIza-test-key', models: ['gemini-helium'] } });
+    const stored = () => loadModelConfig().providers.find((p) => p.id === 'relay')!.baseUrl;
+
+    const first = await save(full);
+    const masked = first.json().provider.baseUrl as string;
+    expect(masked).toBe('https://gemini-relay••••••/v1beta');
+    expect((await app.inject({ method: 'GET', url: '/api/config' })).body).not.toContain(secret);
+
+    expect((await save(masked)).statusCode).toBe(200);
+    expect(stored()).toBe(full);
+    expect((await save('https://gemini••••••/v1beta')).statusCode).toBe(400);
+    expect(stored()).toBe(full);
+    await save(`https://other.example.com/${secret}/v1beta`);
+    expect(stored()).toContain('other.example.com');
+
+    expect(maskBaseUrl('https://generativelanguage.googleapis.com/v1beta', 'gemini')).toBe('https://generativelanguage.googleapis.com/v1beta');
+    expect(maskBaseUrl('https://api.siliconflow.cn/v1', 'openai')).toBe('https://api.siliconflow.cn/v1');
+    expect(maskBaseUrl(`https://x.com/v1/${secret}`, 'openai')).not.toContain('a1b2');
+    await app.inject({ method: 'DELETE', url: '/api/models/providers/relay' });
+  });
 });

@@ -15,6 +15,7 @@ import { imageSize } from '../export/imageSize';
 import { formatFetchError, proxyFetch } from '../httpProxy';
 import { loadModelConfig, type LlmUsage, type ProviderConfig } from '../llm';
 import { buildGeminiUsage, type GeminiUsageMetadata } from '../llmPricing';
+import { isSiliconFlow, siliconFlowImage, siliconFlowMaxRefs, sniffImageMime } from './siliconflowImage';
 import type { StyleReferenceImage } from './templateStyle';
 
 export interface GeneratedImageAsset {
@@ -36,6 +37,9 @@ const GEMINI_IMAGE_PRIORITY = [
   'gemini-3.1-flash-lite-image',
 ];
 
+/** 能从文字生成图片的模型；-Edit 类必须带原图，不能用来配图 */
+const isTextToImage = (m: string) => /image|banana|dall-e|flux|kolors|stable-diffusion|sdxl|sensenova/i.test(m) && !/image-edit/i.test(m);
+
 function keyForProvider(p: ProviderConfig): string | null {
   if (p.noAuth) return '';
   if (p.apiKey?.trim()) return p.apiKey.trim();
@@ -43,7 +47,7 @@ function keyForProvider(p: ProviderConfig): string | null {
   return null;
 }
 
-/** Gemini 官方接口的同一个 Key 即可调用生图模型，模型列表里没勾选时默认使用它 */
+/** Gemini 官方接口的同一个 Key 即可调用生图模型，模型列表里没勾选时默认使用它；自定义网关不猜测，需用户选择 */
 const DEFAULT_GEMINI_IMAGE_MODEL = GEMINI_IMAGE_PRIORITY[0];
 const isOfficialGemini = (baseUrl: string) => /^https:\/\/generativelanguage\.googleapis\.com(?:\/|$)/i.test(baseUrl.trim());
 
@@ -76,7 +80,7 @@ export function resolveImageModel(opts: { configuredOnly?: boolean } = {}): { pr
     if (p.type !== 'openai') continue;
     const key = keyForProvider(p);
     if (key === null) continue;
-    const hit = p.models.find((m) => /gpt-image|dall-e|flux|kolors|stable-diffusion|sdxl|image/i.test(m));
+    const hit = p.models.find(isTextToImage);
     if (hit) return { provider: p, model: hit, key };
   }
 
@@ -91,13 +95,13 @@ export function resolveImageModel(opts: { configuredOnly?: boolean } = {}): { pr
   return null;
 }
 
-/** 设置页可选的配图模型：已勾选的生图模型，加上 Gemini 官方 Key 可直接使用的几款 */
+/** 设置页可选的配图模型：已勾选的生图模型，加上 Gemini 接口（含转发地址）常见的几款 */
 export function listImageModelOptions(): { ref: string; label: string }[] {
   const seen = new Map<string, string>();
   for (const p of loadModelConfig().providers) {
     if (p.type === 'anthropic' || keyForProvider(p) === null) continue;
-    const models = p.models.filter((m) => /image|banana|imagen|dall-e|flux|kolors|stable-diffusion|sdxl/i.test(m));
-    if (p.type === 'gemini' && isOfficialGemini(p.baseUrl)) models.push(...GEMINI_IMAGE_PRIORITY);
+    const models = p.models.filter(isTextToImage);
+    if (p.type === 'gemini') models.push(...GEMINI_IMAGE_PRIORITY);
     for (const m of models) seen.set(`${p.id}:${m}`, `${p.name || p.id} · ${m}`);
   }
   return [...seen].map(([ref, label]) => ({ ref, label }));
@@ -202,10 +206,11 @@ export async function generateProjectImage(opts: {
   const base = provider.baseUrl.replace(/\/+$/, '');
   const aspectRatio = opts.kind === 'icon' ? '1:1' : (opts.aspectRatio ?? pickAspectRatio(opts.width, opts.height));
   const refs = (opts.referenceImages ?? []).slice(0, 3);
+  const silicon = provider.type === 'openai' && isSiliconFlow(provider);
   const fullPrompt = buildVisualPrompt(opts.prompt, {
     theme: opts.theme,
     styleGuide: opts.styleGuide,
-    hasRefImages: refs.length > 0 && provider.type === 'gemini',
+    hasRefImages: refs.length > 0 && (provider.type === 'gemini' || (silicon && siliconFlowMaxRefs(model) > 0)),
     kind: opts.kind,
     palette: opts.palette,
     variationHint: opts.variationHint,
@@ -269,6 +274,9 @@ export async function generateProjectImage(opts: {
         }
         if (imgBuf) break;
       }
+    } else if (silicon) {
+      imgBuf = await siliconFlowImage({ provider, model, key, prompt: fullPrompt, aspectRatio, refs, signal: ctrl.signal });
+      mime = sniffImageMime(imgBuf) ?? mime;
     } else {
       const size = aspectRatio === '16:9' || aspectRatio === '21:9' ? '1536x1024' : aspectRatio === '3:4' ? '1024x1536' : '1024x1024';
       const res = await proxyFetch(`${base}/images/generations`, {

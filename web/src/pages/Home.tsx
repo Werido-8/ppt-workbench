@@ -13,6 +13,7 @@ import { Modal, confirmDialog, fmtTime, navigate, toast, toastError, useAsync, u
 import { PROMPT_PRESETS, findSlots, markEmptySlots, stripEmptySlots, type PromptPreset } from './promptPresets';
 import { consumeComposerFill, loadSavedPrompts, type SavedPrompt } from './promptStore';
 import { useGenTasks } from '../gen/genTaskStore';
+import { canvasTaskLabel, syncCanvasTasks, useCanvasTasks } from '../canvas/canvasTaskStore';
 import { ShareDialog } from '../canvas/ShareDialog';
 import { downloadProject } from '../projectDownload';
 import { DeckActionTray, DeckContextMenu, type DeckAction } from './DeckCardActions';
@@ -385,6 +386,18 @@ export function Home() {
     if (doneSignature) list.reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doneSignature]);
+  const canvasTasks = useCanvasTasks((s) => s.running);
+  const canvasFinished = useCanvasTasks((s) => s.finished);
+  const seenFinished = useRef(canvasFinished);
+  useEffect(() => {
+    void syncCanvasTasks();
+  }, []);
+  useEffect(() => {
+    if (canvasFinished === seenFinished.current) return;
+    seenFinished.current = canvasFinished;
+    list.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasFinished]);
   const { theme } = useTheme();
 
   // 空白演示弹窗
@@ -1747,15 +1760,26 @@ export function Home() {
                 : isBgDoneOutline
                   ? ['待确认大纲', 'brand']
                   : STATUS[p.status] ?? [p.status, ''];
+            const canvasTask = canvasTasks[p.id]?.task;
+            const isCanvas = p.isHtmlCanvas || !!canvasTask;
+            const canvasLabel = canvasTask
+              ? `${canvasTaskLabel(canvasTask)}…`
+              : p.slides > 0
+                ? '直出画布'
+                : p.canvasStatus === 'error'
+                  ? '生成失败，可重试'
+                  : p.canvasStatus === 'cancelled'
+                    ? '已停止，可重试'
+                    : '直出画布';
             const targetRoute = isRunning
               ? `/new/${p.id}`
-              : p.isHtmlCanvas
+              : isCanvas
                 ? `/canvas/${p.id}`
                 : p.status === 'generated' || isBgDoneDeck
                   ? `/p/${p.id}`
                   : `/new/${p.id}`;
             // 演示、分享、下载都需要已经有页面；在线分享目前只有画布项目支持
-            const hasPages = !isRunning && (p.isHtmlCanvas ? p.slides > 0 : p.status === 'generated' || isBgDoneDeck);
+            const hasPages = !isRunning && (isCanvas ? p.slides > 0 : p.status === 'generated' || isBgDoneDeck);
             const download = (format: 'pptx' | 'html') => {
               setDownloading((s) => new Set(s).add(p.id));
               void downloadProject(p, format).finally(() =>
@@ -1768,7 +1792,7 @@ export function Home() {
             };
             const busy = downloading.has(p.id);
             const actions: DeckAction[] = [
-              { key: 'edit', label: isRunning ? '查看进度' : '编辑', icon: 'edit', run: () => navigate(targetRoute) },
+              { key: 'edit', label: isRunning || canvasTask ? '查看进度' : '编辑', icon: 'edit', run: () => navigate(targetRoute) },
               ...(hasPages && p.isHtmlCanvas ? [{ key: 'share', label: '分享', icon: 'share' as const, run: () => setShareId(p.id) }] : []),
               ...(hasPages
                 ? [
@@ -1790,17 +1814,17 @@ export function Home() {
                 }}
               >
                 <div className="deck-cover-wrap">
-                  <ProjectCover project={p} index={idx} tplName={p.isHtmlCanvas ? 'AI 直出画布' : tplName} />
+                  <ProjectCover project={p} index={idx} tplName={isCanvas ? 'AI 直出画布' : tplName} />
                   <DeckActionTray actions={actions} />
                 </div>
                 <div className="deck-meta">
                   <div className="deck-meta-text">
                     <div className="deck-meta-name">{p.title}</div>
                     <div className="deck-meta-sub">
-                      {p.isHtmlCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
+                      {isCanvas ? 'AI 直出画布' : tplName} · 更新于 {fmtTime(p.updatedAt)}
                     </div>
                   </div>
-                  <span className={`tag ${p.isHtmlCanvas ? 'brand' : stTone}`}>{p.isHtmlCanvas ? '直出画布' : stLabel}</span>
+                  <span className={`tag ${isCanvas ? (canvasLabel.endsWith('可重试') ? 'warn' : 'brand') : stTone}`}>{isCanvas ? canvasLabel : stLabel}</span>
                 </div>
               </article>
             );

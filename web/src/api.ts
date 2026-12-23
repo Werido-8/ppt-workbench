@@ -101,6 +101,19 @@ export interface HtmlDeckState {
   updatedAt: string;
 }
 
+/** 画布生成任务：成功后清空，失败或停止时保留，用于展示原因和重试 */
+export interface CanvasTask {
+  kind: 'prompt' | 'outline';
+  status: 'running' | 'error' | 'cancelled';
+  userMsg: HtmlCanvasMessage;
+  target: { mode: 'full' } | { mode: 'append' | 'replace'; slideIndex: number };
+  fixPage?: number;
+  toEnd?: boolean;
+  total?: number;
+  error?: string;
+  startedAt: string;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -109,6 +122,7 @@ export interface Project {
   outline: Outline | null;
   deck: Deck | null;
   htmlDeck?: HtmlDeckState | null;
+  canvasTask?: CanvasTask | null;
   genLog: GenLogEntry[];
   templateId: string | null;
   pipelineId: string | null;
@@ -133,6 +147,7 @@ export interface ProjectSummary {
   templateId: string | null;
   slides: number;
   isHtmlCanvas?: boolean;
+  canvasStatus?: CanvasTask['status'] | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -185,7 +200,9 @@ export interface ProviderInfo {
   id: string;
   name: string;
   type: 'openai' | 'anthropic' | 'gemini';
+  /** 含访问密钥的地址只返回打码后的样子，此时 baseUrlMasked 为 true */
   baseUrl: string;
+  baseUrlMasked?: boolean;
   models: string[];
   apiKeyEnv: string | null;
   noAuth: boolean;
@@ -286,6 +303,11 @@ export interface StreamEvent {
   entry?: GenLogEntry;
   data?: unknown;
   message?: string;
+  /** 画布任务：start / snapshot 带任务信息，end 带最终状态 */
+  task?: CanvasTask;
+  status?: 'done' | 'error' | 'cancelled';
+  thought?: string;
+  chars?: number;
 }
 
 export async function stream(
@@ -429,16 +451,20 @@ export const api = {
   // ---------------- AI 直出 HTML 幻灯片画布 ----------------
   canvasGenerateStream: (
     id: string,
-    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; fixPage?: number; extraImageUrls?: string[]; extraFileNames?: string[] },
+    body: { prompt: string; currentHtml?: string; currentHeadCss?: string; currentSlide?: number; fixPage?: number; target?: CanvasTask['target']; extraImageUrls?: string[]; extraFileNames?: string[] },
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate`, onEvent, signal, 'POST', body),
   canvasGenerateSlideStream: (
     id: string,
-    body: { slideIndex: number; outline?: Outline; currentHtml?: string; currentHeadCss?: string },
+    body: { slideIndex: number; toEnd?: boolean; outline?: Outline; currentHtml?: string; currentHeadCss?: string },
     onEvent: (e: StreamEvent) => void,
     signal?: AbortSignal,
   ) => stream(`/api/projects/${id}/canvas/generate-slide`, onEvent, signal, 'POST', body),
+  canvasFollow: (id: string, onEvent: (e: StreamEvent) => void, signal?: AbortSignal) => stream(`/api/projects/${id}/canvas/follow`, onEvent, signal, 'GET'),
+  canvasTask: (id: string) => req<{ task: CanvasTask | null; title: string; slideCount: number }>('GET', `/api/projects/${id}/canvas/task`),
+  canvasCancel: (id: string) => req<{ ok: boolean; cancelled: boolean }>('POST', `/api/projects/${id}/canvas/cancel`, {}),
+  canvasTasks: () => req<{ projectId: string; title: string; task: CanvasTask }[]>('GET', '/api/canvas/tasks'),
   canvasReview: (id: string, body: { image: string; pageNumber: number; total: number; knownIssues?: string[]; elements?: { id: string; kind: string; text: string; box: number[] }[] }) =>
     req<{ review: SlideReview; model: string; usage?: LlmUsage }>('POST', `/api/projects/${id}/canvas/review`, body),
   canvasPatchElement: (

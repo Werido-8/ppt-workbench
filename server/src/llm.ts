@@ -121,6 +121,28 @@ function maskKey(raw: string): string {
   return `${s.slice(0, 4)}••••${s.slice(-4)}`;
 }
 
+/** 转发地址的路径里带着访问密钥，等同于密码：只给页面看开头和结尾。公开的官方地址原样返回 */
+export function maskBaseUrl(raw: string, type: ProviderConfig['type']): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return '••••••';
+  }
+  const secret = u.pathname.split('/').some((s) => s.length >= 16) || !!u.search || !!u.username || !!u.password;
+  const relay = type === 'gemini' && u.hostname !== 'generativelanguage.googleapis.com';
+  if (!secret && !relay) return raw;
+  const last = u.pathname.split('/').filter(Boolean).at(-1) ?? '';
+  return `${u.protocol}//${u.host.slice(0, 12)}••••••${last && last.length < 16 ? `/${last}` : ''}`;
+}
+
+/** 页面没改地址时会把打码后的地址原样传回，这里换回已保存的完整地址 */
+function resolveBaseUrl(input: string, existing?: ProviderConfig): string {
+  if (!input.includes('•')) return input;
+  if (existing && input.trim() === maskBaseUrl(existing.baseUrl, existing.type)) return existing.baseUrl;
+  throw new Error('请填写完整的 Base URL，或留空沿用原地址');
+}
+
 function keyFor(p: ProviderConfig): string | null {
   if (p.apiKey && p.apiKey.trim()) return p.apiKey.trim();
   if (p.apiKeyEnv) {
@@ -154,7 +176,8 @@ export function providerStatus() {
       id: p.id,
       name: p.name ?? p.id,
       type: p.type,
-      baseUrl: p.baseUrl,
+      baseUrl: maskBaseUrl(p.baseUrl, p.type),
+      baseUrlMasked: maskBaseUrl(p.baseUrl, p.type) !== p.baseUrl,
       models: p.models,
       apiKeyEnv: p.apiKeyEnv ?? null,
       noAuth: !!p.noAuth,
@@ -191,11 +214,10 @@ export function saveProvider(input: SaveProviderInput): ReturnType<typeof provid
   }
   const models = Array.from(new Set(input.models.map((m) => m.trim()).filter(Boolean)));
   if (!models.length) throw new Error('至少选择或填写一个模型 ID');
-  const baseUrl = input.baseUrl.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
-
   const idx = cfg.providers.findIndex((p) => p.id === id);
   const prev = idx >= 0 ? cfg.providers[idx] : undefined;
+  const baseUrl = resolveBaseUrl(input.baseUrl, prev).trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
 
   let nextApiKey: string | undefined = prev?.apiKey?.trim() || undefined;
   if (input.clearApiKey) nextApiKey = undefined;
@@ -851,10 +873,11 @@ export async function discoverModels(input: {
   apiKeyEnv?: string | null;
   noAuth?: boolean;
 }): Promise<DiscoveredModel[]> {
-  const base = input.type === 'openai' ? normalizeOpenAiBase(input.baseUrl) : input.baseUrl.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/.+/i.test(base)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
   const cfg = loadModelConfig();
   const existing = input.id ? cfg.providers.find((p) => p.id === input.id) : undefined;
+  const inputUrl = resolveBaseUrl(input.baseUrl, existing);
+  const base = input.type === 'openai' ? normalizeOpenAiBase(inputUrl) : inputUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(base)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
   const probe: ProviderConfig = {
     id: input.id || 'discover',
     type: input.type,
@@ -926,7 +949,7 @@ export function makeDraftClient(draft: {
   const p: ProviderConfig = {
     id: draft.id || 'draft',
     type: draft.type,
-    baseUrl: draft.baseUrl.trim(),
+    baseUrl: resolveBaseUrl(draft.baseUrl, existing).trim(),
     apiKey: draft.apiKey?.trim() || existing?.apiKey,
     apiKeyEnv: draft.apiKeyEnv?.trim() || existing?.apiKeyEnv,
     noAuth: draft.noAuth,

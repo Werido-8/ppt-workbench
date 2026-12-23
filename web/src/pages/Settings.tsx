@@ -50,7 +50,7 @@ const ENDPOINT_TEMPLATES: EndpointTemplate[] = [
     name: '硅基流动 SiliconFlow',
     type: 'openai',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    models: ['Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+    models: ['moonshotai/Kimi-K2.7-Code', 'deepseek-ai/DeepSeek-V4.1-Flash', 'Qwen/Qwen3.8-27B', 'Qwen/Qwen-Image'],
     jsonMode: true,
   },
   {
@@ -411,7 +411,9 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
   const [id, setId] = useState(initial?.id ?? '');
   const [name, setName] = useState(initial?.name ?? '');
   const [type, setType] = useState<'openai' | 'anthropic' | 'gemini'>(initial?.type ?? 'openai');
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
+  const [baseUrlInput, setBaseUrl] = useState(initial?.baseUrlMasked ? '' : (initial?.baseUrl ?? ''));
+  // 已隐藏的地址留空即沿用：传回打码后的样子，由服务端换回完整地址
+  const baseUrl = baseUrlInput.trim() || (initial?.baseUrlMasked ? initial.baseUrl : '');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
@@ -650,14 +652,17 @@ function ProviderModal({ initial, onClose, onSaved }: { initial: ProviderInfo | 
         <label><Icon name="compass" size={13} />Base URL</label>
         <input
           className="input mono"
+          autoComplete="off"
           placeholder={
-            type === 'gemini'
+            initial?.baseUrlMasked
+              ? `留空保持原地址（${initial.baseUrl}）`
+              : type === 'gemini'
               ? 'https://generativelanguage.googleapis.com/v1beta'
               : type === 'anthropic'
                 ? 'https://api.anthropic.com'
                 : 'https://api.siliconflow.cn/v1'
           }
-          value={baseUrl}
+          value={baseUrlInput}
           onChange={(e) => { setBaseUrl(e.target.value); setErr(''); }}
         />
       </div>
