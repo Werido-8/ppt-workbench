@@ -163,6 +163,7 @@ export interface SkillInfo {
   mode: 'instructions' | 'checker';
   stages: string[];
   description: string;
+  canvas?: Partial<Record<'outline' | 'draw' | 'revise', string>>;
 }
 
 export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
@@ -209,8 +210,10 @@ export interface AppConfig {
   providers: ProviderInfo[];
   routing: Record<string, string>;
   reasoningEffort: ReasoningEffort;
+  efforts?: Record<string, ReasoningEffort>;
   activeModel: string | null;
   imageModel?: string | null;
+  imageModels?: { ref: string; label: string }[];
   libreoffice: boolean;
   maxUploadMb: number;
   stages: Record<string, string>;
@@ -272,7 +275,7 @@ async function upload<T>(url: string, files: File[], fields: Record<string, stri
 export interface StreamEvent {
   type: string;
   stage?: string;
-  kind?: 'thought' | 'text';
+  kind?: 'thought' | 'text' | 'status';
   text?: string;
   reset?: boolean;
   entry?: GenLogEntry;
@@ -318,8 +321,8 @@ export const api = {
   config: () => req<AppConfig>('GET', '/api/config'),
   saveProvider: (p: SaveProviderInput) => req<{ ok: boolean; provider: ProviderInfo; activeModel: string | null; routing: Record<string, string> }>('POST', '/api/models/providers', p),
   deleteProvider: (id: string) => req<{ ok: boolean; activeModel: string | null; routing: Record<string, string> }>('DELETE', `/api/models/providers/${encodeURIComponent(id)}`),
-  saveRouting: (routing: Record<string, string | null>, reasoningEffort?: ReasoningEffort) =>
-    req<{ ok: boolean; routing: Record<string, string>; reasoningEffort: ReasoningEffort; activeModel: string | null }>('PUT', '/api/models/routing', { routing, reasoningEffort }),
+  saveRouting: (routing: Record<string, string | null>, reasoningEffort?: ReasoningEffort, efforts?: Record<string, ReasoningEffort>) =>
+    req<{ ok: boolean; routing: Record<string, string>; reasoningEffort: ReasoningEffort; activeModel: string | null }>('PUT', '/api/models/routing', { routing, reasoningEffort, efforts }),
   testModel: (ref: string) => req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { ref }),
   testModelDraft: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean; model: string; jsonMode?: boolean; reasoningEffort?: ReasoningEffort }) =>
     req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { draft }),

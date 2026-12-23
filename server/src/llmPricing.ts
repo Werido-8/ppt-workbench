@@ -183,6 +183,30 @@ export function buildGeminiUsage(model: string, meta: GeminiUsageMetadata | null
   };
 }
 
+/**
+ * 合并同一次操作中的多笔用量（如 1 次文本排版 + N 张配图）。
+ * 任一笔未收录单价时总价记为 null，避免把部分费用当成总费用展示。
+ */
+export function mergeUsages(parts: (LlmUsage | null | undefined)[]): LlmUsage | undefined {
+  const list = parts.filter((u): u is LlmUsage => !!u);
+  if (list.length <= 1) return list[0];
+  const sum = (pick: (u: LlmUsage) => number) => list.reduce((acc, u) => acc + pick(u), 0);
+  const counts = new Map<string, number>();
+  for (const u of list) counts.set(u.model, (counts.get(u.model) ?? 0) + 1);
+  const priced = list.every((u) => u.estimatedCostUsd !== null);
+  return {
+    model: [...counts].map(([m, n]) => (n > 1 ? `${m} ×${n}` : m)).join(' + '),
+    promptTokens: sum((u) => u.promptTokens),
+    cachedTokens: sum((u) => u.cachedTokens),
+    textOutputTokens: sum((u) => u.textOutputTokens),
+    imageOutputTokens: sum((u) => u.imageOutputTokens),
+    thoughtTokens: sum((u) => u.thoughtTokens),
+    totalTokens: sum((u) => u.totalTokens),
+    estimatedCostUsd: priced ? Math.round(sum((u) => u.estimatedCostUsd ?? 0) * 1_000_000) / 1_000_000 : null,
+    pricingMatched: priced,
+  };
+}
+
 export function buildOpenAiUsage(model: string, usage: OpenAiUsagePayload | null | undefined, now: Date = new Date()): LlmUsage | null {
   if (!usage) return null;
   const promptTokens = Number(usage.prompt_tokens) || 0;

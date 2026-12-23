@@ -42,8 +42,11 @@ export interface ProviderConfig {
 
 export interface ModelConfig {
   providers: ProviderConfig[];
-  routing: Partial<Record<Task, string>>; // "providerId:model"
+  routing: Partial<Record<Task | 'image', string>>; // "providerId:model"；image 另可取 'off'（关闭自动配图）
+  /** 主力模型的推理能力，也是其他环节的默认值 */
   reasoningEffort?: ReasoningEffort;
+  /** 按环节单独指定推理能力，未设置时跟随 reasoningEffort */
+  efforts?: Partial<Record<Task, ReasoningEffort>>;
 }
 
 export interface ImagePart {
@@ -66,6 +69,8 @@ export interface ChatOpts {
   signal?: AbortSignal;
   onChunk?: (delta: string, kind: 'thought' | 'text', reset?: boolean) => void;
   onUsage?: (usage: LlmUsage) => void;
+  /** 输出因达到 token 上限被截断时回调（正文不完整） */
+  onTruncated?: () => void;
 }
 
 export interface LlmClient {
@@ -96,6 +101,7 @@ export function loadModelConfig(): ModelConfig {
         providers: Array.isArray(raw.providers) ? raw.providers : [],
         routing: raw.routing && typeof raw.routing === 'object' ? raw.routing : {},
         reasoningEffort: raw.reasoningEffort ?? 'auto',
+        efforts: raw.efforts && typeof raw.efforts === 'object' ? raw.efforts : {},
       },
     };
   }
@@ -125,8 +131,12 @@ function keyFor(p: ProviderConfig): string | null {
   return null;
 }
 
-export function getRouting(): Partial<Record<Task, string>> {
+export function getRouting(): ModelConfig['routing'] {
   return { ...loadModelConfig().routing };
+}
+
+export function getEfforts(): Partial<Record<Task, ReasoningEffort>> {
+  return { ...loadModelConfig().efforts };
 }
 
 export function getReasoningEffort(): ReasoningEffort {
@@ -243,11 +253,12 @@ export function deleteProvider(id: string): boolean {
 const VALID_EFFORTS = new Set<ReasoningEffort>(['auto', 'none', 'low', 'medium', 'high']);
 
 export function saveRouting(
-  routing: Partial<Record<Task | 'reasoning', string | null>>,
+  routing: Partial<Record<Task | 'image' | 'reasoning', string | null>>,
   reasoningEffort?: ReasoningEffort,
-): { routing: Partial<Record<Task, string>>; reasoningEffort: ReasoningEffort } {
+  efforts?: Partial<Record<string, ReasoningEffort>>,
+): { routing: ModelConfig['routing']; reasoningEffort: ReasoningEffort; efforts: Partial<Record<Task, ReasoningEffort>> } {
   const cfg = structuredClone(loadModelConfig());
-  const next: Partial<Record<Task, string>> = {};
+  const next: ModelConfig['routing'] = {};
   for (const [k, v] of Object.entries(routing)) {
     if (k === 'reasoning') {
       if (typeof v === 'string' && VALID_EFFORTS.has(v as ReasoningEffort)) {
@@ -260,9 +271,13 @@ export function saveRouting(
   if (reasoningEffort && VALID_EFFORTS.has(reasoningEffort)) {
     cfg.reasoningEffort = reasoningEffort;
   }
+  if (efforts) {
+    // auto 表示跟随主力模型，不落盘
+    cfg.efforts = Object.fromEntries(Object.entries(efforts).filter(([, v]) => v && v !== 'auto' && VALID_EFFORTS.has(v)));
+  }
   cfg.routing = next;
   saveModelConfig(cfg);
-  return { routing: { ...cfg.routing }, reasoningEffort: cfg.reasoningEffort ?? 'auto' };
+  return { routing: { ...cfg.routing }, reasoningEffort: cfg.reasoningEffort ?? 'auto', efforts: { ...cfg.efforts } };
 }
 
 async function netFetch(url: string, init: RequestInit): Promise<Response> {
@@ -424,11 +439,11 @@ function normalizeOpenAiBase(raw: string): string {
   return trimmed;
 }
 
-function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?: ReasoningEffort): LlmClient {
+function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?: ReasoningEffort, taskEffort?: ReasoningEffort): LlmClient {
   const label = `${p.id}:${model}`;
   const timeout = p.timeoutMs ?? 120_000;
   const base = p.type === 'openai' ? normalizeOpenAiBase(p.baseUrl) : p.baseUrl.replace(/\/+$/, '');
-  const effort = resolveEffort(p, globalEffort);
+  const effort = taskEffort && taskEffort !== 'auto' ? taskEffort : resolveEffort(p, globalEffort);
 
   const runOnce = async (messages: ChatMessage[], o: ChatOpts): Promise<string> => {
     const callEffort = o.reasoningEffort ?? effort;
@@ -498,6 +513,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
             if (!outText.trim() && finishReason === 'MAX_TOKENS') {
               throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
             }
+            if (finishReason === 'MAX_TOKENS') o.onTruncated?.();
             return outText;
           }
           if (!res.ok && res.status !== 404 && res.status !== 400) {
@@ -517,6 +533,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
             if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
               throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文');
             }
+            if (cand?.finishReason === 'MAX_TOKENS') o.onTruncated?.();
             return parsed.text;
           }
         } finally {
@@ -538,6 +555,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
         throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
       }
+      if (cand?.finishReason === 'MAX_TOKENS') o.onTruncated?.();
       return parsed.text;
     }
 
@@ -579,7 +597,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
                     type?: string;
                     message?: { usage?: AnthropicUsagePayload };
                     usage?: AnthropicUsagePayload;
-                    delta?: { type?: string; text?: string; thinking?: string };
+                    delta?: { type?: string; text?: string; thinking?: string; stop_reason?: string };
                   };
                   if (ev.type === 'message_start' && ev.message?.usage) {
                     if (ev.message.usage.input_tokens) anthUsage.input_tokens = ev.message.usage.input_tokens;
@@ -588,6 +606,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
                   if (ev.type === 'message_delta' && ev.usage?.output_tokens) {
                     anthUsage.output_tokens = ev.usage.output_tokens;
                   }
+                  if (ev.type === 'message_delta' && ev.delta?.stop_reason === 'max_tokens') o.onTruncated?.();
                   if (ev.type === 'content_block_delta' && ev.delta) {
                     if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) o.onChunk?.(ev.delta.thinking, 'thought');
                     else if (ev.delta.type === 'text_delta' && ev.delta.text) {
@@ -612,7 +631,9 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           const data = (await res.json()) as {
             content?: { type: string; text?: string; thinking?: string }[];
             usage?: AnthropicUsagePayload;
+            stop_reason?: string;
           };
+          if (data.stop_reason === 'max_tokens') o.onTruncated?.();
           const builtUsage = buildAnthropicUsage(model, data.usage);
           if (builtUsage) o.onUsage?.(builtUsage);
           let outText = '';
@@ -637,12 +658,13 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       );
       const builtUsage = buildAnthropicUsage(model, data?.usage as AnthropicUsagePayload | undefined);
       if (builtUsage) o.onUsage?.(builtUsage);
+      if (data?.stop_reason === 'max_tokens') o.onTruncated?.();
       return (data.content ?? []).filter((c: { type: string }) => c.type === 'text').map((c: { text: string }) => c.text).join('');
     }
 
     const baseMax = o.maxTokens ?? 8000;
     const isOpenAiReasoningModel = /(?:^|\/)(?:o1|o3|o4|gpt-5)(?:[-_.]|$)/i.test(model);
-    const explicitProviderEffort = Boolean(p.reasoningEffort && p.reasoningEffort !== 'auto');
+    const explicitProviderEffort = Boolean((taskEffort && taskEffort !== 'auto') || (p.reasoningEffort && p.reasoningEffort !== 'auto'));
     const shouldSendReasoningEffort =
       callEffort !== 'auto' && callEffort !== 'none' && (isOpenAiReasoningModel || explicitProviderEffort);
     // 仅对明确支持高推理的 OpenAI 推理模型在长输出场景抬高 max_tokens；硅基流动等兼容接口常限 4096/8192，避免测试或常规调用 400
@@ -699,10 +721,11 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
             (rawData) => {
               try {
                 const chunk = JSON.parse(rawData) as {
-                  choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[];
+                  choices?: { finish_reason?: string | null; delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[];
                   usage?: OpenAiUsagePayload;
                 };
                 if (chunk.usage) lastOaiUsage = chunk.usage;
+                if (chunk.choices?.[0]?.finish_reason === 'length') o.onTruncated?.();
                 const d = chunk.choices?.[0]?.delta;
                 const r = d?.reasoning_content || d?.reasoning;
                 if (r) o.onChunk?.(r, 'thought');
@@ -725,11 +748,12 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           throw new Error(`模型接口返回 ${res.status}: ${t.slice(0, 300)}`);
         }
         const data = (await res.json()) as {
-          choices?: { message?: { content?: string; reasoning_content?: string } }[];
+          choices?: { finish_reason?: string | null; message?: { content?: string; reasoning_content?: string } }[];
           usage?: OpenAiUsagePayload;
         };
         const builtUsage = buildOpenAiUsage(model, data.usage);
         if (builtUsage) o.onUsage?.(builtUsage);
+        if (data.choices?.[0]?.finish_reason === 'length') o.onTruncated?.();
         const msg = data.choices?.[0]?.message;
         if (msg?.reasoning_content) o.onChunk?.(msg.reasoning_content, 'thought');
         if (msg?.content) o.onChunk?.(msg.content, 'text');
@@ -739,7 +763,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         o.signal?.removeEventListener('abort', onAbort);
       }
     }
-    let data: { choices?: { message?: { content?: string; reasoning_content?: string } }[]; usage?: OpenAiUsagePayload };
+    let data: { choices?: { finish_reason?: string | null; message?: { content?: string; reasoning_content?: string } }[]; usage?: OpenAiUsagePayload };
     try {
       data = await fetchJson(
         `${base}/chat/completions`,
@@ -762,6 +786,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
     }
     const builtUsage = buildOpenAiUsage(model, data?.usage as OpenAiUsagePayload | undefined);
     if (builtUsage) o.onUsage?.(builtUsage);
+    if (data.choices?.[0]?.finish_reason === 'length') o.onTruncated?.();
     const msg = data.choices?.[0]?.message;
     return msg?.content || msg?.reasoning_content || '';
   };
@@ -794,7 +819,7 @@ export function getLlm(task: Task = 'default'): LlmClient | null {
     if (!p) continue;
     const key = keyFor(p);
     if (key === null) continue;
-    return makeClient(p, model || p.models[0], key, globalEffort);
+    return makeClient(p, model || p.models[0], key, globalEffort, cfg.efforts?.[task]);
   }
   for (const p of cfg.providers) {
     const key = keyFor(p);

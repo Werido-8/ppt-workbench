@@ -7,7 +7,7 @@
  * - 右侧三合一专业面板：AI 对话（完整多轮记录 + 贴图输入） | 属性（实时 DOM 样式/取色/3图替换） | 流水线（V1/V2 版本回退）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Outline } from '@pptw/core';
+import { detectCanvasIntent, type Outline } from '@pptw/core';
 import {
   api,
   type HtmlCanvasMessage,
@@ -29,6 +29,7 @@ import {
   type HtmlSelectedStyle,
 } from '../canvas/iframeShell';
 import { attachIframeRuntime, type IframeRuntimeController } from '../canvas/iframeRuntime';
+import type { SlideIssue } from '../canvas/slideAudit';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
 
 interface SelectedElState {
@@ -288,6 +289,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
   >(null);
   const [streamThought, setStreamThought] = useState('');
   const [streamChars, setStreamChars] = useState(0);
+  const [streamStatus, setStreamStatus] = useState('');
+  const [slideIssues, setSlideIssues] = useState<SlideIssue[]>([]);
   const [showThought, setShowThought] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const thoughtBoxRef = useRef<HTMLPreElement>(null);
@@ -455,6 +458,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setSelected(null);
       setStreamThought('');
       setStreamChars(0);
+      setStreamStatus('');
       setShowThought(false);
 
       const localMsgId = `m-local-${Date.now()}`;
@@ -494,6 +498,8 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 setStreamThought((prev) => (prev + ev.text).slice(-8000));
               } else if (ev.kind === 'text' && ev.text) {
                 setStreamChars((c) => c + ev.text!.length);
+              } else if (ev.kind === 'status' && ev.text) {
+                setStreamStatus(ev.text);
               }
             } else if (ev.type === 'result' && ev.data) {
               completed = true;
@@ -575,6 +581,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
       setSelected(null);
       setStreamThought('');
       setStreamChars(0);
+      setStreamStatus('');
       setShowThought(false);
 
       const slideTitle = outlineObj.slides[slideIdx]?.title || `第 ${slideIdx + 1} 页`;
@@ -602,6 +609,7 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
             if (ev.type === 'chunk') {
               if (ev.kind === 'thought' && ev.text) setStreamThought((prev) => (prev + ev.text).slice(-8000));
               else if (ev.kind === 'text' && ev.text) setStreamChars((c) => c + ev.text!.length);
+              else if (ev.kind === 'status' && ev.text) setStreamStatus(ev.text);
             } else if (ev.type === 'result' && ev.data) {
               ok = true;
               const res = ev.data as HtmlDeckState;
@@ -954,6 +962,20 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     };
   }, []);
 
+  // 渲染稳定后做一次几何自检（纯本地测量，不调用模型）；生成与演示期间不检查
+  useEffect(() => {
+    setSlideIssues([]);
+    if (!html || generating || fullscreen) return;
+    const timer = window.setTimeout(() => {
+      try {
+        setSlideIssues(runtimeRef.current?.auditCurrentSlide() ?? []);
+      } catch {
+        /* 自检失败不影响编辑 */
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [html, currentSlide, docEpoch, generating, fullscreen]);
+
   const iframeSrcDoc = useMemo(() => {
     if (!docHtmlRef.current.html) return '';
     return buildScriptlessIframeDoc(docHtmlRef.current.headCss, {
@@ -1280,6 +1302,14 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     requestAnimationFrame(() => chatTextareaRef.current?.focus());
   };
 
+  const handleFixSlideIssues = () => {
+    if (!slideIssues.length) return;
+    setRightTab('ai');
+    setChatScope('replace');
+    setChatInput(`第 ${currentSlide + 1} 页重新排版，保留核心信息，并解决以下问题：${slideIssues.map((x) => x.fix).join('；')}`);
+    requestAnimationFrame(() => chatTextareaRef.current?.focus());
+  };
+
   const handleTriggerAppendSlide = () => {
     setRightTab('ai');
     setChatScope('append');
@@ -1441,11 +1471,11 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     // 根据选定作用域自动补齐清晰意图前缀（不加任何样式约束）
     let effectivePrompt = rawText || '请结合我新上传的图片与参考资料，更新或补充当前幻灯片内容';
     if (chatScope === 'replace' && !/第\s*\d+\s*页|第[一二三四五六七八九十]+页/.test(effectivePrompt)) {
-      effectivePrompt = `第 ${currentSlide + 1} 页重新生成：${effectivePrompt}`;
+      effectivePrompt = `第 ${currentSlide + 1} 页：${effectivePrompt}`;
     } else if (chatScope === 'append' && !/追加|继续生成|新增|下一页|第\s*\d+\s*页/.test(effectivePrompt)) {
       effectivePrompt = `继续生成第 ${slideCount + 1} 页：${effectivePrompt}`;
-    } else if (chatScope === 'full' && !/重做整份|重新生成整份/.test(effectivePrompt)) {
-      effectivePrompt = `重新生成整份幻灯片：${effectivePrompt}`;
+    } else if (chatScope === 'full' && slideCount > 0) {
+      effectivePrompt = `所有页面统一修改：${effectivePrompt}`;
     }
 
     let extraImageUrls: string[] = [];
@@ -1469,29 +1499,15 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
     if (!overridePrompt) setChatInput('');
     setChatFiles([]);
 
-    // 预判本次生成目标页（与后端 detectCanvasIntent 保持完全一致，支持中文数字页码与换背景等指令），确保生成期间可随时切换查看其他页
+    // 与服务端共用同一份意图识别，确保生成期间可随时切换查看其他页
     const existingLen = slideHtmlList.length;
-    const cnNum: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-    let target: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' } = { mode: 'full' };
-    if (existingLen > 0 && !/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(effectivePrompt)) {
-      const mPage = effectivePrompt.match(/第\s*(\d+|[一二两三四五六七八九十])\s*页/);
-      let pNum: number | null = mPage ? (/^\d+$/.test(mPage[1]) ? parseInt(mPage[1], 10) : (cnNum[mPage[1]] ?? null)) : null;
-      if (!pNum && /封面|首页|第一张/.test(effectivePrompt)) pNum = 1;
-      if (!pNum && /本页|当前页|这一页|这页/.test(effectivePrompt)) pNum = currentSlide + 1;
-
-      const isBgSwap = /(?:背景图|底图|背景).*(?:换|改|重|生|新|替换|更新)|(?:换|更换|替换|重新生成|重画).*(?:背景图|底图|背景)/i.test(effectivePrompt);
-      if (
-        chatScope === 'append' ||
-        (pNum && pNum > existingLen) ||
-        /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(effectivePrompt)
-      ) {
-        target = { mode: 'append', slideIndex: existingLen };
-      } else if (pNum && pNum >= 1 && pNum <= existingLen) {
-        target = { mode: 'replace', slideIndex: pNum - 1 };
-      } else if (chatScope === 'replace' || isBgSwap) {
-        target = { mode: 'replace', slideIndex: Math.max(0, Math.min(existingLen - 1, currentSlide)) };
-      }
-    }
+    const intent = detectCanvasIntent(effectivePrompt, existingLen, currentSlide);
+    const target: { mode: 'append' | 'replace'; slideIndex: number } | { mode: 'full' } =
+      intent.mode === 'append'
+        ? { mode: 'append', slideIndex: existingLen }
+        : intent.mode === 'full' || intent.mode === 'deck'
+          ? { mode: 'full' }
+          : { mode: 'replace', slideIndex: intent.pageNumber - 1 };
 
     await runGenerate(effectivePrompt, {
       currentHtml: html || undefined,
@@ -2306,7 +2322,9 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   </div>
                   <div className="hc-loader-pill">
                     <span>
-                      {streamChars > 0
+                      {streamStatus
+                        ? streamStatus
+                        : streamChars > 0
                         ? '正在雕琢幻灯片视觉与布局…'
                         : streamThought
                           ? '正在构思画面结构与细节…'
@@ -2501,6 +2519,17 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                 </button>
               </div>
               <div className="hc-st-right">
+                {slideIssues.length > 0 ? (
+                  <button
+                    type="button"
+                    className="hc-st-pill hc-st-issue"
+                    onClick={handleFixSlideIssues}
+                    title={`${slideIssues.map((x) => `· ${x.label}`).join('\n')}\n点击后自动填好修复指令，确认后再发送`}
+                  >
+                    {slideIssues[0].label}
+                    {slideIssues.length > 1 ? ` 等 ${slideIssues.length} 项` : ''}
+                  </button>
+                ) : null}
                 <button type="button" className={`hc-st-pill ${notesOpen ? 'active' : ''}`} onClick={toggleNotes}>
                   <Icon name="fileText" size={12} />
                   备注{curNote.trim() ? ` (${curNote.trim().length}字)` : ''}
@@ -2551,9 +2580,9 @@ export function HtmlCanvas({ projectId }: { projectId: string }) {
                   {(
                     [
                       ['auto', '智能识别'],
-                      ['replace', `重绘第${currentSlide + 1}页`],
+                      ['replace', `改第${currentSlide + 1}页`],
                       ['append', '追加新页'],
-                      ['full', '整份重做'],
+                      ['full', '修改整套'],
                     ] as const
                   ).map(([k, label]) => (
                     <button

@@ -7,7 +7,7 @@ import type { Deck, EditScope, Outline } from '@pptw/core';
 import { buildDeckFromOutline, checkDeck, newId, validateDeck } from '@pptw/core';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
 import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
-import { deleteProvider, discoverModels, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
+import { deleteProvider, discoverModels, getEfforts, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting } from './llm';
 import {
   copyProjectAssetsToTemplate, deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
@@ -23,7 +23,7 @@ import { renderScenarioPrompt } from './gen/prompts';
 import { applyTemplateOps, proposeEdit } from './ai/edit';
 import { checkDeckWithAi } from './ai/checkAi';
 import { chatOutline } from './ai/outlineChat';
-import { generateProjectImage, generateProjectImageVariants, resolveImageModel } from './gen/imageGen';
+import { generateProjectImage, generateProjectImageVariants, listImageModelOptions, resolveImageModel } from './gen/imageGen';
 import { buildCustomVisualDNA, extractTemplateVisualDNA } from './gen/templateStyle';
 import {
   buildHtmlDeckState,
@@ -85,6 +85,15 @@ function sse(reply: FastifyReply) {
   return (data: unknown) => reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
+/** 生图等静默阶段每 15 秒发一次 SSE 注释行，防止反向代理因空闲断开；返回停止函数 */
+function startSseHeartbeat(raw: FastifyReply['raw']): () => void {
+  const timer = setInterval(() => {
+    if (!raw.writableEnded) raw.write(': ping\n\n');
+  }, 15_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 function notFound(reply: FastifyReply, what = '项目') {
   return reply.code(404).send({ error: `${what}不存在` });
 }
@@ -99,6 +108,8 @@ export async function registerRoutes(app: FastifyInstance) {
       providers: providerStatus(),
       routing: getRouting(),
       reasoningEffort: getReasoningEffort(),
+      efforts: getEfforts(),
+      imageModels: listImageModelOptions(),
       activeModel: llm?.label ?? null,
       imageModel: imgM ? `${imgM.provider.id}:${imgM.model}` : null,
       libreoffice: await isLibreOfficeAvailable(),
@@ -143,11 +154,12 @@ export async function registerRoutes(app: FastifyInstance) {
     const Body = z.object({
       routing: z.record(z.string(), z.string().nullable()),
       reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).optional(),
+      efforts: z.record(z.enum(['outline', 'edit', 'review']), z.enum(['auto', 'none', 'low', 'medium', 'high'])).optional(),
     });
     const parsed = Body.parse(req.body);
-    const saved = saveRouting(parsed.routing, parsed.reasoningEffort);
+    const saved = saveRouting(parsed.routing, parsed.reasoningEffort, parsed.efforts);
     const llm = getLlm('default');
-    return { ok: true, routing: saved.routing, reasoningEffort: saved.reasoningEffort, activeModel: llm?.label ?? null };
+    return { ok: true, routing: saved.routing, reasoningEffort: saved.reasoningEffort, efforts: saved.efforts, activeModel: llm?.label ?? null };
   });
 
   app.post('/api/models/test', async (req, reply) => {
@@ -1135,6 +1147,7 @@ export async function registerRoutes(app: FastifyInstance) {
       if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
     };
     const ac = new AbortController();
+    const stopHeartbeat = startSseHeartbeat(reply.raw);
     // 注意：Node 20+ 中 req.raw 在请求体读取完毕后即会触发 close，必须监听 reply.raw 的 close 来判断客户端真实断连
     reply.raw.on('close', () => {
       if (!reply.raw.writableEnded) ac.abort();
@@ -1151,7 +1164,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
     try {
       send({ type: 'start' });
-      const { parsed, model, action, focusSlideIndex, replacedPage, usage } = await generateHtmlCanvasSlides({
+      const { parsed, model, action, focusSlideIndex, replacedPage, notice, usage } = await generateHtmlCanvasSlides({
         project: p,
         prompt: b.data.prompt,
         currentHtml: b.data.currentHtml,
@@ -1164,13 +1177,14 @@ export async function registerRoutes(app: FastifyInstance) {
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
       });
 
-      const assistantReply = replacedPage
-        ? `已为你重新生成第 ${replacedPage} 页（当前共 ${parsed.slideCount} 页）。`
+      const baseReply = replacedPage
+        ? `已为你更新第 ${replacedPage} 页（当前共 ${parsed.slideCount} 页）。`
         : action === 'append'
           ? `已为你追加新页面，当前共 ${parsed.slideCount} 页。`
           : b.data.currentHtml
             ? `已根据你的要求更新幻灯片（共 ${parsed.slideCount} 页）。`
             : `已为你生成 ${parsed.slideCount} 页演示幻灯片「${parsed.title}」。`;
+      const assistantReply = notice ? `${baseReply}${notice}` : baseReply;
 
       const nextHtmlDeck = buildHtmlDeckState(p.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
       Projects.update(id, {
@@ -1184,6 +1198,7 @@ export async function registerRoutes(app: FastifyInstance) {
         send({ type: 'error', message: (e as Error).message || '生成失败' });
       }
     } finally {
+      stopHeartbeat();
       if (!reply.raw.writableEnded) reply.raw.end();
     }
   });
@@ -1221,6 +1236,7 @@ export async function registerRoutes(app: FastifyInstance) {
       if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
     };
     const ac = new AbortController();
+    const stopHeartbeat = startSseHeartbeat(reply.raw);
     reply.raw.on('close', () => {
       if (!reply.raw.writableEnded) ac.abort();
     });
@@ -1237,7 +1253,7 @@ export async function registerRoutes(app: FastifyInstance) {
     try {
       send({ type: 'start', slideIndex: b.data.slideIndex });
       const latestProj = Projects.get(id) ?? p;
-      const { parsed, model, focusSlideIndex, usage } = await generateHtmlSlideFromOutline({
+      const { parsed, model, focusSlideIndex, notice, usage } = await generateHtmlSlideFromOutline({
         project: latestProj,
         outline,
         slideIndex: b.data.slideIndex,
@@ -1247,7 +1263,7 @@ export async function registerRoutes(app: FastifyInstance) {
         onChunk: (chunk) => send({ type: 'chunk', kind: chunk.kind, text: chunk.text }),
       });
 
-      const assistantReply = `已完成第 ${pageNum} / ${outline.slides.length} 页「${slideTitle}」。`;
+      const assistantReply = `已完成第 ${pageNum} / ${outline.slides.length} 页「${slideTitle}」。${notice ?? ''}`;
       const action = b.data.slideIndex > 0 && b.data.slideIndex >= (latestProj.htmlDeck?.slideCount ?? 0) ? 'append' : 'generate';
       const nextHtmlDeck = buildHtmlDeckState(latestProj.htmlDeck, parsed, model, userMsg, assistantReply, action, usage);
       // 同步本页大纲里的演讲备注（若用户尚未手写）
@@ -1270,6 +1286,7 @@ export async function registerRoutes(app: FastifyInstance) {
         send({ type: 'error', message: (e as Error).message || '单页生成失败' });
       }
     } finally {
+      stopHeartbeat();
       if (!reply.raw.writableEnded) reply.raw.end();
     }
   });

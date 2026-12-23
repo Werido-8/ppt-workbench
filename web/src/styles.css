@@ -5816,6 +5816,11 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
   background: var(--accent-soft);
   color: var(--accent);
 }
+.hc-st-issue,
+.hc-st-issue:hover {
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  color: #b45309;
+}
 .hc-st-zoom {
   min-width: 34px;
   text-align: center;

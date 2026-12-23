@@ -562,7 +562,8 @@ export async function designDeckWithAi(
 
   const total = outline.slides.length;
   const refsText = opts.refs.map((r) => `【${r.name}】${r.text.slice(0, 1200)}`).join('\n');
-  const hasImageModel = !!resolveImageModel();
+  // 经典矢量流程保持原行为：只在用户明确配置了生图模型时才自动配图
+  const hasImageModel = !!resolveImageModel({ configuredOnly: true });
   const maxAutoImages = opts.maxAutoImages ?? 4;
 
   // 若无可用 LLM，直接用确定性版式引擎兜底

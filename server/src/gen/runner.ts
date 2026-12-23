@@ -7,7 +7,7 @@ import type { Deck, Issue, Outline, SlideContent, Template } from '@pptw/core';
 import { LAYOUT_IDS, applyPatch, buildDeckFromOutline, checkDeck, fitFontSize } from '@pptw/core';
 import type { Brief, GenLogEntry } from '../db';
 import { chatJson, getLlm, type LlmClient } from '../llm';
-import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage } from '../registry';
+import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage, canvasSkillBlock } from '../registry';
 import { briefText, CONTENT_RULES, LAYOUT_GUIDE, resolveTargetPageCount, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
 import { offlineBrief, offlineOutline, offlineRefSummary, offlineStyle } from './offline';
 import { fillNativeDeck, formatNativeCatalog } from './nativeFill';
@@ -63,6 +63,8 @@ const SlideContentSchema: z.ZodType<SlideContent> = z.object({
   table: z.array(z.array(z.coerce.string())).optional().nullable().transform((v) => v ?? undefined),
   image: z.object({ src: z.string().optional(), caption: z.string().optional() }).optional().nullable().transform((v) => v ?? undefined),
   meta: z.string().optional().nullable().transform((v) => v ?? undefined),
+  visual: z.string().optional().nullable().transform((v) => v ?? undefined),
+  takeaway: z.string().optional().nullable().transform((v) => v ?? undefined),
   notes: z.string().optional().nullable().transform((v) => v ?? undefined),
 }) as unknown as z.ZodType<SlideContent>;
 
@@ -168,7 +170,7 @@ const STAGES: Record<Stage, StageFn> = {
         {
           role: 'system',
           content: `你是企业 PPT 内容策划专家。根据需求、参考文档和随附参考图片生成 PPT 大纲，输出严格 JSON：{"title":"PPT 标题","slides":[…]}，不要输出其他文字。
-重要要求：如果用户未填写正式主题，或输入是"生成一份……的PPT吧"等口语化请求，务必结合需求说明、参考资料与随附图片自主提炼一个凝练、专业、可直接展示在封面首页的正式大标题作为 JSON 的 "title"（同时第 1 页 cover 的 title 也使用该正式标题），严禁把口语指令放进 title。\n\n可用版式：\n${LAYOUT_GUIDE}\n\n${SLIDE_SCHEMA}\n\n${CONTENT_RULES}\n\n${scenarioGuide(st.brief)}${nativeCatalog}${tplAssetNote}${skillBlock(step.skills)}`,
+重要要求：如果用户未填写正式主题，或输入是"生成一份……的PPT吧"等口语化请求，务必结合需求说明、参考资料与随附图片自主提炼一个凝练、专业、可直接展示在封面首页的正式大标题作为 JSON 的 "title"（同时第 1 页 cover 的 title 也使用该正式标题），严禁把口语指令放进 title。\n\n可用版式：\n${LAYOUT_GUIDE}\n\n${SLIDE_SCHEMA}\n\n${CONTENT_RULES}\n\n${scenarioGuide(st.brief)}${nativeCatalog}${tplAssetNote}\n\n页面视觉规划要求：\n${canvasSkillBlock('outline')}${skillBlock(step.skills)}`,
         },
         {
           role: 'user',

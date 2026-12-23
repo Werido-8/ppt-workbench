@@ -1,1 +1,1 @@
-{ "id": "slide-design-review", "name": "汇报页面设计评审", "source": "workspace", "mode": "instructions", "stages": ["review", "fix"], "description": "按 8 个维度评审页面，输出问题清单与可执行修改动作；其第七项规则同时内置为确定性渲染检查。", "maxChars": 3700 }
+{ "id": "slide-design-review", "name": "汇报页面设计评审", "source": "workspace", "mode": "instructions", "stages": ["review", "fix"], "description": "按 8 个维度评审页面，输出问题清单与可执行修改动作；其第七项规则同时内置为确定性渲染检查。", "maxChars": 3700, "canvas": {"draw":"canvas.md","revise":"canvas.md"} }

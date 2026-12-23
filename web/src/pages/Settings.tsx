@@ -13,6 +13,11 @@ const REASONING_OPTIONS: { value: ReasoningEffort; label: string }[] = [
   { value: 'medium', label: '中 (均衡)' },
   { value: 'high', label: '高 (深度)' },
 ];
+const TASK_ROWS = [
+  { key: 'default', name: '画页面', desc: '主力模型：生成和重绘整页，最影响效果与费用；未单列的环节也用它' },
+  { key: 'outline', name: '写大纲', desc: '规划每页的标题、要点和版式' },
+  { key: 'edit', name: '局部修改', desc: '修改选中的元素、生成演讲稿' },
+];
 const REASONING_LABEL: Record<ReasoningEffort, string> = {
   auto: '默认',
   none: '关闭',
@@ -179,10 +184,11 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
     }
   };
 
-  const setGlobalReasoning = async (r: ReasoningEffort) => {
+  const setEffort = async (task: string, r: ReasoningEffort) => {
     try {
-      await api.saveRouting(cfg.routing, r);
-      toast(`已切换推理能力：${REASONING_LABEL[r]}`);
+      if (task === 'default') await api.saveRouting(cfg.routing, r);
+      else await api.saveRouting(cfg.routing, undefined, { ...cfg.efforts, [task]: r });
+      toast('推理能力已更新');
       reload();
     } catch (e) {
       toastError(e);
@@ -318,47 +324,54 @@ function Providers({ cfg, reload }: { cfg: AppConfig; reload: () => void }) {
       )}
 
       {allModels.length > 0 ? (
-        <div className="card routing-bar">
-          <div className="routing-field">
-            <label><Icon name="cpu" size={13} />默认模型</label>
-            <Select
-              size="sm"
-              style={{ flex: 1 }}
-              value={cfg.routing?.default ?? ''}
-              onChange={(v) => setRoute('default', v)}
-              options={[{ value: '', label: '未选择' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
-            />
-          </div>
-          <div className="routing-field">
-            <label><Icon name="sparkles" size={13} />大纲策划</label>
-            <Select
-              size="sm"
-              style={{ flex: 1 }}
-              value={cfg.routing?.outline ?? ''}
-              onChange={(v) => setRoute('outline', v)}
-              options={[{ value: '', label: '跟随默认' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
-            />
-          </div>
-          <div className="routing-field">
-            <label><Icon name="sliders" size={13} />AI 精改</label>
-            <Select
-              size="sm"
-              style={{ flex: 1 }}
-              value={cfg.routing?.edit ?? ''}
-              onChange={(v) => setRoute('edit', v)}
-              options={[{ value: '', label: '跟随默认' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
-            />
-          </div>
-          <div className="routing-field">
-            <label><Icon name="sparkles" size={13} />推理能力</label>
-            <Select
-              size="sm"
-              style={{ flex: 1 }}
-              value={cfg.reasoningEffort ?? 'auto'}
-              onChange={(v) => setGlobalReasoning(v as ReasoningEffort)}
-              options={REASONING_OPTIONS}
-            />
-          </div>
+        <div className="card" style={{ overflow: 'auto', marginTop: 12 }}>
+          <table className="tbl">
+            <thead><tr><th>环节</th><th>用在哪里</th><th style={{ minWidth: 260 }}>模型</th><th style={{ minWidth: 170 }}>推理能力</th></tr></thead>
+            <tbody>
+              {TASK_ROWS.map((t) => {
+                const isMain = t.key === 'default';
+                return (
+                  <tr key={t.key}>
+                    <td><b>{t.name}</b></td>
+                    <td className="muted small">{t.desc}</td>
+                    <td>
+                      <Select
+                        size="sm"
+                        value={cfg.routing?.[t.key] ?? ''}
+                        onChange={(v) => setRoute(t.key, v)}
+                        options={[{ value: '', label: isMain ? '未选择' : '跟随画页面' }, ...allModels.map((m) => ({ value: m.ref, label: m.label }))]}
+                      />
+                    </td>
+                    <td>
+                      <Select
+                        size="sm"
+                        value={(isMain ? cfg.reasoningEffort : cfg.efforts?.[t.key]) ?? 'auto'}
+                        onChange={(v) => setEffort(t.key, v as ReasoningEffort)}
+                        options={isMain ? REASONING_OPTIONS : REASONING_OPTIONS.map((o) => (o.value === 'auto' ? { ...o, label: '跟随画页面' } : o))}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr>
+                <td><b>配图</b></td>
+                <td className="muted small">自动生成封面与内页的主视觉图片</td>
+                <td>
+                  <Select
+                    size="sm"
+                    value={cfg.routing?.image ?? ''}
+                    onChange={(v) => setRoute('image', v)}
+                    options={[
+                      { value: '', label: cfg.imageModel && !cfg.routing?.image ? `自动选择（${cfg.imageModel.split(':').slice(1).join(':')}）` : '自动选择' },
+                      ...(cfg.imageModels ?? []).map((m) => ({ value: m.ref, label: m.label })),
+                      { value: 'off', label: '关闭自动配图' },
+                    ]}
+                  />
+                </td>
+                <td className="faint small">不适用</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       ) : null}
 
@@ -788,7 +801,7 @@ function SkillTable({ skills, stages }: { skills: SkillInfo[]; stages: Record<st
                 <td className="mono">{s.id}</td>
                 <td><span className={`tag ${s.source === 'workspace' ? 'brand' : ''}`}>{SRC[s.source] ?? s.source}</span></td>
                 <td>{MODE[s.mode] ?? s.mode}</td>
-                <td><div className="chips" style={{ gap: 4 }}>{s.stages.length ? s.stages.map((st) => <span key={st} className="tag">{stages[st] ?? st}</span>) : <span className="faint">—</span>}</div></td>
+                <td><div className="chips" style={{ gap: 4 }}>{s.stages.length ? s.stages.map((st) => <span key={st} className="tag">{stages[st] ?? st}</span>) : <span className="faint">—</span>}{s.canvas ? <span className="tag brand" title="AI 直出画布会使用该 Skill 的精简摘要">AI 直出画布</span> : null}</div></td>
                 <td className="muted small" style={{ maxWidth: 360 }}>{s.description}</td>
                 <td><button className="btn sm" onClick={() => setView(s)}><Icon name="bookOpen" size={12} />查看</button></td>
               </tr>

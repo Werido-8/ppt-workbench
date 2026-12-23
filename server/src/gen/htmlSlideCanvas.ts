@@ -4,13 +4,28 @@
  * - 模型直接输出 1280×720 自包含 HTML + Flexbox + Font Awesome 图标 + 无文本内联 SVG；
  * - 支持全量/多轮对话生成（流式思考 + 实时输出）与任意 DOM 元素点选后的局部精准 Patch。
  */
-import type { Outline, SlideContent } from '@pptw/core';
+import { allowsFewerPages, detectCanvasIntent, parseCanvasPage, type CanvasGenIntent, type Outline, type SlideContent } from '@pptw/core';
 import type { HtmlCanvasMessage, HtmlCanvasVersion, HtmlDeckState, ProjectRow } from '../db';
 import { Assets } from '../db';
-import { chatJson, getLlm, type ImagePart, type LlmUsage } from '../llm';
+import { chatJson, getLlm, type ImagePart, type LlmClient, type LlmUsage } from '../llm';
 import { getTemplate } from '../registry';
+import { extractExplicitPageCount } from './prompts';
+import { mergeUsages } from '../llmPricing';
+import { hydrateAiImageSlots, imageFailureNotice, listAiImageUrls } from './aiImageSlots';
+import {
+  briefForCanvas,
+  buildSlideSystemPrompt,
+  followupImageBudget,
+  IMAGE_SLOT_PROTOCOL,
+  imageQuotaForPages,
+  NO_IMAGE_MODEL_NOTICE,
+  maxAutoImagesPerDeck,
+  planOutlineImagePages,
+  wantsNoImages,
+} from './canvasDesign';
+import { parseRecolorTarget, recolorHtml } from './canvasRecolor';
 import { generateProjectImage, resolveImageModel } from './imageGen';
-import { extractTemplateVisualDNA, loadVisualImagesFromItems } from './templateStyle';
+import { extractTemplateVisualDNA, loadVisualImagesFromItems, type StyleReferenceImage } from './templateStyle';
 
 export interface ParsedHtmlSlides {
   title: string;
@@ -18,27 +33,6 @@ export interface ParsedHtmlSlides {
   headCss: string;
   slideCount: number;
 }
-
-const SLIDE_SYSTEM_PROMPT = `你是顶级演示文稿视觉设计师与前端排版专家。
-请直接根据用户需求与随附的参考图片/文档，生成高审美、细节精致、可直接展示与编辑的 HTML 演示幻灯片（支持 1 页或多页）。
-
-【输出技术约定（仅保证画布渲染与可编辑性，排版风格/配色/布局完全由你自由发挥）】
-1. 每一页幻灯片使用一个独立的根容器：
-   <div class="slide-container" id="slide1" style="width:1280px;height:720px;margin:0;box-sizing:border-box;overflow:hidden;position:relative;...">...</div>
-   若生成多页，依次使用 id="slide1", id="slide2", ...
-2. 所有可读文字放在 HTML 标签（h1/h2/h3/p/span/td/th 等）中，并给可编辑文本块加上 contenteditable="true" 属性。
-3. 【高级视觉与反卡通原则】
-   - 若用户未提供参考插画或本地图片素材，**严禁**为了凑画面而用内联 <svg> 手绘廉价卡通感装饰（如等轴测 3D 小方块/积木塔、漂浮虚线圆环轨道、发光球体、简笔画齿轮/灯泡/大脑）。
-   - 无配图时，应通过**顶级编辑部排版层级、超大字号对比、1px 精密栅格细线、充沛留白、精致 Bento 信息卡片、严谨表格/时间轴/扁平分层架构**来达成咨询公司/发布会级质感；内联 <svg> 仅用于**严谨的数据图表、清晰扁平连线箭头、极细几何网格装饰**，或高度还原用户上传参考图中的示意图（并尽量保持 SVG 为无文本纯矢量，文字放 HTML 标签以便编辑与导出 PPTX）。
-4. 可直接使用 Font Awesome 6 图标（如 <i class="fa-solid fa-gear"></i>、<i class="fa-solid fa-diagram-project"></i>、<i class="fa-solid fa-shield-halved"></i> 等），也可复用请求中列出的本地 /assets/... 图片 URL。
-5. 使用内联 style（Flexbox/Grid/渐变/阴影/圆角）或附带一个 <style>...</style> 块即可；不要输出导航栏按钮或 <script> 脚本，宿主画布会自动提供翻页、缩放与交互编辑能力。
-6. 若用户提供了参考图片并要求还原/参考该图生成，请充分分析图片中的布局结构、配色层次、文字内容与插图造型，力求高度还原且清晰美观。
-7. 【可选 Web 演示微交互协议（仅当用户明确要求点击弹窗/Tab切换/节点高亮等交互时才添加，未要求时勿擅自添加）】：
-   - 点击卡片弹出详情模态框：在目标元素加 data-pptw-modal-title="弹窗标题" data-pptw-modal="详细说明文字"；
-   - 页内 Tab 切换：外层容器加 data-pptw-tab-group，按钮加 data-pptw-tab="k1"，对应内容区加 data-pptw-panel="k1"；
-   - 点击节点高亮聚焦：外层加 data-pptw-focus-group，每个节点加 data-pptw-focus。
-   这些属性仅在 Web 演示与分享链接中生效，不影响编辑与 PPTX 静态导出。
-8. 严禁输出 Markdown 解释说明废话，直接输出包含 <div class="slide-container"...> 的 HTML 代码（可包裹在 \`\`\`html ... \`\`\` 中）。`;
 
 const PATCH_SYSTEM_PROMPT = `你是精准的 HTML 演示幻灯片局部修改专家。
 用户已在 1280×720 的 HTML 幻灯片中点选了一个具体元素（可能是文字、标题、卡片容器、内联 SVG 矢量图、表格或图标），并给出了修改指令。
@@ -57,66 +51,10 @@ function stripCodeFence(raw: string): string {
   return trimmed.replace(/^```(?:html|xml)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
 }
 
-export type CanvasGenIntent =
-  | { mode: 'full' }
-  | { mode: 'append' }
-  | { mode: 'replace'; pageNumber: number }
-  | { mode: 'background'; pageNumber: number }
-  | { mode: 'text-patch'; pageNumber: number };
+/** 画布生成过程的流式片段；status 为给用户看的阶段提示（如配图进度） */
+export type CanvasChunk = { kind: 'thought' | 'text' | 'status'; text: string };
 
-const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-
-function parsePageNumber(raw: string): number | null {
-  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
-  if (CN_NUM[raw]) return CN_NUM[raw];
-  return null;
-}
-
-/** 精准识别用户意图：整份生成 / 纯改文案（极速极省 token JSON 补丁） / 纯换背景图 / 定向重绘第 N 页 / 增量追加新页 */
-export function detectCanvasIntent(prompt: string, prevSlideCount: number, currentSlideIndex = 0): CanvasGenIntent {
-  if (prevSlideCount <= 0) return { mode: 'full' };
-  if (/重做整份|重新生成整份|替换全部|清空重来|全部重写/i.test(prompt)) return { mode: 'full' };
-
-  const pageMatch = prompt.match(/第\s*(\d+|[一二两三四五六七八九十])\s*页/);
-  let targetPage = pageMatch ? parsePageNumber(pageMatch[1]) : null;
-  if (!targetPage && /封面|首页|第一张/.test(prompt)) targetPage = 1;
-  if (!targetPage && /本页|当前页|这一页|这页/.test(prompt)) {
-    targetPage = Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
-  }
-
-  // 明确指定新页码（> prevSlideCount）或包含追加/新增/下一页语义 -> 增量追加
-  if ((targetPage && targetPage > prevSlideCount) || /继续生成|新增|加一页|再加|追加|下一页|补充.*页|再生成.*页/i.test(prompt)) {
-    return { mode: 'append' };
-  }
-
-  // 识别纯“换背景图”请求（不涉及改文字/改排版），走独立纯生图快速替换，避免整份重跑浪费 token 且杜绝带文字参考图污染
-  const isBgSwap =
-    /(?:背景图|底图|背景).*(?:换|改|重|生|新|替换|更新)|(?:换|更换|替换|重新生成|重画).*(?:背景图|底图|背景)/i.test(prompt) &&
-    !/文案|文字|标题|内容|布局|排版|重做整页|重新生成第/i.test(prompt);
-  if (isBgSwap) {
-    const pageNum = targetPage && targetPage >= 1 && targetPage <= prevSlideCount
-      ? targetPage
-      : Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
-    return { mode: 'background', pageNumber: pageNum };
-  }
-
-  // 识别纯文案/标题微调请求（不涉及排版/配色/视觉重绘）：走轻量 JSON 补丁，输出仅 ~100 tokens，省 95% 费用
-  const isTextOnly =
-    /(?:标题|副标题|文案|文字|措辞|字数|精简|润色|改写|换个说法|错别字|改名|页脚)/i.test(prompt) &&
-    !/排版|布局|配色|颜色|风格|背景|图片|插图|图标|矢量|图表|重绘|重画|重做|重新生成|视觉|卡片|模块|结构|深色|浅色/i.test(prompt);
-  if (isTextOnly) {
-    const pageNum = targetPage && targetPage >= 1 && targetPage <= prevSlideCount
-      ? targetPage
-      : Math.max(1, Math.min(prevSlideCount, currentSlideIndex + 1));
-    return { mode: 'text-patch', pageNumber: pageNum };
-  }
-
-  // 明确指定已存在的第 N 页（无论用“换/改/调/优化/重新生成/去掉”等任意动词）-> 定向重绘该页，不再误走全量重跑
-  if (targetPage && targetPage >= 1 && targetPage <= prevSlideCount) {
-    return { mode: 'replace', pageNumber: targetPage };
-  }
-  return { mode: 'full' };
-}
+export { detectCanvasIntent, type CanvasGenIntent };
 
 export function detectAppendIntent(prompt: string, hasCurrentHtml: boolean): boolean {
   return detectCanvasIntent(prompt, hasCurrentHtml ? 1 : 0).mode === 'append';
@@ -229,9 +167,13 @@ export function parseHtmlSlides(raw: string, fallbackTitle = '未命名幻灯片
   };
 }
 
-/** 从项目已上传附件 + 可选参考模板收集多模态上下文（原图 + 文档摘录 + 模板素材清单） */
-function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[] = []) {
-  const assets = Assets.list(project.id);
+/**
+ * 从项目已上传附件 + 可选参考模板收集多模态上下文（原图 + 文档摘录 + 模板素材清单）。
+ * 文档与母版/素材分开返回：调用方只应裁剪 docText，母版规范与素材 URL 必须完整保留。
+ */
+export function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[] = []) {
+  // 只取用户上传的资料；AI 历史生成图与导出中间图（isReference=false）不作为参考，避免反复污染后续页面
+  const assets = Assets.list(project.id).filter((a) => a.isReference);
   const docSnippets: string[] = [];
   const imgCandidates: { url: string; label?: string; priority?: number }[] = [];
 
@@ -244,7 +186,10 @@ function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[]
     if (a.kind === 'image') {
       imgCandidates.push({
         url,
-        label: `用户图片: ${a.filename} (url=${url})`,
+        label:
+          a.role === 'style'
+            ? `风格参考图（只参考配色、质感与版式，不要嵌入页面）: ${a.filename}`
+            : `用户图片: ${a.filename} (url=${url})`,
         priority: a.role === 'style' ? 105 : 95,
       });
     } else if (a.text?.trim()) {
@@ -302,19 +247,32 @@ function buildProjectCanvasContext(project: ProjectRow, extraImageUrls: string[]
 
   const images: ImagePart[] = [...userImageParts, ...tplImages].slice(0, 8);
   const uploadedImgManifest = assets
-    .filter((a) => a.kind === 'image')
+    .filter((a) => a.kind === 'image' && a.role !== 'style')
     .map((a) => `- url="/assets/${project.id}/${a.stored}" (${a.filename})`)
     .join('\n');
 
-  const contextText = [
-    docSnippets.length ? docSnippets.join('\n\n') : '',
-    uploadedImgManifest ? `【用户已上传图片 URL（如需直接嵌入 <img> 可使用）】\n${uploadedImgManifest}` : '',
-    tplAssetHint,
+  const designText = [
+    uploadedImgManifest
+      ? `【用户已上传图片 URL（内容相关时可用 <img> 嵌入；带标题文字的整页截图或封面图只作参考，不要当背景）】\n${uploadedImgManifest}`
+      : '',
+    tplAssetHint.trim(),
   ]
     .filter(Boolean)
     .join('\n\n');
 
-  return { images, contextText };
+  return { images, docText: docSnippets.join('\n\n'), designText };
+}
+
+/** 配图风格参考：优先沿用本套已生成的首张配图，其次用户标记的风格图，让整套材质与光线一致 */
+function loadImageStyleRefs(project: ProjectRow, slides: string[]): StyleReferenceImage[] {
+  const existing = listAiImageUrls(slides.join('\n')).slice(0, 1);
+  const urls = existing.length
+    ? existing
+    : Assets.list(project.id)
+        .filter((a) => a.kind === 'image' && a.role === 'style')
+        .map((a) => `/assets/${project.id}/${a.stored}`)
+        .slice(0, 2);
+  return loadVisualImagesFromItems(urls.map((url) => ({ url })), { maxCount: 2, maxTotalBytes: 4_000_000 });
 }
 
 function countSlides(html: string): number {
@@ -339,66 +297,6 @@ function applyCleanBackgroundToSlide(slideHtml: string, newImgUrl: string): stri
   // 2) 插入到 .slide-container 开始标签之后
   return cleaned.replace(/(<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["'][^>]*>)/i, `$1${bgTag}`);
 }
-
-/** 全量直出 / 增量追加新页 / 定向重绘第 N 页 / 轻量换背景（支持流式思考与正文推送） */
-export async function generateHtmlCanvasSlides(opts: {
-  project: ProjectRow;
-  prompt: string;
-  currentHtml?: string;
-  currentHeadCss?: string;
-  prevMessages?: HtmlCanvasMessage[];
-  prevSlideCount?: number;
-  currentSlideIndex?: number;
-  extraImageUrls?: string[];
-  signal?: AbortSignal;
-  onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
-}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number; usage?: LlmUsage }> {
-  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
-  const prevCount = existingSlides.length;
-  const intent = detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
-
-  // 轻量换背景快速通道：用户仅要求换某页背景图且未上传新图时，直接走纯无字生图模型（~$0.04），不重跑整套 HTML、不带文字原图污染
-  if (intent.mode === 'background' && !opts.extraImageUrls?.length && resolveImageModel()) {
-    const targetIdx = intent.pageNumber;
-    const targetSlide = existingSlides[targetIdx - 1] ?? existingSlides[0];
-    if (targetSlide) {
-      opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯净背景图替换，正在调用生图模型生成无字 16:9 背景素材…` });
-      // 从当前页抽取主色倾向（纯色词，不把带文字的旧图传给生图模型）
-      const hexMatches = Array.from(new Set((targetSlide.match(/#[0-9a-fA-F]{6}/g) ?? []).slice(0, 6)));
-      const paletteHint = hexMatches.length ? `Color palette accents: ${hexMatches.join(', ')}.` : 'Light clean white and soft ice-blue palette.';
-      const bgPrompt = [
-        `Pure abstract minimal 16:9 presentation slide background texture for an enterprise tech deck. User preference: ${opts.prompt}.`,
-        paletteHint,
-        'Soft luminous frosted-glass curves, subtle light gradient, generous clean open whitespace in the center for readable slide cards, ultra-clean studio lighting.',
-        'STRICTLY NO text, NO Chinese characters, NO letters, NO numbers, NO UI cards, NO icons, NO logos, NO slide layout.',
-      ].join(' ');
-      const generated = await generateProjectImage({
-        projectId: opts.project.id,
-        prompt: bgPrompt,
-        width: 1280,
-        height: 720,
-        kind: 'illustration',
-        signal: opts.signal,
-      });
-      if (generated) {
-        const nextSlides = [...existingSlides];
-        nextSlides[targetIdx - 1] = applyCleanBackgroundToSlide(targetSlide, generated.url);
-        return {
-          parsed: {
-            title: opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片',
-            slidesHtml: nextSlides.join('\n\n'),
-            headCss: opts.currentHeadCss || '',
-            slideCount: nextSlides.length,
-          },
-          model: generated.model,
-          action: 'generate',
-          focusSlideIndex: targetIdx - 1,
-          replacedPage: targetIdx,
-          ...(generated.usage ? { usage: generated.usage } : {}),
-        };
-      }
-    }
-  }
 
 interface SlideTextSlot {
   index: number;
@@ -456,65 +354,322 @@ function applySlideTextEdits(slideHtml: string, slots: SlideTextSlot[], edits: {
   return out;
 }
 
+/** 单页纯文案修改：只发文本槽位（约 600 token），返回补丁后的 HTML；没有可改文本时返回 null */
+async function patchSlideTexts(o: {
+  llm: LlmClient;
+  slide: string;
+  pageNumber: number;
+  prompt: string;
+  /** 整套批量改时，个别页可能本来就不需要改 */
+  allowEmpty?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ html: string; usage?: LlmUsage } | null> {
+  const slots = extractSlideTextSlots(o.slide);
+  if (!slots.length) return null;
+  let usage: LlmUsage | undefined;
+  const res = await chatJson<{ edits: { index: number; newText: string }[] }>(
+    o.llm,
+    [
+      {
+        role: 'system',
+        content: `你是精准的 PPT 文案编辑专家。根据用户指令，只修改需要变动的文本槽位，返回严格 JSON：{"edits":[{"index":0,"newText":"修改后的新文案"}]}。
+规则：
+1. 只输出需要改动的槽位，未要求改动的槽位不要出现在 edits 中${o.allowEmpty ? '；本页无需改动时返回 {"edits":[]}' : ''}；
+2. 保持原字数规模相近，确保不会破坏原版式；
+3. 不编造数字与事实，不做“消除、杜绝、100%”这类绝对承诺；
+4. 纯文本输出，不要带 Markdown 符号（**、# 等）。`,
+      },
+      {
+        role: 'user',
+        content: `用户修改要求：${o.prompt}\n\n当前第 ${o.pageNumber} 页文本槽位列表：\n${slots.map((s) => `[${s.index}] <${s.tag}>: ${s.plainText}`).join('\n')}`,
+      },
+    ],
+    (v) => (!v || !Array.isArray(v.edits) || (!o.allowEmpty && v.edits.length === 0) ? `edits 必须是${o.allowEmpty ? '' : '非空'}数组` : null),
+    {
+      temperature: 0.4,
+      maxTokens: 1500,
+      reasoningEffort: 'low',
+      signal: o.signal,
+      onUsage: (u) => {
+        usage = mergeUsages([usage, u]);
+      },
+    },
+  );
+  return { html: applySlideTextEdits(o.slide, slots, res.edits), ...(usage ? { usage } : {}) };
+}
+
+/** 只取与某页有关的 CSS：通用规则 + 该页 #slideN 规则，避免把其他页的样式一起发给模型 */
+export function cssForSlide(css: string | undefined, slideHtml: string): string {
+  if (!css?.trim()) return '';
+  const own = slideHtml.match(/<div\b[^>]*\bslide-container\b[^>]*>/i)?.[0].match(/\bid=["'](slide\d+)["']/i)?.[1];
+  const rules: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === '{') depth++;
+    else if (css[i] === '}' && --depth <= 0) {
+      rules.push(css.slice(from, i + 1).trim());
+      from = i + 1;
+      depth = 0;
+    }
+  }
+  return rules
+    .filter((r) => {
+      const ids = r.match(/#slide\d+\b/gi);
+      return !ids || (own ? ids.some((x) => x.slice(1).toLowerCase() === own.toLowerCase()) : false);
+    })
+    .join('\n')
+    .slice(0, 8000);
+}
+
+function replacePagePrompt(pageNumber: number, total: number, slideHtml: string, headCss?: string): string {
+  const css = cssForSlide(headCss, slideHtml);
+  return `【定向重绘第 ${pageNumber} 页模式（重要）】：当前演示文稿共 ${total} 页，系统会自动保留其余页面不变，只替换第 ${pageNumber} 页。
+请你**只输出重绘后的第 ${pageNumber} 页完整 <div class="slide-container" id="slide${pageNumber}" ...>...</div>**，切勿输出其他页！
+要求：
+1. 只改用户要求的部分，未提到的文字、数据和图片保持不变；延续整份演示文稿的视觉风格与配色。若用户要求更换背景，请使用干净纯粹的 CSS 渐变 / 几何光影 / 纯矢量 SVG 装饰，严禁复用包含封面文字的图片作为内页背景；
+2. 内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${pageNumber}_ 前缀，避免与其他页 ID 冲突。
+${css ? `\n本页相关样式：\n<style>\n${css}\n</style>` : ''}
+当前第 ${pageNumber} 页原 HTML（请基于此页按用户指令修改）：\n${slideHtml}`;
+}
+
+const TRUNCATED_MSG = '模型输出达到长度上限，返回内容不完整';
+/** 整套修改时同时进行的页数 */
+const DECK_CONCURRENCY = 3;
+
+/**
+ * 整套修改：逐页独立请求，每次只带一页 HTML，输入输出都不随总页数膨胀。
+ * 前两页依次完成（定下整体样式与内页页眉），其余页并发；单页失败保留原页，不影响其他页。
+ */
+async function rewriteDeckPages(o: {
+  llm: LlmClient;
+  project: ProjectRow;
+  prompt: string;
+  slides: string[];
+  headCss?: string;
+  textOnly?: boolean;
+  /** 指令中点名作为样板的页码 */
+  samplePage?: number | null;
+  contextText: string;
+  images: ImagePart[];
+  imageBudget: number;
+  signal?: AbortSignal;
+  onChunk?: (chunk: CanvasChunk) => void;
+}): Promise<{ slides: string[]; css: string[]; failed: number[]; usage?: LlmUsage }> {
+  const total = o.slides.length;
+  const next = [...o.slides];
+  const css: string[] = [];
+  const usages: (LlmUsage | undefined)[] = [];
+  const failed: number[] = [];
+  let done = 0;
+  // 配图名额优先给还没有 AI 配图的页面，并尽量均匀分布
+  const bare = o.slides.map((s, i) => ({ i, has: listAiImageUrls(s).length > 0 })).filter((x) => !x.has).map((x) => x.i);
+  const quota = Math.min(o.imageBudget, bare.length);
+  const imagePages = new Set(Array.from({ length: quota }, (_, k) => bare[Math.floor((k * bare.length) / quota)]));
+  const styleRefs = quota > 0 ? loadImageStyleRefs(o.project, o.slides) : [];
+
+  const work = async (i: number) => {
+    // 被点名当样板的页保持原样
+    if (o.samplePage === i + 1) return;
+    if (o.textOnly) {
+      const r = await patchSlideTexts({ llm: o.llm, slide: o.slides[i], pageNumber: i + 1, prompt: o.prompt, allowEmpty: true, signal: o.signal });
+      usages.push(r?.usage);
+      if (r) next[i] = r.html;
+      return;
+    }
+    const sampleIdx = o.samplePage && o.samplePage <= total ? o.samplePage - 1 : 0;
+    const sample = i === sampleIdx ? '' : extractVisualStyleAnchor(next[sampleIdx], cssForSlide(o.headCss, next[sampleIdx]));
+    const chromeIdx = o.samplePage && sampleIdx > 0 ? sampleIdx : 1;
+    const chrome = i > 0 && i !== chromeIdx && (i > 1 || chromeIdx !== 1) ? extractInnerSlideChrome(next[chromeIdx]) : '';
+    const budget = imagePages.has(i) ? 1 : 0;
+    let truncated = false;
+    const raw = await o.llm.chat(
+      [
+        { role: 'system', content: buildSlideSystemPrompt(budget, 'revise') },
+        {
+          role: 'user',
+          content: [
+            `用户对整套演示文稿的修改要求（每一页都要一致地执行）：${o.prompt}`,
+            o.contextText,
+            sample ? `【样式基准（第 ${sampleIdx + 1} 页，配色、字体、卡片质感须与其一致）】\n${sample}` : '',
+            chrome ? `【统一页眉页脚（与第 ${chromeIdx + 1} 页一致，只换本页标题与页码）】\n${chrome}` : '',
+            replacePagePrompt(i + 1, total, o.slides[i], o.headCss),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          ...(i === 0 && o.images.length ? { images: o.images } : {}),
+        },
+      ],
+      {
+        temperature: 0.4,
+        maxTokens: 16000,
+        signal: o.signal,
+        // 并发时多页思考过程会交错，只展示第 1 页的；正文仅用于计数
+        onChunk: (text, kind) => (kind === 'text' || i === 0) && o.onChunk?.({ kind, text }),
+        onUsage: (u) => usages.push(u),
+        onTruncated: () => {
+          truncated = true;
+        },
+      },
+    );
+    if (truncated) throw new Error(TRUNCATED_MSG);
+    const parsed = parseHtmlSlides(raw);
+    const hydrated = await hydrateAiImageSlots({
+      projectId: o.project.id,
+      slides: splitBalancedSlides(parsed.slidesHtml).slice(0, 1),
+      maxImages: budget,
+      headCss: [o.headCss, parsed.headCss].filter(Boolean).join('\n'),
+      referenceImages: styleRefs,
+      signal: o.signal,
+    });
+    usages.push(...hydrated.usages);
+    next[i] = hydrated.slides[0];
+    if (parsed.headCss.trim()) css.push(parsed.headCss.trim());
+  };
+
+  let lastError: unknown;
+  const run = async (i: number) => {
+    o.signal?.throwIfAborted();
+    try {
+      await work(i);
+    } catch (e) {
+      if (o.signal?.aborted) throw e;
+      lastError = e;
+      failed.push(i + 1);
+    }
+    done++;
+    o.onChunk?.({ kind: 'status', text: `正在逐页修改整套：已处理 ${done} / ${total} 页${failed.length ? `，${failed.length} 页失败` : ''}` });
+  };
+  o.onChunk?.({ kind: 'status', text: `正在逐页修改整套，共 ${total} 页…` });
+  await run(0);
+  // 第一页就失败多半是密钥、额度或网络问题，不再继续消耗
+  if (failed.length) throw lastError;
+  if (total > 1) await run(1);
+  let cursor = 2;
+  await Promise.all(
+    Array.from({ length: DECK_CONCURRENCY }, async () => {
+      while (cursor < total) await run(cursor++);
+    }),
+  );
+  return { slides: next, css, failed: failed.sort((a, b) => a - b), usage: mergeUsages(usages) };
+}
+
+/** 全量直出 / 增量追加新页 / 定向重绘第 N 页 / 逐页修改整套 / 本地换色 / 轻量换背景（支持流式思考与正文推送） */
+export async function generateHtmlCanvasSlides(opts: {
+  project: ProjectRow;
+  prompt: string;
+  currentHtml?: string;
+  currentHeadCss?: string;
+  prevMessages?: HtmlCanvasMessage[];
+  prevSlideCount?: number;
+  currentSlideIndex?: number;
+  extraImageUrls?: string[];
+  signal?: AbortSignal;
+  onChunk?: (chunk: CanvasChunk) => void;
+}): Promise<{ parsed: ParsedHtmlSlides; model: string; action: 'generate' | 'append'; focusSlideIndex: number; replacedPage?: number; notice?: string; usage?: LlmUsage }> {
+  const existingSlides = opts.currentHtml?.trim() ? splitBalancedSlides(opts.currentHtml) : [];
+  const prevCount = existingSlides.length;
+  const intent = detectCanvasIntent(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
+
+  const deckTitle = opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片';
+  const focusCurrent = Math.max(0, Math.min(prevCount - 1, opts.currentSlideIndex ?? 0));
+  const implicitNotice =
+    'implicit' in intent && intent.implicit && prevCount > 1
+      ? `你没有指定页码，所以只改了当前的第 ${intent.pageNumber} 页；要改全部，请说“所有页…”或选择「修改整套」。`
+      : undefined;
+
+  // 纯换色：本地替换主色系，即时完成且零费用
+  const recolorTarget = (intent.mode === 'deck' || intent.mode === 'replace') && !opts.extraImageUrls?.length ? parseRecolorTarget(opts.prompt) : null;
+  if (recolorTarget) {
+    const pageIdx = intent.mode === 'replace' ? intent.pageNumber - 1 : -1;
+    const source = pageIdx >= 0 ? [existingSlides[pageIdx]] : existingSlides;
+    // 单页换色不能动共用 CSS；单页若依赖样式表则交给模型
+    const pageCss = pageIdx >= 0 ? cssForSlide(opts.currentHeadCss, source[0]) : '';
+    const recolored = pageCss ? null : recolorHtml(source, pageIdx >= 0 ? '' : opts.currentHeadCss ?? '', recolorTarget);
+    if (recolored) {
+      const slides = pageIdx >= 0 ? existingSlides.map((x, i) => (i === pageIdx ? recolored.slides[0] : x)) : recolored.slides;
+      const hasImage = recolored.slides.some((x) => /<img\b/i.test(x));
+      return {
+        parsed: { title: deckTitle, slidesHtml: slides.join('\n\n'), headCss: pageIdx >= 0 ? opts.currentHeadCss ?? '' : recolored.css, slideCount: slides.length },
+        model: opts.project.htmlDeck?.model || getLlm('generate')?.label || '',
+        action: 'generate',
+        focusSlideIndex: pageIdx >= 0 ? pageIdx : focusCurrent,
+        ...(pageIdx >= 0 ? { replacedPage: pageIdx + 1 } : {}),
+        notice: ['已直接替换主色，未调用模型。', hasImage ? '页面中的图片颜色不会变化。' : '', implicitNotice].filter(Boolean).join(''),
+      };
+    }
+  }
+
+  // 轻量换背景快速通道：用户仅要求换某页背景图且未上传新图时，直接走纯无字生图模型（~$0.04），不重跑整套 HTML、不带文字原图污染
+  if (intent.mode === 'background' && !opts.extraImageUrls?.length && resolveImageModel()) {
+    const targetIdx = intent.pageNumber;
+    const targetSlide = existingSlides[targetIdx - 1] ?? existingSlides[0];
+    if (targetSlide) {
+      opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯净背景图替换，正在调用生图模型生成无字 16:9 背景素材…` });
+      // 从当前页抽取主色倾向（纯色词，不把带文字的旧图传给生图模型）
+      const hexMatches = Array.from(new Set((targetSlide.match(/#[0-9a-fA-F]{6}/g) ?? []).slice(0, 6)));
+      const paletteHint = hexMatches.length ? `Color palette accents: ${hexMatches.join(', ')}.` : 'Light clean white and soft ice-blue palette.';
+      const bgPrompt = [
+        `Pure abstract minimal 16:9 presentation slide background texture for an enterprise tech deck. User preference: ${opts.prompt}.`,
+        paletteHint,
+        'Soft luminous frosted-glass curves, subtle light gradient, generous clean open whitespace in the center for readable slide cards, ultra-clean studio lighting.',
+        'STRICTLY NO text, NO Chinese characters, NO letters, NO numbers, NO UI cards, NO icons, NO logos, NO slide layout.',
+      ].join(' ');
+      const generated = await generateProjectImage({
+        projectId: opts.project.id,
+        prompt: bgPrompt,
+        width: 1280,
+        height: 720,
+        kind: 'illustration',
+        signal: opts.signal,
+      });
+      if (generated) {
+        const nextSlides = [...existingSlides];
+        nextSlides[targetIdx - 1] = applyCleanBackgroundToSlide(targetSlide, generated.url);
+        return {
+          parsed: {
+            title: opts.project.htmlDeck?.title || opts.project.title || 'AI 直出幻灯片',
+            slidesHtml: nextSlides.join('\n\n'),
+            headCss: opts.currentHeadCss || '',
+            slideCount: nextSlides.length,
+          },
+          model: generated.model,
+          action: 'generate',
+          focusSlideIndex: targetIdx - 1,
+          replacedPage: targetIdx,
+          ...(generated.usage ? { usage: generated.usage } : {}),
+        };
+      }
+    }
+  }
+
   const llm = getLlm('generate');
   if (!llm) {
     throw new Error('未配置大模型，请先在「模型与流程」页面配置 API Key 与默认模型');
   }
 
-  // 纯文案/标题微调极速省钱通道：只发本页文本列表（~600 tokens），输出极简 JSON 补丁（~100 tokens），费用降低 95%+
+  // 纯文案/标题微调极速省钱通道：只发本页文本列表，输出极简 JSON 补丁，费用降低 95%+
   if (intent.mode === 'text-patch' && !opts.extraImageUrls?.length) {
     const targetIdx = intent.pageNumber;
-    const targetSlide = existingSlides[targetIdx - 1];
-    if (targetSlide) {
-      const slots = extractSlideTextSlots(targetSlide);
-      if (slots.length > 0) {
-        opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯文案微调（共 ${slots.length} 处文本），正在生成极简文本补丁…` });
-        const slotList = slots.map((s) => `[${s.index}] <${s.tag}>: ${s.plainText}`).join('\n');
-        let patchUsage: LlmUsage | undefined;
-        const patchRes = await chatJson<{ edits: { index: number; newText: string }[] }>(
-          llm,
-          [
-            {
-              role: 'system',
-              content: `你是精准的 PPT 文案编辑专家。根据用户指令，只修改需要变动的文本槽位，返回严格 JSON：{"edits":[{"index":0,"newText":"修改后的新文案"}]}。
-规则：
-1. 只输出需要改动的槽位，未要求改动的槽位不要出现在 edits 中；
-2. 保持原字数规模相近，确保不会破坏原版式；
-3. 纯文本输出，不要带 Markdown 符号（**、# 等）。`,
-            },
-            {
-              role: 'user',
-              content: `用户修改要求：${opts.prompt}\n\n当前第 ${targetIdx} 页文本槽位列表：\n${slotList}`,
-            },
-          ],
-          (v) => (!v || !Array.isArray(v.edits) || v.edits.length === 0 ? 'edits 必须是非空数组' : null),
-          {
-            temperature: 0.4,
-            maxTokens: 1500,
-            reasoningEffort: 'low',
-            signal: opts.signal,
-            onUsage: (u) => {
-              patchUsage = u;
-            },
-          },
-        );
-        const updatedSlide = applySlideTextEdits(targetSlide, slots, patchRes.edits);
-        const nextSlides = [...existingSlides];
-        nextSlides[targetIdx - 1] = updatedSlide;
-        return {
-          parsed: {
-            title: targetIdx === 1 ? (extractTagText(updatedSlide, 'h1') || opts.project.htmlDeck?.title || opts.project.title) : (opts.project.htmlDeck?.title || opts.project.title),
-            slidesHtml: nextSlides.join('\n\n'),
-            headCss: opts.currentHeadCss || '',
-            slideCount: nextSlides.length,
-          },
-          model: llm.label,
-          action: 'generate',
-          focusSlideIndex: targetIdx - 1,
-          replacedPage: targetIdx,
-          ...(patchUsage ? { usage: patchUsage } : {}),
-        };
-      }
+    opts.onChunk?.({ kind: 'thought', text: `已识别为第 ${targetIdx} 页纯文案微调，正在生成极简文本补丁…` });
+    const patched = await patchSlideTexts({ llm, slide: existingSlides[targetIdx - 1], pageNumber: targetIdx, prompt: opts.prompt, signal: opts.signal });
+    if (patched) {
+      const nextSlides = [...existingSlides];
+      nextSlides[targetIdx - 1] = patched.html;
+      return {
+        parsed: {
+          title: (targetIdx === 1 && extractTagText(patched.html, 'h1')) || deckTitle,
+          slidesHtml: nextSlides.join('\n\n'),
+          headCss: opts.currentHeadCss || '',
+          slideCount: nextSlides.length,
+        },
+        model: llm.label,
+        action: 'generate',
+        focusSlideIndex: targetIdx - 1,
+        replacedPage: targetIdx,
+        ...(implicitNotice ? { notice: implicitNotice } : {}),
+        ...(patched.usage ? { usage: patched.usage } : {}),
+      };
     }
   }
 
@@ -523,27 +678,71 @@ function applySlideTextEdits(slideHtml: string, slots: SlideTextSlot[], edits: {
     existingSlides.length === 0 ||
     Boolean(opts.extraImageUrls?.length) ||
     /参考图|原图|素材|贴图|封面图|还原.*图/i.test(opts.prompt);
-  const { images: allImages, contextText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
+  const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project, opts.extraImageUrls);
   const images = needHistoricalImages ? allImages : [];
+
+  // 首次生成按页数配图；追问轮次仅在用户要图或要求重做视觉时配图，普通微调不产生生图费用
+  const deckAiImages = listAiImageUrls(existingSlides.join('\n')).length;
+  const turnMode = intent.mode === 'append' ? 'append' : intent.mode === 'full' || intent.mode === 'deck' ? 'full' : 'replace';
+  const requestedPages = extractExplicitPageCount(opts.prompt);
+  const imageBudget = !resolveImageModel()
+    ? 0
+    : prevCount === 0
+      ? wantsNoImages(opts.prompt)
+        ? 0
+        : requestedPages
+          ? imageQuotaForPages(requestedPages)
+          : maxAutoImagesPerDeck()
+      : followupImageBudget(opts.prompt, turnMode, deckAiImages, prevCount);
   const historyMemo = formatHistoryMemo(opts.prevMessages);
+
+  if (intent.mode === 'deck') {
+    // 每页都会重复携带这部分内容，因此只在用户提到时才附资料与素材清单
+    const contextText = [
+      historyMemo,
+      opts.extraImageUrls?.length ? `本次新附图片 URL：${opts.extraImageUrls.join('、')}` : '',
+      /资料|文档|附件|原文|数据|补充/.test(opts.prompt) ? docText.slice(0, 4000) : '',
+      /母版|模板|素材|图片|logo/i.test(opts.prompt) ? designText : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const samplePage = parseCanvasPage(opts.prompt, prevCount, opts.currentSlideIndex ?? 0);
+    const res = await rewriteDeckPages({
+      llm,
+      project: opts.project,
+      prompt: opts.prompt,
+      slides: existingSlides,
+      headCss: opts.currentHeadCss,
+      textOnly: intent.textOnly && !samplePage && !opts.extraImageUrls?.length,
+      samplePage,
+      contextText,
+      images,
+      imageBudget,
+      signal: opts.signal,
+      onChunk: opts.onChunk,
+    });
+    opts.signal?.throwIfAborted();
+    return {
+      parsed: {
+        title: deckTitle,
+        slidesHtml: res.slides.join('\n\n'),
+        headCss: [opts.currentHeadCss?.trim(), ...res.css].filter(Boolean).join('\n'),
+        slideCount: res.slides.length,
+      },
+      model: llm.label,
+      action: 'generate',
+      focusSlideIndex: focusCurrent,
+      ...(res.failed.length ? { notice: `第 ${res.failed.join('、')} 页修改失败，已保留原样，可单独重试。` } : {}),
+      ...(res.usage ? { usage: res.usage } : {}),
+    };
+  }
 
   const userParts: string[] = [];
   if (historyMemo) userParts.push(historyMemo);
   userParts.push(`本次用户需求：${opts.prompt}`);
 
   if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
-    const targetIdx = intent.pageNumber;
-    const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
-    const currentTargetHtml = existingSlides[targetIdx - 1] ?? '';
-    userParts.push(
-      `【定向重绘第 ${targetIdx} 页模式（重要）】：当前演示文稿共 ${prevCount} 页，系统会自动保留其余页面不变，只替换第 ${targetIdx} 页。
-请你**只输出重绘后的第 ${targetIdx} 页完整 <div class="slide-container" id="slide${targetIdx}" ...>...</div>**，切勿输出其他页！
-要求：
-1. 延续整份演示文稿的视觉风格与配色；若用户要求更换背景，请使用干净纯粹的 CSS 渐变 / 几何光影 / 纯矢量 SVG 装饰，严禁复用包含封面文字的图片作为内页背景；
-2. 内联 SVG 的 <defs> / linearGradient / radialGradient ID 请统一加上 s${targetIdx}_ 前缀，避免与其他页 ID 冲突。
-${styleSnippet ? `\n共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
-当前第 ${targetIdx} 页原 HTML（请基于此页按用户指令修改）：\n${currentTargetHtml}`,
-    );
+    userParts.push(replacePagePrompt(intent.pageNumber, prevCount, existingSlides[intent.pageNumber - 1] ?? '', opts.currentHeadCss));
   } else if (intent.mode === 'append') {
     const nextIdx = prevCount + 1;
     const styleSnippet = opts.currentHeadCss ? opts.currentHeadCss.slice(0, 2000) : '';
@@ -566,16 +765,16 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
     );
   }
 
-  if (contextText) {
-    userParts.push(contextText);
-  }
+  if (docText) userParts.push(docText);
+  if (designText) userParts.push(designText);
 
   const messages = [
-    { role: 'system' as const, content: SLIDE_SYSTEM_PROMPT },
+    { role: 'system' as const, content: buildSlideSystemPrompt(imageBudget, turnMode === 'replace' ? 'revise' : 'draw') },
     { role: 'user' as const, content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
   ];
 
   let usage: LlmUsage | undefined;
+  let truncated = false;
   const raw = await llm.chat(messages, {
     temperature: 0.45,
     maxTokens: 32000,
@@ -584,10 +783,40 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
     onUsage: (u) => {
       usage = u;
     },
+    onTruncated: () => {
+      truncated = true;
+    },
   });
 
   const newParsed = parseHtmlSlides(raw, opts.project.title || 'AI 直出幻灯片');
-  const newSlides = splitBalancedSlides(newParsed.slidesHtml);
+  // 定向重绘只会采用第一页，先裁掉多余输出，避免为丢弃的页面付费生图
+  const rawSlides = splitBalancedSlides(newParsed.slidesHtml).slice(0, turnMode === 'replace' ? 1 : undefined);
+  // 防丢页：结果不完整时绝不覆盖原稿；新生成的页面则只保留完整的那几页
+  let notice = implicitNotice;
+  if (prevCount === 0 && !resolveImageModel() && maxAutoImagesPerDeck() > 0 && !wantsNoImages(opts.prompt)) notice = NO_IMAGE_MODEL_NOTICE;
+  if (truncated) {
+    if (turnMode === 'replace' || (turnMode === 'full' && prevCount > 0) || rawSlides.length < 2) {
+      throw new Error(`${TRUNCATED_MSG}，${prevCount > 0 ? '已保留原稿。请缩小修改范围，' : '请减少单页内容，或改为先出大纲再逐页生成，'}然后重试`);
+    }
+    rawSlides.pop();
+    notice = `${TRUNCATED_MSG}，已保留 ${rawSlides.length} 个完整页面，可继续生成后面的页。`;
+  }
+  if (intent.mode === 'full' && prevCount > 0 && rawSlides.length < prevCount && !allowsFewerPages(opts.prompt)) {
+    throw new Error(`模型只返回了 ${rawSlides.length} 页（原稿 ${prevCount} 页），为避免丢页已保留原稿，请重试`);
+  }
+  const hydrated = await hydrateAiImageSlots({
+    projectId: opts.project.id,
+    slides: rawSlides,
+    maxImages: turnMode === 'full' ? Math.min(imageBudget, imageQuotaForPages(rawSlides.length)) : imageBudget,
+    headCss: [opts.currentHeadCss, newParsed.headCss].filter(Boolean).join('\n'),
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, existingSlides) : [],
+    signal: opts.signal,
+    onProgress: (text) => opts.onChunk?.({ kind: 'status', text }),
+  });
+  opts.signal?.throwIfAborted();
+  const newSlides = hydrated.slides;
+  notice = [notice, imageFailureNotice(hydrated)].filter(Boolean).join('') || undefined;
+  usage = mergeUsages([usage, ...hydrated.usages]);
 
   if (intent.mode === 'replace' || intent.mode === 'background' || intent.mode === 'text-patch') {
     const nextSlides = [...existingSlides];
@@ -604,6 +833,7 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
       action: 'generate',
       focusSlideIndex: intent.pageNumber - 1,
       replacedPage: intent.pageNumber,
+      ...(notice ? { notice } : {}),
       ...(usage ? { usage } : {}),
     };
   }
@@ -616,7 +846,8 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
         model: llm.label,
         action: 'append',
         focusSlideIndex: Math.max(0, newSlides.length - 1),
-        ...(usage ? { usage } : {}),
+        ...(notice ? { notice } : {}),
+      ...(usage ? { usage } : {}),
       };
     }
     const combinedSlides = [...existingSlides, ...newSlides];
@@ -631,6 +862,7 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
       model: llm.label,
       action: 'append',
       focusSlideIndex: prevCount,
+      ...(notice ? { notice } : {}),
       ...(usage ? { usage } : {}),
     };
   }
@@ -640,7 +872,8 @@ ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（
     model: llm.label,
     action: 'generate',
     focusSlideIndex: 0,
-    ...(usage ? { usage } : {}),
+    ...(notice ? { notice } : {}),
+      ...(usage ? { usage } : {}),
   };
 }
 
@@ -666,6 +899,9 @@ export async function patchHtmlCanvasElement(opts: {
       )
     : [];
 
+  // 局部修改仅在用户明确要图时开放 1 个配图占位
+  const imageBudget = resolveImageModel() && !extraImages.length ? followupImageBudget(opts.instruction, 'replace', maxAutoImagesPerDeck(), 1) : 0;
+
   const userPrompt = [
     `修改指令：${opts.instruction}`,
     `选中的目标元素（${opts.elementLabel}）：\n\`\`\`html\n${opts.elementHtml}\n\`\`\``,
@@ -674,23 +910,37 @@ export async function patchHtmlCanvasElement(opts: {
   ].join('\n\n');
 
   let usage: LlmUsage | undefined;
+  let truncated = false;
   const raw = await llm.chat(
     [
-      { role: 'system', content: PATCH_SYSTEM_PROMPT },
+      { role: 'system', content: imageBudget > 0 ? `${PATCH_SYSTEM_PROMPT}\n\n【AI 配图占位（本次最多 1 个）】\n${IMAGE_SLOT_PROTOCOL}` : PATCH_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt, ...(extraImages.length ? { images: extraImages } : {}) },
     ],
     {
       temperature: 0.35,
       maxTokens: 10000,
       signal: opts.signal,
+      onTruncated: () => {
+        truncated = true;
+      },
       onUsage: (u) => {
         usage = u;
       },
     },
   );
 
-  const html = stripScripts(stripCodeFence(raw));
-  if (!html) throw new Error('模型未返回有效的 HTML 修改片段');
+  if (truncated) throw new Error(`${TRUNCATED_MSG}，未做修改，请选中更小的元素后重试`);
+  const patched = stripScripts(stripCodeFence(raw));
+  if (!patched) throw new Error('模型未返回有效的 HTML 修改片段');
+  const hydrated = await hydrateAiImageSlots({
+    projectId: opts.project.id,
+    slides: [patched],
+    maxImages: imageBudget,
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, [opts.slideHtml]) : [],
+    signal: opts.signal,
+  });
+  const html = hydrated.slides[0];
+  usage = mergeUsages([usage, ...hydrated.usages]);
 
   const isFullSlide = /^\s*<div\b[^>]*class=["'][^"']*\bslide-container\b[^"']*["']/i.test(html);
   return {
@@ -850,6 +1100,8 @@ function formatOutlineSlideSpec(s: SlideContent, idx: number, total: number): st
     `页面标题：${s.title}`,
   ];
   if (s.subtitle) lines.push(`副标题/导语：${s.subtitle}`);
+  if (s.meta) lines.push(`署名/日期/联系方式：${s.meta}`);
+  if (s.visual) lines.push(`本页视觉主角：${s.visual}`);
   if (s.bullets?.length) lines.push(`核心要点：\n${s.bullets.map((b, i) => `${i + 1}. ${b}`).join('\n')}`);
   if (s.items?.length) {
     lines.push(
@@ -858,11 +1110,36 @@ function formatOutlineSlideSpec(s: SlideContent, idx: number, total: number): st
         .join('\n')}`,
     );
   }
+  for (const [name, col] of [['左栏', s.left], ['右栏', s.right]] as const) {
+    if (col && (col.heading || col.bullets.length)) {
+      lines.push(`${name}「${col.heading}」：\n${col.bullets.map((b, i) => `${i + 1}. ${b}`).join('\n')}`);
+    }
+  }
+  if (s.image?.src) lines.push(`本页指定图片：${s.image.src}`);
+  if (s.image?.caption) lines.push(`配图应展示：${s.image.caption}`);
   if (s.table?.length) {
     lines.push(`数据表格：\n${s.table.map((r) => r.join(' | ')).join('\n')}`);
   }
+  if (s.takeaway) lines.push(`底栏核心结论：${s.takeaway}`);
   if (s.notes) lines.push(`演讲重点参考：${s.notes.slice(0, 260)}`);
   return lines.join('\n');
+}
+
+/** 读取某页根容器上由模型标注的版式骨架名（data-layout） */
+function readSlideLayout(slideHtml: string | undefined): string {
+  const root = slideHtml?.match(/<div\b[^>]*\bslide-container\b[^>]*>/i)?.[0] ?? '';
+  return root.match(/data-layout=["']([\w-]{2,30})["']/i)?.[1] ?? '';
+}
+
+/** 前序页面已用骨架摘要，防止逐页独立生成时连续多页构图雷同 */
+export function describePreviousLayouts(slides: string[], idx: number): string {
+  const used = slides
+    .slice(0, idx)
+    .map((s, i) => ({ page: i + 1, layout: readSlideLayout(s) }))
+    .filter((x) => x.layout);
+  if (!used.length) return '';
+  const banned = [...new Set(used.slice(-2).map((x) => x.layout))];
+  return `【版式去重】前序各页骨架：${used.map((x) => `P${x.page}=${x.layout}`).join('、')}。本页禁止再用 ${banned.join('、')}，并优先选择前面没用过的骨架。`;
 }
 
 /**
@@ -878,12 +1155,13 @@ export async function generateHtmlSlideFromOutline(opts: {
   currentHtml?: string;
   currentHeadCss?: string;
   signal?: AbortSignal;
-  onChunk?: (chunk: { kind: 'thought' | 'text'; text: string }) => void;
+  onChunk?: (chunk: CanvasChunk) => void;
 }): Promise<{
   parsed: ParsedHtmlSlides;
   model: string;
   focusSlideIndex: number;
   usage?: LlmUsage;
+  notice?: string;
   slideTitle: string;
 }> {
   const llm = getLlm('generate');
@@ -901,12 +1179,15 @@ export async function generateHtmlSlideFromOutline(opts: {
   const innerChromeRef = idx >= 2 && existingSlides[1] ? extractInnerSlideChrome(existingSlides[1]) : '';
 
   // 第 1 页带参考图/母版视觉定调；第 2..N 页只带精简文档摘要，绝不重传封面参考图，省 Token 且杜绝文字底图污染
-  const { images: allImages, contextText } = buildProjectCanvasContext(opts.project);
+  const { images: allImages, docText, designText } = buildProjectCanvasContext(opts.project);
   const images = idx === 0 ? allImages : [];
-  const trimmedContext = idx === 0 ? contextText : contextText.slice(0, 3200);
+  const briefText = briefForCanvas(opts.project.brief);
+  const imageBudget =
+    resolveImageModel() && !wantsNoImages(briefText) && planOutlineImagePages(opts.outline).has(idx) ? 1 : 0;
 
   const userParts = [
     `演示文稿总标题：${opts.outline.title}`,
+    briefText,
     `【整份大纲目录（共 ${total} 页）】\n${toc}`,
     styleAnchor
       ? `【视觉风格锚点（严格延续第 1 页配色、字体、卡片质感与留白节奏，但严禁复用包含封面文字的图片作为背景）】\n${styleAnchor}`
@@ -914,25 +1195,32 @@ export async function generateHtmlSlideFromOutline(opts: {
     innerChromeRef
       ? `【前序内页（第 2 页）页眉标题区与页脚规范（极其重要：除非大纲明确要求改变风格，否则请直接复用同一套页眉结构——包括左侧装饰竖条/眉标胶囊/英文副标/主标题字号与字重/副标题位置、右上角版本与页码徽章样式及页脚，仅替换本页章节号、标题文案与页码 ${String(idx + 1).padStart(2, '0')}）】\n${innerChromeRef}`
       : idx === 1
-        ? `【内页版式定调提示】：本页是全套演示的第 1 个内页，请设计一套克制统一、适合后续第 3..${total} 页直接复用的顶部页眉标题区（含左侧装饰条/眉标胶囊/主标题/副标题/右上角页码徽章）与简洁页脚，呼应封面配色与视觉语言。`
+        ? `【内页版式定调提示】：本页是全套演示的第 1 个内页，请设计一套克制统一、适合后续第 3..${total} 页直接复用的顶部页眉标题区（含眉标/主标题/副标题/右上角页码徽章）与简洁页脚，呼应封面配色与视觉语言。`
         : '',
+    describePreviousLayouts(existingSlides, idx),
     `【本次任务：只生成第 ${idx + 1} 页幻灯片（id="slide${idx + 1}"）】\n${formatOutlineSlideSpec(slideSpec, idx, total)}`,
     `要求：
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
-2. 充分将本页大纲要点高质感视觉化（顶级排版层级、1px 精密网格、精致卡片/表格/扁平架构或严谨数据图表；严禁手绘廉价卡通 3D 方块或漂浮虚线圆环），如使用内联 SVG 数据图表或连线，其 defs/gradient ID 统一加 s${idx + 1}_ 前缀。`,
-    trimmedContext || '',
+2. 大纲是内容依据而不是排版清单：先确定本页唯一的视觉主角，再精炼文字围绕它排布，不要把每条要点都做成同样的白卡；事实与数字不得改动或编造。
+3. ${imageBudget > 0 ? '本页是整套中安排配图的页面，请使用 1 个 data-ai-image 占位块作为视觉主角。' : '本页不使用 AI 配图，视觉主角用图表、架构图、主色实底中枢或特大数字承担。'}`,
+    designText,
+    docText.slice(0, idx === 0 ? 12000 : 2400),
   ].filter(Boolean);
 
   let usage: LlmUsage | undefined;
+  let truncated = false;
   const raw = await llm.chat(
     [
-      { role: 'system', content: SLIDE_SYSTEM_PROMPT },
+      { role: 'system', content: buildSlideSystemPrompt(imageBudget) },
       { role: 'user', content: userParts.join('\n\n'), ...(images.length ? { images } : {}) },
     ],
     {
       temperature: 0.45,
       maxTokens: 16000,
       signal: opts.signal,
+      onTruncated: () => {
+        truncated = true;
+      },
       onChunk: opts.onChunk ? (delta, kind) => opts.onChunk?.({ kind, text: delta }) : undefined,
       onUsage: (u) => {
         usage = u;
@@ -940,8 +1228,20 @@ export async function generateHtmlSlideFromOutline(opts: {
     },
   );
 
+  if (truncated) throw new Error(`第 ${idx + 1} 页${TRUNCATED_MSG}，未写入画布，请重试或精简本页大纲`);
   const newParsed = parseHtmlSlides(raw, opts.outline.title || opts.project.title || 'AI 直出幻灯片');
-  const generatedOne = splitBalancedSlides(newParsed.slidesHtml)[0] ?? newParsed.slidesHtml;
+  const hydrated = await hydrateAiImageSlots({
+    projectId: opts.project.id,
+    slides: [splitBalancedSlides(newParsed.slidesHtml)[0] ?? newParsed.slidesHtml],
+    maxImages: imageBudget,
+    headCss: newParsed.headCss,
+    referenceImages: imageBudget > 0 ? loadImageStyleRefs(opts.project, existingSlides) : [],
+    signal: opts.signal,
+    onProgress: (text) => opts.onChunk?.({ kind: 'status', text }),
+  });
+  opts.signal?.throwIfAborted();
+  const generatedOne = hydrated.slides[0];
+  usage = mergeUsages([usage, ...hydrated.usages]);
 
   const nextSlides = [...existingSlides];
   while (nextSlides.length < idx) {
@@ -965,6 +1265,7 @@ export async function generateHtmlSlideFromOutline(opts: {
     focusSlideIndex: idx,
     ...(usage ? { usage } : {}),
     slideTitle: slideSpec.title,
+    ...(idx === 0 && !resolveImageModel() && maxAutoImagesPerDeck() > 0 && !wantsNoImages(briefText) ? { notice: NO_IMAGE_MODEL_NOTICE } : hydrated.failed ? { notice: imageFailureNotice(hydrated) } : {}),
   };
 }
 

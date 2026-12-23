@@ -43,9 +43,19 @@ function keyForProvider(p: ProviderConfig): string | null {
   return null;
 }
 
-/** 自动发现已配置的生图模型（零手动配置） */
-export function resolveImageModel(): { provider: ProviderConfig; model: string; key: string } | null {
+/** Gemini 官方接口的同一个 Key 即可调用生图模型，模型列表里没勾选时默认使用它 */
+const DEFAULT_GEMINI_IMAGE_MODEL = GEMINI_IMAGE_PRIORITY[0];
+const isOfficialGemini = (baseUrl: string) => /^https:\/\/generativelanguage\.googleapis\.com(?:\/|$)/i.test(baseUrl.trim());
+
+/** 自动发现可用的生图模型；configuredOnly 只认模型列表中明确配置的 */
+export function resolveImageModel(opts: { configuredOnly?: boolean } = {}): { provider: ProviderConfig; model: string; key: string } | null {
   const cfg = loadModelConfig();
+
+  // 0) 用户在「模型与流程」里明确选择的配图模型
+  const [pid, ...rest] = (cfg.routing.image ?? '').split(':');
+  const chosen = rest.length ? cfg.providers.find((p) => p.id === pid) : undefined;
+  const chosenKey = chosen ? keyForProvider(chosen) : null;
+  if (chosen && chosenKey !== null) return { provider: chosen, model: rest.join(':'), key: chosenKey };
 
   // 1) 优先匹配 Gemini 原生生图模型（按速度和稳定度排序）
   for (const p of cfg.providers) {
@@ -70,35 +80,91 @@ export function resolveImageModel(): { provider: ProviderConfig; model: string; 
     if (hit) return { provider: p, model: hit, key };
   }
 
+  // 3) 都没配置时，有 Gemini 官方 Key 就直接用默认生图模型
+  if (!opts.configuredOnly) {
+    for (const p of cfg.providers) {
+      const key = p.type === 'gemini' && isOfficialGemini(p.baseUrl) ? keyForProvider(p) : null;
+      if (key) return { provider: p, model: DEFAULT_GEMINI_IMAGE_MODEL, key };
+    }
+  }
+
   return null;
 }
 
-function pickAspectRatio(w?: number, h?: number): '16:9' | '4:3' | '1:1' | '3:4' {
+/** 设置页可选的配图模型：已勾选的生图模型，加上 Gemini 官方 Key 可直接使用的几款 */
+export function listImageModelOptions(): { ref: string; label: string }[] {
+  const seen = new Map<string, string>();
+  for (const p of loadModelConfig().providers) {
+    if (p.type === 'anthropic' || keyForProvider(p) === null) continue;
+    const models = p.models.filter((m) => /image|banana|imagen|dall-e|flux|kolors|stable-diffusion|sdxl/i.test(m));
+    if (p.type === 'gemini' && isOfficialGemini(p.baseUrl)) models.push(...GEMINI_IMAGE_PRIORITY);
+    for (const m of models) seen.set(`${p.id}:${m}`, `${p.name || p.id} · ${m}`);
+  }
+  return [...seen].map(([ref, label]) => ({ ref, label }));
+}
+
+export const IMAGE_ASPECT_RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4'] as const;
+export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
+
+/** hero-right / isometric-white / banner-top / ambient-bg 为商业 PPT 专用构图，illustration / icon 为通用素材 */
+export type ImageKind = 'hero-right' | 'isometric-white' | 'banner-top' | 'ambient-bg' | 'illustration' | 'icon';
+
+export interface ImagePalette {
+  /** 页面底色 #RRGGBB */
+  background: string;
+  dark: boolean;
+  accents: string[];
+}
+
+function pickAspectRatio(w?: number, h?: number): ImageAspectRatio {
   if (!w || !h) return '16:9';
   const r = w / h;
+  if (r >= 2.05) return '21:9';
   if (r >= 1.55) return '16:9';
   if (r >= 1.15) return '4:3';
   if (r <= 0.85) return '3:4';
   return '1:1';
 }
 
-function buildVisualPrompt(
+const PREMIUM_3D_STYLE =
+  'Render style: photorealistic high-end 3D render for a premium enterprise keynote, physically based materials (frosted glass, satin metal, matte ceramic) with fine bevels and rich surface detail, soft global illumination, clean studio lighting, subtle contact shadow, restrained realistic detail; not cartoonish, not toy-like, no neon glow, no lens flare.';
+
+function compositionRule(kind: ImageKind, palette?: ImagePalette): string {
+  const bg = palette?.background ?? '#FFFFFF';
+  const seamless = `a perfectly seamless, uniform solid ${bg} background`;
+  switch (kind) {
+    case 'hero-right':
+      return `${PREMIUM_3D_STYLE} Composition: cover hero visual. Place the main subject in the right two thirds; the left third fades into empty ${bg} space reserved for a headline. Blend all outer areas smoothly into ${bg}.`;
+    case 'isometric-white':
+      return `${PREMIUM_3D_STYLE} Composition: one complete isometric 3D model, centered, occupying about 70% of the frame, fully visible and never cropped, on ${seamless}. No horizon, no floor line, no scenery, no frame, no vignette; keep all four edges and corners empty.`;
+    case 'banner-top':
+      return `${PREMIUM_3D_STYLE} Composition: ultra-wide panoramic banner. Subjects spread horizontally along the upper and middle area; the lower third dissolves softly into plain ${bg}.`;
+    case 'ambient-bg':
+      return `Composition: very subtle abstract slide background of smooth frosted-glass curves and soft gradients based on ${bg}, extremely low contrast, large empty center for readable content, no distinct objects.`;
+    case 'icon':
+      return 'Asset type: single centered modern enterprise UI icon / 3D badge with generous clean margins, clean pure or subtly tinted background, sharp silhouette, suitable for a PowerPoint slide icon.';
+    case 'illustration':
+      return 'Asset type: modern enterprise presentation visual illustration, crisp lighting, high contrast, uncluttered composition.';
+  }
+}
+
+export function buildVisualPrompt(
   rawPrompt: string,
   opts: {
     theme?: Theme;
     styleGuide?: string;
     hasRefImages?: boolean;
-    kind?: 'illustration' | 'icon';
+    kind?: ImageKind;
+    palette?: ImagePalette;
     variationHint?: string;
   },
 ): string {
   const palette = opts.theme
     ? `Color palette: primary #${opts.theme.colors.primary}, accent #${opts.theme.colors.accent}, light clean surface #${opts.theme.colors.background}.`
-    : '';
-  const kindRule =
-    opts.kind === 'icon'
-      ? 'Asset type: single centered modern enterprise UI icon / 3D badge with generous clean margins, clean pure or subtly tinted background, sharp silhouette, suitable for a PowerPoint slide icon.'
-      : 'Asset type: modern enterprise presentation visual illustration, crisp lighting, high contrast, uncluttered composition.';
+    : opts.palette
+      ? `Color palette: ${opts.palette.accents.length ? `accents ${opts.palette.accents.join(', ')} with neutral tones` : 'restrained cool neutral tones'}, matching a ${opts.palette.dark ? 'dark' : 'light'} slide with background ${opts.palette.background}.`
+      : '';
+  const kindRule = compositionRule(opts.kind ?? 'illustration', opts.palette);
   const refRule = opts.hasRefImages
     ? 'STYLE REFERENCE: Follow the attached template reference image(s) closely for artistic style, color grading, material finish, lighting, and graphic language. Create a brand-new subject matching the prompt; DO NOT copy any text, logos, or layout from the reference.'
     : '';
@@ -109,7 +175,7 @@ function buildVisualPrompt(
     kindRule,
     refRule,
     opts.variationHint ?? '',
-    'STRICT: DO NOT render any text, letters, numbers, labels, watermarks, or UI words inside the image.',
+    'STRICT: DO NOT render any text, Chinese characters, letters, numbers, labels, logos, watermarks, UI cards or UI words inside the image.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -123,7 +189,9 @@ export async function generateProjectImage(opts: {
   theme?: Theme;
   styleGuide?: string;
   referenceImages?: StyleReferenceImage[];
-  kind?: 'illustration' | 'icon';
+  kind?: ImageKind;
+  aspectRatio?: ImageAspectRatio;
+  palette?: ImagePalette;
   variationHint?: string;
   signal?: AbortSignal;
 }): Promise<GeneratedImageAsset | null> {
@@ -132,13 +200,14 @@ export async function generateProjectImage(opts: {
 
   const { provider, model, key } = picked;
   const base = provider.baseUrl.replace(/\/+$/, '');
-  const aspectRatio = opts.kind === 'icon' ? '1:1' : pickAspectRatio(opts.width, opts.height);
+  const aspectRatio = opts.kind === 'icon' ? '1:1' : (opts.aspectRatio ?? pickAspectRatio(opts.width, opts.height));
   const refs = (opts.referenceImages ?? []).slice(0, 3);
   const fullPrompt = buildVisualPrompt(opts.prompt, {
     theme: opts.theme,
     styleGuide: opts.styleGuide,
     hasRefImages: refs.length > 0 && provider.type === 'gemini',
     kind: opts.kind,
+    palette: opts.palette,
     variationHint: opts.variationHint,
   });
   const timeoutMs = Math.max(provider.timeoutMs ?? 90_000, 90_000);
@@ -201,7 +270,7 @@ export async function generateProjectImage(opts: {
         if (imgBuf) break;
       }
     } else {
-      const size = aspectRatio === '16:9' ? '1536x1024' : aspectRatio === '3:4' ? '1024x1536' : '1024x1024';
+      const size = aspectRatio === '16:9' || aspectRatio === '21:9' ? '1536x1024' : aspectRatio === '3:4' ? '1024x1536' : '1024x1024';
       const res = await proxyFetch(`${base}/images/generations`, {
         method: 'POST',
         headers: {

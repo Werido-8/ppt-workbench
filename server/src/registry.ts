@@ -215,7 +215,11 @@ export interface SkillInfo {
   description: string;
   maxChars?: number;
   file?: string;
+  /** AI 直出画布各环节注入的精简摘要文件（相对 Skill 目录） */
+  canvas?: Partial<Record<CanvasSkillPhase, string>>;
 }
+/** outline：写大纲时规划主视觉；draw：生成新页；revise：重绘已有页 */
+export type CanvasSkillPhase = 'outline' | 'draw' | 'revise';
 
 const SKILL_DIR = path.join(DATA_DIR, 'skills');
 export function listSkills(): SkillInfo[] {
@@ -237,10 +241,28 @@ export function skillInstructions(id: string): string {
   return text.length > max ? text.slice(0, max) + '\n…（已截断）' : text;
 }
 
+/** 画布专用 Skill 摘要：每次请求只带当前环节需要的几条，单个最多 700 字；改动 canvas*.md 后立即生效 */
+export function canvasSkillBlock(phase: CanvasSkillPhase): string {
+  return listSkills()
+    .flatMap((s) => {
+      const f = s.canvas?.[phase];
+      const file = f ? path.join(SKILL_DIR, s.id, path.basename(f)) : '';
+      if (!file || !fs.existsSync(file)) return [];
+      const text = fs.readFileSync(file, 'utf8').trim().slice(0, 700);
+      return text ? [`〔${s.name}〕\n${text}`] : [];
+    })
+    .join('\n\n');
+}
+
 export function skillDoc(id: string): string | null {
   if (!listSkills().some((s) => s.id === id)) return null;
   const f = path.join(SKILL_DIR, id, 'SKILL.md');
-  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
+  if (!fs.existsSync(f)) return null;
+  const extra = [...new Set(Object.values(listSkills().find((s) => s.id === id)?.canvas ?? {}))]
+    .map((name) => path.join(SKILL_DIR, id, path.basename(name)))
+    .filter((x) => fs.existsSync(x))
+    .map((x) => `\n\n======== AI 直出画布使用的摘要（${path.basename(x)}） ========\n${fs.readFileSync(x, 'utf8').trim()}`);
+  return fs.readFileSync(f, 'utf8') + extra.join('');
 }
 
 // ---------------- 生成流程 ----------------

@@ -1,1 +1,1 @@
-{ "id": "exec-accurate-tech-writing", "name": "管理层通俗化与准确性把关", "source": "workspace", "mode": "instructions", "stages": ["outline", "fix", "edit"], "description": "技术内容改写为管理层能看懂的业务语言，并按清单检查夸大、虚构数据等问题。", "maxChars": 3600 }
+{ "id": "exec-accurate-tech-writing", "name": "管理层通俗化与准确性把关", "source": "workspace", "mode": "instructions", "stages": ["outline", "fix", "edit"], "description": "技术内容改写为管理层能看懂的业务语言，并按清单检查夸大、虚构数据等问题。", "maxChars": 3600, "canvas": {"draw":"canvas.md","revise":"canvas.md"} }

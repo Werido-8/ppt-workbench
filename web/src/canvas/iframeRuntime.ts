@@ -7,6 +7,7 @@
  * - 直接通过同源 `iframe.contentDocument` 与父级 React 双向通信，不依赖易失效的内联脚本握手。
  */
 import type { HtmlSelectedStyle } from './iframeShell';
+import { auditSlide, type SlideIssue } from './slideAudit';
 
 export interface IframeSelectionPayload {
   slideIndex: number;
@@ -47,6 +48,8 @@ export interface IframeRuntimeController {
   insertEl: (opts: { kind: 'text' | 'image'; src?: string; alt?: string; text?: string }) => void;
   replaceImage: (src: string) => void;
   getCleanSlidesHtml: () => { slidesHtml: string; slideCount: number };
+  /** 对当前页做渲染后几何自检 */
+  auditCurrentSlide: () => SlideIssue[];
   destroy: () => void;
 }
 
@@ -1197,6 +1200,13 @@ export function attachIframeRuntime(
     },
     replaceImage(src: string) {
       if (!selectedEl || !src) return;
+      // 换图保留原 <img> 的定位、圆角与渐隐遮罩，否则主视觉会丢失布局并露出矩形边
+      if (selectedEl.tagName.toUpperCase() === 'IMG') {
+        selectedEl.setAttribute('src', src);
+        notifySelection(selectedEl);
+        emitHtmlChanged('patch');
+        return;
+      }
       const r = selectedEl.getBoundingClientRect();
       const wr = wrapper.getBoundingClientRect();
       const scale = wr.width > 0 ? wr.width / 1280 : currentZoom;
@@ -1213,6 +1223,10 @@ export function attachIframeRuntime(
     },
     getCleanSlidesHtml() {
       return { slidesHtml: getCleanSlidesHtml(), slideCount: getSlides().length };
+    },
+    auditCurrentSlide() {
+      const slide = getSlides()[currentSlide];
+      return slide ? auditSlide(slide, win) : [];
     },
     destroy() {
       if (inputTimer !== null) win.clearTimeout(inputTimer);

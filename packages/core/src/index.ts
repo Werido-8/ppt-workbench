@@ -6,3 +6,4 @@ export * from './template';
 export * from './layouts';
 export * from './check';
 export * from './validate';
+export * from './canvasIntent';

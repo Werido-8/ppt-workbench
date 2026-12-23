@@ -249,7 +249,9 @@ function applyCssMaskToCanvas(
     let cx = elOriginX + elW / 2;
     let cy = elOriginY + elH / 2;
     let stopIdx = 0;
-    if (/circle|ellipse|\bat\b/i.test(parts[0])) {
+    const shape = parts[0].toLowerCase();
+    const hasShape = /circle|ellipse|closest-|farthest-|\bat\b/.test(shape);
+    if (hasShape) {
       const atM = parts[0].match(/at\s+([\d.]+)%\s+([\d.]+)%/i);
       if (atM) {
         cx = elOriginX + (elW * Number(atM[1])) / 100;
@@ -257,8 +259,21 @@ function applyCssMaskToCanvas(
       }
       stopIdx = 1;
     }
-    const maxR = Math.max(elW, elH) * 0.72;
-    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
+    // 与浏览器一致：默认是 farthest-corner 椭圆，两轴半径不同；此前按正圆近似会让横图上下边缘不渐隐、露出矩形边
+    const sideX = [cx - elOriginX, elOriginX + elW - cx];
+    const sideY = [cy - elOriginY, elOriginY + elH - cy];
+    const pick = shape.includes('closest') && hasShape ? Math.min : Math.max;
+    let rx = pick(...sideX);
+    let ry = pick(...sideY);
+    if (/\bcircle\b/.test(shape) && hasShape) {
+      rx = ry = shape.includes('-side') ? pick(rx, ry) : Math.hypot(rx, ry);
+    } else if (!shape.includes('-side')) {
+      rx *= Math.SQRT2;
+      ry *= Math.SQRT2;
+    }
+    rx = Math.max(1, rx);
+    ry = Math.max(1, ry);
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
     const rawStops = parts.slice(stopIdx);
     rawStops.forEach((s, idx) => {
       const colMatch = s.match(/rgba?\([^)]+\)|#[0-9a-f]{3,6}|\b(?:transparent|black|white)\b/i);
@@ -271,7 +286,9 @@ function applyCssMaskToCanvas(
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
     ctx.fillStyle = grad;
-    ctx.fillRect(elOriginX - 4, elOriginY - 4, elW + 8, elH + 8);
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    ctx.fillRect((elOriginX - 4 - cx) / rx, (elOriginY - 4 - cy) / ry, (elW + 8) / rx, (elH + 8) / ry);
     ctx.restore();
   }
 }
