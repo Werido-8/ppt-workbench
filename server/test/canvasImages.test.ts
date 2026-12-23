@@ -286,7 +286,7 @@ describe('画布接口：自动配图端到端', () => {
     expect(both.deck.messages.at(-1).content).toContain('追加新页面');
     expect(imageCalls).toHaveLength(2);
     expect(both.deck.html).not.toContain(first.deck.html.match(/ai-[\w-]+\.\w+/)[0]);
-    expect(lastText.user).toContain('延续封面画面');
+    expect(lastText.system).toContain('每页背景由你按本页内容自行设计');
   });
 
   it('生图接口报错时仍保存排版结果', async () => {

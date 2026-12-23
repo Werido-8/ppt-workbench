@@ -282,13 +282,6 @@ function loadImageStyleRefs(project: ProjectRow, slides: string[], prompt = ''):
   return loadVisualImagesFromItems(urls.map((url) => ({ url })), { maxCount: 2, maxTotalBytes: 4_000_000 });
 }
 
-/** 把封面主视觉交给内页当淡背景，整套画风连贯，也不用再生成一张图 */
-function coverBackdropHint(slides: string[]): string {
-  const url = listAiImageUrls(slides[0] ?? '')[0];
-  if (!url) return '';
-  return `【延续封面画面】封面主视觉图：${url}（无文字）。本页没有占大面积的主视觉图时，请把它作为淡背景，放在根容器的第一个子元素：<img src="${url}" alt="" style="position:absolute;left:0;top:0;width:1280px;height:720px;object-fit:cover;opacity:0.28;pointer-events:none;">。可按需要调整位置和不透明度（0.15–0.4），让画面主要露在右上或边角，标题和正文下方保持干净，卡片用接近不透明的浅底。`;
-}
-
 function countSlides(html: string): number {
   const m = html.match(/class=["'][^"']*\bslide-container\b[^"']*["']/gi);
   return m ? m.length : 0;
@@ -794,8 +787,6 @@ export async function generateHtmlCanvasSlides(opts: {
 ${styleSnippet ? `\n前页共用样式参考：\n<style>\n${styleSnippet}\n</style>` : ''}
 ${headerChromeRef ? `\n前序内页（第 2 页）页眉与页脚参考片段（请复用其标题区及周边徽章样式）：\n${headerChromeRef}` : `\n前页根容器样式参考：\n${openingHeader}`}`,
     );
-    const backdrop = coverBackdropHint(existingSlides);
-    if (backdrop) userParts.push(backdrop);
   } else if (existingSlides.length > 0) {
     userParts.push(
       `当前已有的幻灯片 HTML（请基于用户的新指令在此基础上修改或重绘，输出完整更新后的所有 .slide-container）：\n${opts.currentHeadCss ? `<style>\n${opts.currentHeadCss}\n</style>\n` : ''}${existingSlides.join('\n\n')}`,
@@ -1146,7 +1137,6 @@ export async function generateHtmlSlideFromOutline(opts: {
 1. 只输出第 ${idx + 1} 页完整 <div class="slide-container" id="slide${idx + 1}" style="width:1280px;height:720px;...">...</div>，切勿输出其他页！
 2. 大纲是内容依据而不是排版清单：先确定本页的视觉重心和层次，再把每条要点讲充实，不要把所有要点都做成同样的白卡；事实与数字不得改动或编造。
 3. ${imageBudget > 0 ? '本页是整套中安排配图的页面，请使用 1 个 data-ai-image 占位块作为视觉主角。' : '本页不使用 AI 配图，视觉主角用图表、架构图、主色实底中枢或大字承担。'}`,
-    idx > 0 && !imageBudget ? coverBackdropHint(existingSlides) : '',
     designText,
     docText.slice(0, idx === 0 ? 12000 : 2400),
   ].filter(Boolean);
