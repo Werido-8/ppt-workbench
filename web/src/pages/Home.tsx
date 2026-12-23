@@ -224,7 +224,7 @@ function isHtmlCover(c: ProjectCoverData | undefined): c is HtmlCoverData {
   return !!c && typeof c === 'object' && 'kind' in c && c.kind === 'html';
 }
 
-const ProjectCover = React.memo(function ProjectCover({
+export const ProjectCover = React.memo(function ProjectCover({
   project,
   index,
   tplName,

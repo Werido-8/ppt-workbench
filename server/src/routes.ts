@@ -1540,10 +1540,10 @@ export async function registerRoutes(app: FastifyInstance) {
     }
   });
 
-  /** 分享管理：列出所有生成过链接的项目 */
+  /** 分享管理：列出所有正在分享的项目 */
   app.get('/api/shares', async () => Projects.listShares());
 
-  /** 作废链接：清掉地址和口令，旧链接永久失效；以后再分享会生成新链接 */
+  /** 删除分享：清掉地址和口令，旧链接永久失效；以后再分享会生成新链接 */
   app.delete('/api/projects/:id/canvas/share', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!Projects.title(id)) return notFound(reply);

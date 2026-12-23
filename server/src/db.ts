@@ -279,27 +279,27 @@ export const Projects = {
     const r = db.prepare('SELECT * FROM projects WHERE share_token = ? AND share_enabled = 1').get(token);
     return r ? rowToProject(r as Record<string, unknown>) : null;
   },
-  /** 所有生成过分享链接的项目，开启中的在前；不读整份画布，避免列表变慢 */
+  /** 所有正在分享的项目，最近开启的在前；不读整份画布，避免列表变慢 */
   listShares() {
     return db
       .prepare(
-        `SELECT id, title, share_token, share_enabled, shared_at, COALESCE(slide_count, 0) AS slides,
+        `SELECT id, title, share_token, shared_at, updated_at, COALESCE(slide_count, 0) AS slides,
          COALESCE(share_passcode, '') <> '' AS has_passcode,
          COALESCE(json_extract(html_deck_json, '$.shareNotes'), 0) AS notes
-         FROM projects WHERE share_token IS NOT NULL
-         ORDER BY share_enabled DESC, COALESCE(shared_at, updated_at) DESC`,
+         FROM projects WHERE share_token IS NOT NULL AND share_enabled = 1
+         ORDER BY COALESCE(shared_at, updated_at) DESC`,
       )
       .all()
       .map((r) => ({
         projectId: r.id as string,
         title: r.title as string,
         url: `/s/${r.share_token as string}`,
-        enabled: Boolean(r.share_enabled),
         hasPasscode: Boolean(r.has_passcode),
         notes: Boolean(r.notes),
         slides: r.slides as number,
         /** 旧数据没有记录开启时间 */
         sharedAt: (r.shared_at as string) ?? null,
+        updatedAt: r.updated_at as string,
       }));
   },
   /** 不改 updated_at：开关分享不算编辑稿件，避免打乱项目排序或误报“已在其他窗口被修改” */

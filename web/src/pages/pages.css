@@ -579,23 +579,26 @@
 }
 
 /* ---------- 分享管理 ---------- */
-.shares { max-width: 1080px; margin: 0 auto; padding: 28px 32px 64px; }
-.shares-lead { margin: 0; color: var(--muted); font-size: 13px; }
-.share-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.share-item { display: flex; align-items: center; gap: 20px; padding: 14px 18px; }
-.share-item + .share-item { border-top: 1px solid var(--line); }
-.share-main { flex: 1; min-width: 0; }
-.share-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: var(--text); }
-.share-name:hover { color: var(--accent); }
-.share-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; font-size: 12px; color: var(--muted); }
-.share-meta .open { color: var(--warn); }
-.share-url { font-family: var(--font-mono); user-select: all; }
-.share-item.off .share-url { text-decoration: line-through; color: var(--faint); }
-.share-acts { display: flex; flex: none; gap: 6px; }
+.shares { max-width: 1240px; margin: 0 auto; padding: 28px 32px 64px; }
+.shares-lead { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.shares .gallery-grid { margin-top: 22px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.share-card { display: flex; flex-direction: column; cursor: default; }
+.share-cover { position: relative; display: block; }
+.share-cover iframe { pointer-events: none; }
+.share-play { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(15, 18, 24, 0.34); opacity: 0; transition: opacity 0.18s ease; }
+.share-play span { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 99px; background: #fff; color: #17181a; font-size: 13px; font-weight: 600; }
+.share-cover:hover .share-play, .share-cover:focus-visible .share-play { opacity: 1; }
+.share-card .deck-meta { padding-bottom: 10px; }
+.share-card a.deck-meta-name { display: block; color: var(--text); }
+.share-card a.deck-meta-name:hover { color: var(--accent); }
+.share-link { display: flex; align-items: center; gap: 8px; margin: 0 16px; padding: 4px 4px 4px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.share-link code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--muted); user-select: all; }
+.share-acts { display: flex; gap: 4px; margin-top: 10px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.share-acts .danger { margin-left: auto; }
 .hc-share-manage { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--muted); }
 .hc-share-manage:hover { color: var(--accent); }
 @media (max-width: 860px) {
   .shares { padding: 20px 16px 48px; }
-  .share-item { flex-direction: column; align-items: stretch; gap: 12px; }
-  .share-acts { flex-wrap: wrap; }
+  .shares .gallery-grid { grid-template-columns: 1fr; }
 }
+@media (prefers-reduced-motion: reduce) { .share-play { transition: none; } }

@@ -121,7 +121,7 @@ describe('讲稿', () => {
     expect(await view()).not.toContain('内部讲稿');
   });
 
-  it('分享管理：列出链接，关闭可恢复，作废后旧链接永久失效', async () => {
+  it('分享管理：列出链接，关闭后不再列出，删除后旧链接永久失效', async () => {
     const id = await create({});
     const share = async (body: object) => (await call('POST', `/api/projects/${id}/canvas/share`, body)).json();
     const row = async () => (await call('GET', '/api/shares')).json().find((x: { projectId: string }) => x.projectId === id);
@@ -131,14 +131,14 @@ describe('讲稿', () => {
     const before = await edited();
     const s = await share({ enabled: true, passcode: 'p1' });
     const first = await row();
-    expect(first).toMatchObject({ url: s.url, enabled: true, hasPasscode: true, notes: false, slides: 3 });
+    expect(first).toMatchObject({ url: s.url, hasPasscode: true, notes: false, slides: 3 });
     expect(JSON.stringify(first)).not.toContain('p1');
     await share({ passcode: null });
     expect((await row()).sharedAt).toBe(first.sharedAt);
 
     await share({ enabled: false });
     expect(await status(s.url)).toBe(404);
-    expect((await row()).enabled).toBe(false);
+    expect(await row()).toBeUndefined();
     await share({ enabled: true });
     expect(await status(s.url)).toBe(200);
     expect(await edited()).toBe(before);
