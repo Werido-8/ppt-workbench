@@ -3,3 +3,4 @@ dist
 server/storage
 .env
 *.log
+deploy/.host

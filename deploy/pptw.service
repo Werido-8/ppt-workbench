@@ -1,0 +1,24 @@
+[Unit]
+Description=PPT Workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pptw
+Group=pptw
+WorkingDirectory=/opt/ppt-workbench/current/server
+EnvironmentFile=/etc/ppt-workbench.env
+Environment=NODE_ENV=production PPTW_STORAGE_DIR=/var/lib/ppt-workbench
+ExecStart=/opt/ppt-workbench/node/bin/node --import tsx src/index.ts
+Restart=on-failure
+RestartSec=3
+MemoryMax=2G
+# 只允许写数据目录，碰不到系统和其他项目
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/ppt-workbench
+
+[Install]
+WantedBy=multi-user.target

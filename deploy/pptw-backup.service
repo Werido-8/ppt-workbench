@@ -1,0 +1,8 @@
+[Unit]
+Description=PPT Workbench backup
+
+[Service]
+Type=oneshot
+User=pptw
+Group=pptw
+ExecStart=/opt/ppt-workbench/current/deploy/backup.sh
