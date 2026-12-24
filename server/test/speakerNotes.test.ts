@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { inferNoteAudience } from '@pptw/core';
+import { signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-notes-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -38,6 +39,7 @@ beforeAll(async () => {
   const { port } = mock.address() as { port: number };
   const { buildApp } = await import('../src/index');
   app = await buildApp();
+  await signIn(app);
   await app.inject({
     method: 'POST',
     url: '/api/models/providers',

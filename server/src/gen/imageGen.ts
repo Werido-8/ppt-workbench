@@ -13,6 +13,7 @@ import { ASSET_DIR } from '../config';
 import { Assets } from '../db';
 import { imageSize } from '../export/imageSize';
 import { formatFetchError, proxyFetch } from '../httpProxy';
+import { recordUsage } from '../usage';
 import { loadModelConfig, type LlmUsage, type ProviderConfig } from '../llm';
 import { buildGeminiUsage, type GeminiUsageMetadata } from '../llmPricing';
 import { isSiliconFlow, siliconFlowImage, siliconFlowMaxRefs, sniffImageMime } from './siliconflowImage';
@@ -307,6 +308,8 @@ export async function generateProjectImage(opts: {
         }
       }
     }
+    // Gemini 就算没给图也按用量收费；其他接口不报用量，只记张数
+    if (imgBuf || usage) recordUsage('image', model, usage);
   } catch (e) {
     throw new Error(`AI 生图失败（${model}）：${formatFetchError(e)}`);
   } finally {

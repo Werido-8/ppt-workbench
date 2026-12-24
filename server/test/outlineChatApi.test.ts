@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-ochat-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -86,6 +87,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/index');
   app = await buildApp();
   await app.ready();
+  await signIn(app);
 
   await app.inject({
     method: 'POST',

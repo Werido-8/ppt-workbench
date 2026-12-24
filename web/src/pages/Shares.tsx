@@ -1,6 +1,7 @@
 /** 分享管理：查看所有正在分享的演示，改设置或删除链接 */
 import { useState } from 'react';
 import { api, type ShareItem } from '../api';
+import { useSession } from '../session';
 import { ShareDialog } from '../canvas/ShareDialog';
 import { Icon } from '../components/Icons';
 import { confirmDialog, copyText, fmtTime, navigate, toast, toastError, useAsync } from '../ui';
@@ -10,6 +11,7 @@ import './pages.css';
 export function Shares() {
   const list = useAsync(() => api.shares(), []);
   const [editing, setEditing] = useState<string | null>(null);
+  const me = useSession((s) => s.me?.name);
   const items = list.data ?? [];
   const open = items.filter((s) => !s.hasPasscode).length;
 
@@ -76,6 +78,7 @@ export function Shares() {
                   <div className="deck-meta-sub">
                     {s.sharedAt ? `${fmtTime(s.sharedAt)} 开始分享` : '较早前开始分享'}
                     {s.notes ? '，附带讲稿' : ''}
+                    {s.ownerName && s.ownerName !== me ? `，${s.ownerName} 的` : ''}
                   </div>
                 </div>
                 <span className={`tag ${s.hasPasscode ? 'ok' : 'warn'}`}>{s.hasPasscode ? '有口令' : '无口令'}</span>

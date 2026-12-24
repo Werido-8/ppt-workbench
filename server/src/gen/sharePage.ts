@@ -19,7 +19,7 @@ function escHtml(s: string): string {
 }
 
 /** veil：首页去掉内容后的背景文档，见 shareVeil.ts */
-export function renderSharePasscodePage(title: string, token: string, veil: string): string {
+export function renderSharePasscodePage(title: string, token: string, veil: string, nonce: string): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -69,7 +69,7 @@ export function renderSharePasscodePage(title: string, token: string, veil: stri
     <div class="err" id="gate-err" role="alert" style="display:none"></div>
     <button type="submit" id="gate-btn">进入演示</button>
   </form>
-  <script>
+  <script nonce="${nonce}">
     // 铺满窗口并多放大一点，避免模糊后边缘发虚
     const fit = () => document.documentElement.style.setProperty('--cover', Math.max(innerWidth / 1280, innerHeight / 720) * 1.08);
     fit();
@@ -112,13 +112,15 @@ export function shareUsesAsset(deck: HtmlDeckState, rel: string): boolean {
 }
 
 export function renderSharePresentationPage(opts: {
-  /** /assets/ 需要访问令牌，外部观众改从分享链接下取图 */
-  token: string;
+  /** 图片地址前缀：/assets/ 要登录才能看，外部观众改从分享链接下取图 */
+  assetBase: string;
+  /** 页面自带脚本的一次性标记，见 sendSharePage */
+  nonce: string;
   title: string;
   htmlDeck: HtmlDeckState;
   defaultMotion?: PresentMotion;
 }): string {
-  const viaShare = (s: string) => s.replace(LOCAL_ASSET, `/s/${opts.token}/assets/$1`);
+  const viaShare = (s: string) => s.replace(LOCAL_ASSET, `${opts.assetBase}$1`);
   const safeHtml = viaShare(opts.htmlDeck.html || '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/\scontenteditable=["'][^"']*["']/gi, '');
@@ -330,7 +332,7 @@ export function renderSharePresentationPage(opts: {
     </div>
   </div>
 
-  <script>
+  <script nonce="${opts.nonce}">
   (function () {
     const NOTES = ${notesJson};
     const wrapper = document.getElementById('slideshow-wrapper');

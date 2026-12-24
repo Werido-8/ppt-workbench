@@ -89,9 +89,49 @@ export interface ShareConfig {
 }
 
 /** 分享管理列表的一项 */
+/** shared：所有人可见的默认模板；canEdit：当前账号能不能改和删 */
+/** shared：所有人可用的默认模板；retired：下架的旧默认模板 */
+export type LibraryTemplate = Template & { shared?: boolean; retired?: boolean; canEdit?: boolean };
+
+export interface Member {
+  id: string;
+  name: string;
+  role: 'user' | 'admin';
+  disabled: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  projects: number;
+  avatar: string;
+  /** 累计消费，按官方公开单价估算 */
+  spentUsd: number;
+}
+/** 个人信息页 */
+export interface MyInfo {
+  createdAt: string;
+  projects: number;
+  hasRecovery: boolean;
+  devices: number;
+  usage: {
+    totalUsd: number;
+    monthUsd: number;
+    calls: number;
+    images: number;
+    /** 没有公开单价、没计入金额的调用次数 */
+    unpriced: number;
+    since: string | null;
+    days: { day: string; usd: number }[];
+    projects: { id: string | null; title: string | null; usd: number; images: number; at: string }[];
+  };
+}
+export interface Registration {
+  mode: 'open' | 'invite' | 'closed';
+  code: string;
+}
+
 export interface ShareItem {
   projectId: string;
   title: string;
+  ownerName: string | null;
   url: string;
   hasPasscode: boolean;
   notes: boolean;
@@ -162,6 +202,10 @@ export interface ProjectSummary {
   slides: number;
   isHtmlCanvas?: boolean;
   canvasStatus?: CanvasTask['status'] | null;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  /** 内置案例：所有人能看、能复制 */
+  isCase?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -267,35 +311,18 @@ export interface EditProposal {
   touched: string[];
 }
 
-/** 访问令牌：存 localStorage（API 头）+ 同站 Cookie（素材图片、导出下载无法带自定义头） */
-export function setAccessToken(tok: string | null) {
-  if (tok) {
-    localStorage.setItem('pptw-token', tok);
-    document.cookie = `pptw_token=${encodeURIComponent(tok)}; path=/; SameSite=Strict`;
-  } else {
-    localStorage.removeItem('pptw-token');
-    document.cookie = 'pptw_token=; path=/; max-age=0; SameSite=Strict';
-  }
-}
-// 启动时同步 Cookie（兼容旧版本只存了 localStorage 的情况）
-if (typeof document !== 'undefined' && localStorage.getItem('pptw-token') && !document.cookie.includes('pptw_token=')) setAccessToken(localStorage.getItem('pptw-token'));
-function needToken(status: number) {
-  if (status === 401) window.dispatchEvent(new Event('pptw:need-token'));
+/** 登录过期时通知页面弹出密码框（见 Root.tsx） */
+function checkLogin(status: number) {
+  if (status === 401) window.dispatchEvent(new Event('pptw:unauthorized'));
 }
 
-function headers(json = true): HeadersInit {
-  const h: Record<string, string> = {};
-  if (json) h['content-type'] = 'application/json';
-  const tok = localStorage.getItem('pptw-token');
-  if (tok) h['x-access-token'] = tok;
-  return h;
-}
+const headers = (json = true): HeadersInit => (json ? { 'content-type': 'application/json' } : {});
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, { method, headers: headers(body !== undefined), body: body !== undefined ? JSON.stringify(body) : undefined });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
-  needToken(res.status);
+  checkLogin(res.status);
   if (!res.ok) throw Object.assign(new Error(data?.error ?? `请求失败（${res.status}）`), { status: res.status, data });
   return data as T;
 }
@@ -306,6 +333,7 @@ async function upload<T>(url: string, files: File[], fields: Record<string, stri
   for (const f of files) fd.append('file', f, f.name);
   const res = await fetch(url, { method: 'POST', headers: headers(false), body: fd });
   const data = await res.json();
+  checkLogin(res.status);
   if (!res.ok) throw new Error(data?.error ?? '上传失败');
   return data as T;
 }
@@ -340,6 +368,7 @@ export async function stream(
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal,
   });
+  checkLogin(res.status);
   if (!res.ok || !res.body) {
     const t = await res.text();
     throw new Error((t && JSON.parse(t).error) || `请求失败（${res.status}）`);
@@ -372,7 +401,7 @@ export const api = {
     req<{ ok: boolean; reply: string; ms: number }>('POST', '/api/models/test', { draft }),
   discoverModels: (draft: { id?: string; type: 'openai' | 'anthropic' | 'gemini'; baseUrl: string; apiKey?: string | null; apiKeyEnv?: string | null; noAuth?: boolean }) =>
     req<{ ok: boolean; models: { id: string; label?: string }[] }>('POST', '/api/models/discover', draft),
-  templates: () => req<Template[]>('GET', '/api/templates'),
+  templates: () => req<LibraryTemplate[]>('GET', '/api/templates'),
   template: (id: string) => req<Template>('GET', `/api/templates/${id}`),
   templatePreview: (id: string) => req<Deck>('GET', `/api/templates/${id}/preview`),
   saveTemplate: (t: Template) => req<Template>('PUT', `/api/templates/${t.id}`, t),
@@ -388,7 +417,24 @@ export const api = {
   pipelines: () => req<Pipeline[]>('GET', '/api/pipelines'),
   scenarios: () => req<Scenario[]>('GET', '/api/scenarios'),
   renderPrompt: (scenarioId: string, values: Record<string, string>, target: 'platform' | 'generic') => req<{ prompt: string }>('POST', '/api/prompts/render', { scenarioId, values, target }),
-  projects: () => req<ProjectSummary[]>('GET', '/api/projects'),
+  projects: (all = false) => req<ProjectSummary[]>('GET', `/api/projects${all ? '?scope=all' : ''}`),
+  cases: () => req<ProjectSummary[]>('GET', '/api/cases'),
+  setCase: (id: string, on: boolean) => req<{ ok: boolean }>('PUT', `/api/projects/${id}/case`, { on }),
+  copyProject: (id: string) => req<{ id: string }>('POST', `/api/projects/${id}/copy`),
+  showUrl: (id: string) => `/api/projects/${id}/show`,
+  shareTemplate: (id: string, shared: boolean) => req<{ ok: boolean }>('PUT', `/api/templates/${id}/shared`, { shared }),
+  /** 用自己的模板 id 更新默认模板 targetId */
+  replaceTemplate: (id: string, targetId: string) => req<LibraryTemplate>('PUT', `/api/templates/${id}/replace`, { targetId }),
+  copyTemplate: (id: string, name: string) => req<LibraryTemplate>('POST', `/api/templates/${id}/copy`, { name }),
+  members: () => req<{ users: Member[]; registration: Registration }>('GET', '/api/admin/users'),
+  updateMember: (id: string, patch: { disabled?: boolean; role?: Member['role'] }) => req<{ ok: boolean }>('PATCH', `/api/admin/users/${id}`, patch),
+  resetPassword: (id: string) => req<{ password: string }>('POST', `/api/admin/users/${id}/password`),
+  setRegistration: (r: Registration) => req<Registration>('PUT', '/api/admin/registration', r),
+  me: () => req<MyInfo>('GET', `/api/auth/me?tz=${-new Date().getTimezoneOffset()}`),
+  setAvatar: (seed: string) => req<{ ok: boolean }>('POST', '/api/auth/avatar', { seed }),
+  newRecovery: (password: string) => req<{ recovery: string }>('POST', '/api/auth/recovery', { password }),
+  logoutOthers: () => req<{ ok: boolean }>('POST', '/api/auth/logout-others', {}),
+  changePassword: (current: string, next: string) => req<{ ok: boolean }>('POST', '/api/auth/password', { current, next }),
   project: (id: string) => req<Project>('GET', `/api/projects/${id}`),
   projectCover: (id: string) => req<ProjectCoverData>('GET', `/api/projects/${id}/cover`),
   createProject: (brief: Brief) => req<Project>('POST', '/api/projects', { brief }),
@@ -449,7 +495,7 @@ export const api = {
   exportUrl: (id: string) => `/api/projects/${id}/export.pptx`,
   exportProjectPptx: async (id: string, fallbackName: string): Promise<{ blob: Blob; filename: string; warning?: string }> => {
     const res = await fetch(`/api/projects/${id}/export.pptx`, { method: 'GET', headers: headers(false) });
-    needToken(res.status);
+    checkLogin(res.status);
     if (!res.ok) {
       let msg = `导出失败（${res.status}）`;
       try {
@@ -521,7 +567,7 @@ export const api = {
       headers: headers(true),
       body: JSON.stringify({ deck }),
     });
-    needToken(res.status);
+    checkLogin(res.status);
     if (!res.ok) {
       let msg = `导出失败（${res.status}）`;
       try {

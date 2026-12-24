@@ -1,16 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { Deck, EditScope, Outline } from '@pptw/core';
+import type { Deck, EditScope, Outline, Template } from '@pptw/core';
 import { briefModelError, buildDeckFromOutline, checkDeck, newId, NOTE_AUDIENCES, splitEditThenAppend, validateDeck, type NoteAudience } from '@pptw/core';
+import { canReadAsset, canWriteTemplate, findForeignRef, projectOwner } from './access';
 import { ASSET_DIR, MAX_UPLOAD_MB, RENDER_DIR } from './config';
-import { Assets, Projects, Versions, type Brief, type GenLogEntry } from './db';
+import { Assets, Projects, TemplateOwners, Versions, type Brief, type GenLogEntry } from './db';
 import { deleteProvider, discoverModels, getEfforts, getLlm, getLlmByRef, getReasoningEffort, getRouting, makeDraftClient, providerStatus, saveProvider, saveRouting, type LlmUsage } from './llm';
 import { mergeUsages } from './llmPricing';
 import {
-  copyProjectAssetsToTemplate, deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates,
+  copyProjectAssetsToTemplate, copyTemplate, deleteUserTemplate, getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listPipelines, listScenarios, listSkills, listTemplates, localizeAssets,
   saveNativeTemplateFiles, savePipeline, saveTemplate, skillDoc, STAGE_LABEL,
 } from './registry';
 import { exportDeckPptx, exportPptx } from './export/pptx';
@@ -108,6 +109,18 @@ function startSseHeartbeat(raw: FastifyReply['raw']): () => void {
   return () => clearInterval(timer);
 }
 
+/**
+ * 分享页和登录后的页面同域，稿件内容又由用户自己写：只允许带一次性标记的脚本运行，
+ * 稿件里夹带的脚本或 onerror 之类一律不执行，否则打开别人的链接就可能被借用登录身份。
+ */
+function sendSharePage(reply: FastifyReply, render: (nonce: string) => string) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  return reply
+    .type('text/html; charset=utf-8')
+    .header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline' https://cdnjs.cloudflare.com; font-src 'self' data: https://cdnjs.cloudflare.com; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'`)
+    .send(render(nonce));
+}
+
 function notFound(reply: FastifyReply, what = '项目') {
   return reply.code(404).send({ error: `${what}不存在` });
 }
@@ -115,11 +128,13 @@ function notFound(reply: FastifyReply, what = '项目') {
 export async function registerRoutes(app: FastifyInstance) {
   // ---------------- 系统 ----------------
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/config', async () => {
+  app.get('/api/config', async (req) => {
+    const admin = req.user.role === 'admin';
     const llm = getLlm('default');
     const imgM = resolveImageModel();
     return {
-      providers: providerStatus(),
+      // 接口地址和密钥尾号只给管理员看
+      providers: admin ? providerStatus() : providerStatus().map((p) => ({ ...p, baseUrl: '', apiKeyEnv: null, keyPreview: null })),
       routing: getRouting(),
       reasoningEffort: getReasoningEffort(),
       efforts: getEfforts(),
@@ -233,8 +248,58 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------------- 模板 ----------------
-  app.get('/api/templates', async () => listTemplates());
-  app.get('/api/templates/:id', async (req, reply) => getTemplate((req.params as { id: string }).id) ?? notFound(reply, '模板'));
+  // 能不能看由 auth.ts 的关卡统一判断；shared 是所有人可见的默认模板，canEdit 决定页面上有没有编辑和删除
+  const describeTemplate = (req: FastifyRequest, t: Template) => ({ ...t, shared: !TemplateOwners.get(t.id), retired: TemplateOwners.isRetired(t.id), canEdit: canWriteTemplate(req.user, t.id) });
+  app.get('/api/templates', async (req) => listTemplates().filter((t) => [null, req.user.id].includes(TemplateOwners.get(t.id))).map((t) => describeTemplate(req, t)));
+  app.get('/api/templates/:id', async (req, reply) => {
+    const t = getTemplate((req.params as { id: string }).id);
+    return t ? describeTemplate(req, t) : notFound(reply, '模板');
+  });
+  /** 新模板归创建的人；先登记归属再写文件，中途失败也不会变成所有人可见 */
+  const claimTemplate = (req: FastifyRequest, id: string) => {
+    if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) throw new Error('模板 id 只能包含小写字母、数字和连字符');
+    if (!canWriteTemplate(req.user, id)) throw new Error('这个模板 id 已被占用，请换一个');
+    if (!getTemplate(id) && !TemplateOwners.get(id)) TemplateOwners.set(id, req.user.id);
+  };
+  /** 设为默认模板（所有人可用），或从默认模板里下架 */
+  app.put('/api/templates/:id/shared', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const b = z.object({ shared: z.boolean() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: '参数错误' });
+    if (!getTemplate(id)) return notFound(reply, '模板');
+    if (b.data.shared) TemplateOwners.set(id, null);
+    else if (!TemplateOwners.get(id)) TemplateOwners.retire(id, req.user.id);
+    return { ok: true };
+  });
+  /**
+   * 用自己的模板更新一个默认模板：新模板接替它的名称、分类和位置，所有人马上用到新的；
+   * 旧的改名下架而不是覆盖，用它做过的演示照常打开和导出，需要时还能恢复
+   */
+  app.put('/api/templates/:id/replace', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const b = z.object({ targetId: z.string() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: '参数错误' });
+    const next = getTemplate(id);
+    const old = getTemplate(b.data.targetId);
+    if (!next || !old) return notFound(reply, '模板');
+    if (TemplateOwners.get(id) !== req.user.id) return reply.code(400).send({ error: '只能用自己的模板来更新默认模板' });
+    if (TemplateOwners.get(old.id)) return reply.code(400).send({ error: '要更新的不是默认模板' });
+    const saved = saveTemplate({ ...next, name: old.name, category: old.category, scenarios: old.scenarios, pipelines: old.pipelines }, old.version + 1);
+    TemplateOwners.set(id, null);
+    TemplateOwners.retire(old.id, req.user.id);
+    saveTemplate({ ...old, name: `${old.name.slice(0, 30)}（旧版 v${old.version}）` });
+    return describeTemplate(req, saved);
+  });
+  /** 复制一份归自己，之后随便改 */
+  app.post('/api/templates/:id/copy', async (req, reply) => {
+    const src = getTemplate((req.params as { id: string }).id);
+    const b = z.object({ name: z.string().trim().min(1).max(40) }).safeParse(req.body);
+    if (!src) return notFound(reply, '模板');
+    if (!b.success) return reply.code(400).send({ error: '请填写模板名称，最多 40 个字' });
+    const id = `tpl-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    claimTemplate(req, id);
+    return describeTemplate(req, copyTemplate(src, id, b.data.name));
+  });
   /** 将已生成的 PPT（直出画布或经典矢量画布）一键保存为可复用模板母版 */
   app.post('/api/projects/:id/save-as-template', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -251,9 +316,10 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? '参数错误' });
 
     const base = getFallbackTemplate();
-    const tplId = `tpl-${Date.now().toString(36)}`;
+    const tplId = `tpl-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
     const tplName = (parsed.data.name || p.htmlDeck?.title || p.title || '自定义模板').slice(0, 40);
     const tplCat = parsed.data.category || '自定义';
+    claimTemplate(req, tplId);
 
     if (p.htmlDeck?.html?.trim()) {
       const copied = copyProjectAssetsToTemplate(tplId, p.id, p.htmlDeck.html, p.htmlDeck.headCss || '');
@@ -343,8 +409,10 @@ export async function registerRoutes(app: FastifyInstance) {
   });
   app.put('/api/templates/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
+    if (getTemplate(id) && !canWriteTemplate(req.user, id)) return reply.code(403).send({ error: '默认模板只有管理员能改，可以另存一份再改' });
     try {
-      return saveTemplate({ ...(req.body as object), id });
+      claimTemplate(req, id);
+      return describeTemplate(req, saveTemplate({ ...(req.body as object), id }));
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -352,6 +420,7 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete('/api/templates/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) return reply.code(400).send({ error: '模板 id 非法' });
+    if (!canWriteTemplate(req.user, id)) return reply.code(403).send({ error: '默认模板只有管理员能删' });
     const referenced = Projects.isTemplateReferenced(id);
     return { result: deleteUserTemplate(id, referenced), preservedAssets: referenced };
   });
@@ -373,11 +442,20 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!file) return reply.code(400).send({ error: '请上传 .json 或 .pptx 文件' });
     try {
       const ext = path.extname(file.name).toLowerCase();
-      if (ext === '.json') return saveTemplate(JSON.parse(file.buf.toString('utf8')));
+      if (ext === '.json') {
+        const pkg = JSON.parse(file.buf.toString('utf8')) as { id?: unknown };
+        const bad = findForeignRef(req.user, pkg);
+        if (bad) throw new Error(bad);
+        claimTemplate(req, String(pkg.id ?? ''));
+        return describeTemplate(req, saveTemplate(pkg));
+      }
       if (ext === '.pptx' || ext === '.potx') {
+        const denied = findForeignRef(req.user, fields);
+        if (denied) throw new Error(denied);
         const base = getTemplate(fields.baseTemplateId) ?? getFallbackTemplate();
         const name = (fields.name || path.basename(file.name, ext)).slice(0, 40);
-        const id = fields.id || `custom-${Date.now().toString(36)}`;
+        const id = fields.id || `custom-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+        claimTemplate(req, id);
         const mode = fields.mode === 'theme-only' ? 'theme-only' : 'native';
 
         if (mode === 'native') {
@@ -461,14 +539,55 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------------- 项目 ----------------
-  app.get('/api/projects', async () => Projects.list());
+  // 默认只列自己的；管理员可以用 scope=all 看所有人的
+  app.get('/api/projects', async (req, reply) => {
+    if ((req.query as { scope?: string }).scope !== 'all') return Projects.list({ ownerId: req.user.id });
+    if (req.user.role !== 'admin') return reply.code(403).send({ error: '只有管理员能看所有人的演示' });
+    return Projects.list();
+  });
+  app.get('/api/cases', async () => Projects.list({ cases: true }).map(({ id, title, slides, isHtmlCanvas, status, createdAt, updatedAt }) => ({ id, title, slides, isHtmlCanvas, status, templateId: null, createdAt, updatedAt, isCase: true })));
+  /** 设为内置案例（所有人可看、可复制），或取消 */
+  app.put('/api/projects/:id/case', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const b = z.object({ on: z.boolean() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: '参数错误' });
+    const deck = Projects.get(id)?.htmlDeck;
+    if (b.data.on) {
+      if (!deck?.html) return reply.code(400).send({ error: '只有做好的画布稿能设为案例' });
+      // 图片都收进自己的目录，之后别的项目删了也不会缺图
+      const own = localizeAssets(id, { html: deck.html, headCss: deck.headCss });
+      if (own.html !== deck.html || own.headCss !== deck.headCss) Projects.update(id, { htmlDeck: { ...deck, ...own } });
+    }
+    Projects.setCase(id, b.data.on);
+    return { ok: true };
+  });
+  /** 复制一份归自己：只带画面和讲稿，不带对话、历史版本和原作者的参考资料 */
+  app.post('/api/projects/:id/copy', async (req, reply) => {
+    const src = Projects.get((req.params as { id: string }).id);
+    if (!src?.htmlDeck?.html) return reply.code(400).send({ error: '只有做好的画布稿能复制' });
+    const id = newId('p').replace('p_', 'p');
+    const d = src.htmlDeck;
+    const own = localizeAssets(id, { html: d.html, headCss: d.headCss });
+    Projects.create(id, src.title, null, req.user.id);
+    Projects.update(id, {
+      status: 'generated',
+      htmlDeck: { title: d.title, ...own, slideCount: d.slideCount, ...(d.notes ? { notes: d.notes } : {}), messages: [], ...(d.presentMotion ? { presentMotion: d.presentMotion } : {}), updatedAt: new Date().toISOString() },
+    });
+    return { id };
+  });
+  /** 只读放映页：案例不用复制也能从头看到尾 */
+  app.get('/api/projects/:id/show', async (req, reply) => {
+    const p = Projects.get((req.params as { id: string }).id);
+    if (!p?.htmlDeck?.html) return notFound(reply);
+    return sendSharePage(reply, (nonce) => renderSharePresentationPage({ assetBase: '/assets/', nonce, title: p.htmlDeck!.title || p.title, htmlDeck: { ...p.htmlDeck!, shareNotes: false } }));
+  });
   app.post('/api/projects', async (req, reply) => {
     const body = (req.body ?? {}) as { brief?: unknown; title?: string; blank?: boolean; templateId?: string };
     const id = newId('p').replace('p_', 'p');
     if (body.blank) {
-      const t = getTemplate(body.templateId) ?? listTemplates()[0] ?? getFallbackTemplate();
+      const t = getTemplate(body.templateId) ?? listTemplates().find((x) => !TemplateOwners.get(x.id)) ?? getFallbackTemplate();
       const title = body.title?.trim() || '未命名演示文稿';
-      Projects.create(id, title, null);
+      Projects.create(id, title, null, req.user.id);
       let deck: Deck;
       if (t.kind === 'native-pptx' && t.nativeSlides?.length) {
         const coverProto = structuredClone(t.nativeSlides[0].slide);
@@ -486,7 +605,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const parsed = BriefSchema.safeParse(body.brief);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? '参数错误' });
     const initTitle = parsed.data.topic.trim() || parsed.data.requirements?.trim().replace(/\s+/g, ' ').slice(0, 36) || '待拟定主题 PPT';
-    return Projects.create(id, initTitle, parsed.data as Brief);
+    return Projects.create(id, initTitle, parsed.data as Brief, req.user.id);
   });
   app.get('/api/projects/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -881,9 +1000,9 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!job) return reply.code(404).send({ error: '当前没有可恢复的生成任务' });
     attachJobSse(job, req, reply, true);
   });
-  app.get('/api/generate/active', async () => {
+  app.get('/api/generate/active', async (req) => {
     return [...activeJobs.values()]
-      .filter((j) => j.status === 'running')
+      .filter((j) => j.status === 'running' && Projects.access(j.projectId)?.ownerId === req.user.id)
       .map((j) => {
         const p = Projects.get(j.projectId);
         return {
@@ -1063,7 +1182,7 @@ export async function registerRoutes(app: FastifyInstance) {
       })
       .safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: b.error.issues[0]?.message });
-    const deck = (b.data.deck as Deck) ?? p.deck;
+    const deck = b.data.deck ? { ...(b.data.deck as Deck), id } : p.deck;
     if (!deck) return reply.code(400).send({ error: '项目还没有幻灯片' });
     try {
       const allAssets = Assets.list(id);
@@ -1095,7 +1214,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!b.success) return reply.code(400).send({ error: '参数错误' });
     if (!getTemplate(b.data.templateId)) return notFound(reply, '模板');
     try {
-      return { ops: applyTemplateOps(b.data.deck as Deck, b.data.templateId) };
+      return { ops: applyTemplateOps({ ...(b.data.deck as Deck), id: (req.params as { id: string }).id }, b.data.templateId) };
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -1343,7 +1462,7 @@ export async function registerRoutes(app: FastifyInstance) {
     return { task: p.canvasTask, title: p.title, slideCount: p.htmlDeck?.slideCount ?? 0 };
   });
   app.post('/api/projects/:id/canvas/cancel', async (req) => ({ ok: true, cancelled: await cancelCanvasJob((req.params as { id: string }).id) }));
-  app.get('/api/canvas/tasks', async () => listCanvasTasks());
+  app.get('/api/canvas/tasks', async (req) => listCanvasTasks().filter((t) => Projects.access(t.projectId)?.ownerId === req.user.id));
 
   /** AI 评审单页：前端上传本页截图，返回问题清单，不改稿 */
   app.post('/api/projects/:id/canvas/review', async (req, reply) => {
@@ -1547,7 +1666,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   /** 分享管理：列出所有正在分享的项目 */
-  app.get('/api/shares', async () => Projects.listShares());
+  app.get('/api/shares', async (req) => Projects.listShares(req.user.role === 'admin' ? undefined : req.user.id));
 
   /** 删除分享：清掉地址和口令，旧链接永久失效；以后再分享会生成新链接 */
   app.delete('/api/projects/:id/canvas/share', async (req, reply) => {
@@ -1616,6 +1735,12 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   /** 公开在线只读演示页（拿到链接即可大屏/桌面/手机打开演示，无需登录工作台） */
+  /** 分享出去的图片也只限稿件主人自己看得到的 */
+  const ownedAsset = (projectId: string, src: string): string | null => {
+    const m = /^\/assets\/([^/]+)\/([^/]+)$/.exec(src);
+    const owner = projectOwner(projectId);
+    return m && owner && canReadAsset(owner, m[1], m[2]) ? resolveAsset(src) : null;
+  };
   /** 没设口令，或已用口令解锁过 */
   const shareUnlocked = (token: string, passcode: string | null | undefined, cookies: string | undefined) => {
     if (!passcode) return true;
@@ -1628,7 +1753,7 @@ export async function registerRoutes(app: FastifyInstance) {
   app.get('/s/:token/assets/:dir/:file', async (req, reply) => {
     const { token, dir, file } = req.params as { token: string; dir: string; file: string };
     const p = Projects.getByShareToken(token);
-    const local = resolveAsset(`/assets/${dir}/${file}`);
+    const local = p && ownedAsset(p.id, `/assets/${dir}/${file}`);
     if (!p?.htmlDeck || !local || !shareUnlocked(token, p.sharePasscode, req.headers.cookie)) return notFound(reply);
     if (!shareUsesAsset(p.htmlDeck, `${dir}/${file}`) || !fs.existsSync(local)) return notFound(reply);
     const type = SHARE_IMAGE_TYPES[path.extname(file).toLowerCase()];
@@ -1649,11 +1774,11 @@ export async function registerRoutes(app: FastifyInstance) {
       );
     }
     if (!shareUnlocked(token, p.sharePasscode, req.headers.cookie)) {
-      return reply.type('text/html; charset=utf-8').send(renderSharePasscodePage(p.htmlDeck.title || p.title, token, buildShareVeil(p.htmlDeck, resolveAsset)));
+      const deck = p.htmlDeck;
+      return sendSharePage(reply, (nonce) => renderSharePasscodePage(deck.title || p.title, token, buildShareVeil(deck, (src) => ownedAsset(p.id, src)), nonce));
     }
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(renderSharePresentationPage({ token, title: p.htmlDeck.title || p.title, htmlDeck: p.htmlDeck }));
+    const deck = p.htmlDeck;
+    return sendSharePage(reply, (nonce) => renderSharePresentationPage({ assetBase: `/s/${token}/assets/`, nonce, title: deck.title || p.title, htmlDeck: deck }));
   });
 
   app.post('/s/:token/unlock', async (req, reply) => {

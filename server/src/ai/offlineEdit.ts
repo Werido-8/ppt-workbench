@@ -4,7 +4,7 @@
  */
 import type { Deck, EditScope, PatchOp, SlideContent, SlideElement } from '@pptw/core';
 import { contentFromSlide } from '@pptw/core';
-import { listTemplates } from '../registry';
+import { templatesForProject } from '../access';
 
 const COLORS: Record<string, string> = {
   红: 'C0392B', 橙: 'E67E22', 黄: 'D4A017', 绿: '1E8449', 青: '0E7C86', 蓝: '1F5FAD', 紫: '6D28D9', 黑: '111111', 白: 'FFFFFF', 灰: '6B7280',
@@ -102,7 +102,7 @@ export function offlineEdit(deck: Deck, scope: EditScope, ins: string): { summar
     return ops.length ? { summary: `离线规则：已调整本页 ${ops.length} 个文本元素`, ops } : { summary: OFFLINE_HELP, ops: [] };
   }
   // deck
-  const t = listTemplates().find((x) => ins.includes(x.name) || ins.includes(x.id) || (x.name.split(' · ')[0] && ins.includes(x.name.split(' · ')[0])));
+  const t = templatesForProject(deck.id).find((x) => ins.includes(x.name) || ins.includes(x.id) || (x.name.split(' · ')[0] && ins.includes(x.name.split(' · ')[0])));
   if (t && /模板|风格|套用|换成/.test(ins)) return { summary: `离线规则：整份套用「${t.name}」模板并重新排版`, ops: [{ op: 'apply_template', templateId: t.id }] };
   const c = colorOf(ins);
   if (c && !c.startsWith('theme:') && /主色|主题色|配色|颜色/.test(ins)) return { summary: `离线规则：主色改为 #${c}`, ops: [{ op: 'update_theme', set: { colors: { primary: c } } }] };

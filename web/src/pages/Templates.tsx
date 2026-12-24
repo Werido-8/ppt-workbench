@@ -1,11 +1,12 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useIsAdmin } from '../session';
 import type { Deck, Template } from '@pptw/core';
 import { SlideView } from '../render/SlideView';
 import { buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
 import { Icon } from '../components/Icons';
 import { Select } from '../components/Select';
 import { Modal, confirmDialog, navigate, toast, toastError, useAsync, useWidth } from '../ui';
-import { api } from '../api';
+import { api, type LibraryTemplate } from '../api';
 import type { Pipeline, Scenario } from '../api';
 import './pages.css';
 
@@ -24,6 +25,9 @@ const normHex = (v: string) => v.replace('#', '').toUpperCase();
 const isHex = (v: string) => /^[0-9A-Fa-f]{6}$/.test(v);
 
 const PAGE_SIZE = 9;
+
+type Scope = 'all' | 'shared' | 'mine';
+const inScope = (t: LibraryTemplate, s: Scope) => s === 'all' || (s === 'shared') === (t.shared !== false);
 
 const tplCardPreviewCache = new Map<string, Deck>();
 
@@ -115,6 +119,7 @@ export function Templates() {
   const tpls = useAsync(() => api.templates(), []);
   const scen = useAsync(() => api.scenarios(), []);
   const pipes = useAsync(() => api.pipelines(), []);
+  const [scope, setScope] = useState<Scope>('all');
   const [cat, setCat] = useState('全部');
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -123,7 +128,10 @@ export function Templates() {
   const [blankTpl, setBlankTpl] = useState<Template | null>(null);
   const [blankTitle, setBlankTitle] = useState('');
   const [blankBusy, setBlankBusy] = useState(false);
-  const [ctx, setCtx] = useState<{ tpl: Template; x: number; y: number } | null>(null);
+  const [ctx, setCtx] = useState<{ tpl: LibraryTemplate; x: number; y: number } | null>(null);
+  const [copying, setCopying] = useState<LibraryTemplate | null>(null);
+  const [pushing, setPushing] = useState<LibraryTemplate | null>(null);
+  const isAdmin = useIsAdmin();
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -141,6 +149,18 @@ export function Templates() {
       window.removeEventListener('keydown', onKey);
     };
   }, [ctx]);
+
+  const setShared = async (tpl: LibraryTemplate, shared: boolean) => {
+    setCtx(null);
+    if (!shared && !(await confirmDialog({ title: '下架这个默认模板？', message: `其他人不能再选「${tpl.name}」，已经用它做的演示不受影响。它会放进你的模板，随时可以重新设为默认。`, confirmText: '下架' }))) return;
+    try {
+      await api.shareTemplate(tpl.id, shared);
+      toast(shared ? '已设为默认模板，所有人都能用' : '已下架，现在只有你自己可见');
+      tpls.reload();
+    } catch (e) {
+      toastError(e);
+    }
+  };
 
   const startAiWithTemplate = (tpl: Template) => {
     setCtx(null);
@@ -191,7 +211,9 @@ export function Templates() {
   };
 
   const deferredQ = useDeferredValue(q);
-  const list = tpls.data ?? [];
+  const every = tpls.data ?? [];
+  const list = useMemo(() => every.filter((t) => inScope(t, scope)), [every, scope]);
+  const defaults = useMemo(() => every.filter((t) => t.shared), [every]);
   const cats = useMemo(() => ['全部', ...Array.from(new Set(list.map((t) => t.category)))], [list]);
   const shown = useMemo(() => {
     const kw = deferredQ.trim().toLowerCase();
@@ -204,7 +226,7 @@ export function Templates() {
 
   useEffect(() => {
     setLimit(PAGE_SIZE);
-  }, [cat, q]);
+  }, [scope, cat, q]);
 
   const hasMore = limit < shown.length;
   // 底部哨兵：向下滚动靠近底部时自动无感加载下一批模板
@@ -221,7 +243,7 @@ export function Templates() {
   }, [hasMore, shown.length]);
 
   const visibleItems = shown.slice(0, limit);
-  const opened = list.find((t) => t.id === openId);
+  const opened = every.find((t) => t.id === openId);
 
   return (
     <div className="container">
@@ -231,7 +253,7 @@ export function Templates() {
         </span>
         <div className="page-title-group">
           <h1>企业模板中心</h1>
-          <span className="desc">可复用的原生 PPTX 底包与企业设计资产，支持 AI 选页填槽与 1:1 导出</span>
+          <span className="desc">默认模板所有人可用，由管理员维护；自己导入、复制或从画布保存的，只有自己可见</span>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => setImporting(true)}>
@@ -242,11 +264,18 @@ export function Templates() {
       </div>
 
       <div className="tpl-toolbar">
+        <div className="seg tpl-scope">
+          {([['all', '全部'], ['shared', '默认模板'], ['mine', '我的模板']] as const).map(([k, label]) => (
+            <button key={k} type="button" className={scope === k ? 'on' : ''} aria-pressed={scope === k} onClick={() => { setScope(k); setCat('全部'); }}>
+              {label} {every.filter((t) => inScope(t, k)).length}
+            </button>
+          ))}
+        </div>
         <div className="chips">
           {cats.map((c) => (
             <button key={c} className={`chip ${cat === c ? 'active' : ''}`} onClick={() => setCat(c)}>
-              {c}
-              {c === '全部' ? ` ${list.length}` : ` ${list.filter((t) => t.category === c).length}`}
+              {c === '全部' ? '全部分类' : c}
+              {c === '全部' ? '' : ` ${list.filter((t) => t.category === c).length}`}
             </button>
           ))}
         </div>
@@ -275,7 +304,7 @@ export function Templates() {
               e.preventDefault();
               e.stopPropagation();
               const x = Math.min(e.clientX, window.innerWidth - 230);
-              const y = Math.min(e.clientY, window.innerHeight - 220);
+              const y = Math.min(e.clientY, window.innerHeight - 330);
               setCtx({ tpl: t, x: Math.max(8, x), y: Math.max(8, y) });
             }}
             data-id={t.id}
@@ -293,6 +322,7 @@ export function Templates() {
                         ? '内置'
                         : '自定义'}
                 </span>
+                <span className={`tag ${t.shared ? 'ok' : ''}`}>{t.shared ? '默认' : t.retired ? '已下架' : '我的'}</span>
                 {t.builtin && t.version > 1 ? <span className="tag warn">已修改</span> : null}
                 <span className="faint small" style={{ marginLeft: 'auto', fontWeight: 400 }}>v{t.version}</span>
               </h3>
@@ -331,6 +361,7 @@ export function Templates() {
         </div>
       ) : null}
       {!tpls.loading && shown.length === 0 && list.length > 0 ? <div className="empty">没有匹配的模板</div> : null}
+      {scope === 'mine' && tpls.data && list.length === 0 ? <div className="empty">还没有自己的模板。可以导入 PPTX，在默认模板上点右键复制一份，或在画布顶部点“存为模板”。</div> : null}
       {opened ? (
         <TemplateDetail
           key={opened.id}
@@ -373,7 +404,26 @@ export function Templates() {
               下载原 PPTX 底包
             </a>
           ) : null}
-          {!ctx.tpl.builtin ? (
+          <button type="button" className="tpl-ctx-item" onClick={() => { setCopying(ctx.tpl); setCtx(null); }}>
+            <Icon name="copy" size={14} />
+            复制到我的模板
+          </button>
+          {isAdmin ? (
+            <>
+              <div className="tpl-ctx-sep" />
+              {!ctx.tpl.shared && defaults.length ? (
+                <button type="button" className="tpl-ctx-item" onClick={() => { setPushing(ctx.tpl); setCtx(null); }}>
+                  <Icon name="arrowUp" size={14} />
+                  用它更新默认模板
+                </button>
+              ) : null}
+              <button type="button" className="tpl-ctx-item" onClick={() => void setShared(ctx.tpl, !ctx.tpl.shared)}>
+                <Icon name={ctx.tpl.shared ? 'eyeOff' : 'users'} size={14} />
+                {ctx.tpl.shared ? '下架这个默认模板' : '设为默认模板，所有人可用'}
+              </button>
+            </>
+          ) : null}
+          {!ctx.tpl.builtin && ctx.tpl.canEdit ? (
             <>
               <div className="tpl-ctx-sep" />
               <button type="button" className="tpl-ctx-item danger" onClick={() => removeFromList(ctx.tpl)}>
@@ -418,13 +468,39 @@ export function Templates() {
       ) : null}
       {importing ? (
         <ImportModal
-          templates={list}
+          templates={every}
           onClose={() => setImporting(false)}
           onDone={(t) => {
             setImporting(false);
             tpls.reload();
+            setScope('all');
             setCat('全部');
             setOpenId(t.id);
+          }}
+        />
+      ) : null}
+      {copying ? (
+        <CopyModal
+          base={copying}
+          onClose={() => setCopying(null)}
+          onDone={() => {
+            setCopying(null);
+            setScope('mine');
+            setCat('全部');
+            tpls.reload();
+          }}
+        />
+      ) : null}
+      {pushing ? (
+        <PushModal
+          tpl={pushing}
+          defaults={defaults}
+          onClose={() => setPushing(null)}
+          onDone={() => {
+            setPushing(null);
+            setScope('shared');
+            setCat('全部');
+            tpls.reload();
           }}
         />
       ) : null}
@@ -455,7 +531,7 @@ function TemplateDetail({
   onUseBlank,
   onChanged,
 }: {
-  tpl: Template;
+  tpl: LibraryTemplate;
   scenarios: Scenario[];
   pipelines: Pipeline[];
   onClose: () => void;
@@ -477,7 +553,7 @@ function TemplateDetail({
   );
   const dirty = JSON.stringify(t) !== JSON.stringify(tpl);
   const styleChanged = JSON.stringify(t.style) !== JSON.stringify(tpl.style);
-  const canDelete = true; // 内置模板：删除用户覆盖版本即恢复默认；无覆盖时服务端返回 not-found
+  const canDelete = !!tpl.canEdit; // 默认模板只有管理员能改和删。内置模板：删除用户覆盖版本即恢复默认；无覆盖时服务端返回 not-found
 
   useEffect(() => {
     if (isHtmlTpl) return;
@@ -552,7 +628,7 @@ function TemplateDetail({
         onClose={onClose}
         title={
           <span>
-            {tpl.name} <span className="faint small" style={{ fontWeight: 400 }}>v{tpl.version} · {tpl.builtin ? '内置' : '自定义'}{tpl.updatedAt ? ` · 更新于 ${tpl.updatedAt.slice(0, 16).replace('T', ' ')}` : ''}</span>
+            {tpl.name} <span className="faint small" style={{ fontWeight: 400 }}>v{tpl.version} · {tpl.shared ? '默认模板，所有人可用' : tpl.retired ? '已下架' : '我的模板，只有自己可见'}{tpl.updatedAt ? ` · 更新于 ${tpl.updatedAt.slice(0, 16).replace('T', ' ')}` : ''}</span>
           </span>
         }
         footer={
@@ -566,14 +642,12 @@ function TemplateDetail({
             {isNative ? (
               <a className="btn" href={api.templateSourceUrl(tpl.id)} download><Icon name="download" size={13} />下载原 PPTX 底包</a>
             ) : (
-              <>
-                <a className="btn" href={`/api/templates/${tpl.id}/export`} download><Icon name="download" size={13} />导出 JSON</a>
-                <button className="btn" onClick={() => setSaveAs(true)}><Icon name="copy" size={13} />另存为新模板</button>
-              </>
+              <a className="btn" href={`/api/templates/${tpl.id}/export`} download><Icon name="download" size={13} />导出 JSON</a>
             )}
+            <button className="btn" onClick={() => setSaveAs(true)}><Icon name="copy" size={13} />复制到我的模板</button>
             <button type="button" className="btn" onClick={onUseBlank}><Icon name="slides" size={13} />新建空白</button>
             <button type="button" className="btn primary" onClick={onUseAi}><Icon name="sparkles" size={13} />用此模板 AI 生成</button>
-            <button className="btn" disabled={!dirty || busy} onClick={save}><Icon name="save" size={13} />{isNative ? '保存基本信息' : '保存为新版本'}</button>
+            {tpl.canEdit ? <button className="btn" disabled={!dirty || busy} onClick={save}><Icon name="save" size={13} />{isNative ? '保存基本信息' : '保存为新版本'}</button> : null}
           </>
         }
       >
@@ -796,8 +870,9 @@ function TemplateDetail({
         </div>
       </Modal>
       {saveAs ? (
-        <SaveAsModal
-          base={t}
+        <CopyModal
+          base={tpl}
+          edited={dirty ? t : undefined}
           onClose={() => setSaveAs(false)}
           onDone={(n) => {
             setSaveAs(false);
@@ -809,29 +884,60 @@ function TemplateDetail({
   );
 }
 
-function SaveAsModal({ base, onClose, onDone }: { base: Template; onClose: () => void; onDone: (t: Template) => void }) {
-  const [id, setId] = useState(`${base.id}-copy`);
-  const [name, setName] = useState(`${base.name}（副本）`);
+/** 复制成自己的模板；详情里改到一半的内容一起带过去 */
+function CopyModal({ base, edited, onClose, onDone }: { base: LibraryTemplate; edited?: Template; onClose: () => void; onDone: (t: Template) => void }) {
+  const [name, setName] = useState(`${(edited ?? base).name.slice(0, 36)}（副本）`);
   const [busy, setBusy] = useState(false);
-  const ok = /^[a-z0-9][a-z0-9-_]{1,40}$/i.test(id);
   const go = async () => {
+    if (busy || !name.trim()) return;
     setBusy(true);
     try {
-      const { builtin: _b, updatedAt: _u, ...rest } = base;
-      const n = await api.saveTemplate({ ...rest, id, name, version: 0 } as Template);
-      toast(`已创建模板「${n.name}」`);
+      let n: Template = await api.copyTemplate(base.id, name.trim());
+      if (edited) {
+        const mine = JSON.parse(JSON.stringify(edited).split(`/assets/tpl-${base.id}/`).join(`/assets/tpl-${n.id}/`)) as Template;
+        n = await api.saveTemplate({ ...mine, id: n.id, name: n.name, sourcePptx: n.sourcePptx });
+      }
+      toast(`已放进我的模板：「${n.name}」`);
       onDone(n);
     } catch (e) {
       toastError(e);
-    } finally {
       setBusy(false);
     }
   };
   return (
-    <Modal title="另存为新模板" icon="copy" onClose={onClose} footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={!ok || !name.trim() || busy} onClick={go}><Icon name="plus" size={13} />创建</button></>}>
-      <div className="field"><label><Icon name="hash" size={13} />模板 ID（英文/数字/短横线）</label><input className="input" value={id} onChange={(e) => setId(e.target.value)} />{!ok ? <span className="err">ID 仅限字母、数字、-、_，2 位以上</span> : null}</div>
-      <div className="field"><label><Icon name="type" size={13} />模板名称</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></div>
-      <div className="muted small">以当前编辑中的内容创建为自定义模板（不含内置标记）；若 ID 已存在将覆盖该自定义模板并升版本。</div>
+    <Modal title="复制到我的模板" icon="copy" onClose={onClose} footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={!name.trim() || busy} onClick={go}><Icon name="copy" size={13} />{busy ? '复制中…' : '复制'}</button></>}>
+      <div className="field"><label><Icon name="type" size={13} />模板名称</label><input className="input" autoFocus maxLength={40} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void go()} /></div>
+      <div className="muted small">只有你自己能看到和修改，原模板不受影响。</div>
+    </Modal>
+  );
+}
+
+/** 管理员：用自己的模板更新一个默认模板 */
+function PushModal({ tpl, defaults, onClose, onDone }: { tpl: LibraryTemplate; defaults: LibraryTemplate[]; onClose: () => void; onDone: () => void }) {
+  // 副本通常是从同名的默认模板改出来的，先替用户选好
+  const [target, setTarget] = useState(() => (defaults.find((d) => tpl.name.startsWith(d.name)) ?? defaults[0]).id);
+  const [busy, setBusy] = useState(false);
+  const old = defaults.find((d) => d.id === target);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const n = await api.replaceTemplate(tpl.id, target);
+      toast(`已更新「${n.name}」，所有人现在用的都是新版`);
+      onDone();
+    } catch (e) {
+      toastError(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="更新默认模板" icon="arrowUp" onClose={onClose} footer={<><button className="btn" onClick={onClose}><Icon name="x" size={13} />取消</button><button className="btn primary" disabled={busy} onClick={go}><Icon name="arrowUp" size={13} />{busy ? '更新中…' : '更新给所有人'}</button></>}>
+      <div className="field"><label><Icon name="layout" size={13} />要更新哪个默认模板</label><Select value={target} onChange={setTarget} searchable={defaults.length > 8} options={defaults.map((d) => ({ value: d.id, label: d.name }))} /></div>
+      <div className="tpl-push">
+        <figure>{old ? <Cover key={old.id} tpl={old} /> : null}<figcaption>现在的</figcaption></figure>
+        <Icon name="chevronRight" size={18} />
+        <figure><Cover tpl={tpl} /><figcaption>更新后</figcaption></figure>
+      </div>
+      <div className="muted small">沿用「{old?.name}」的名称和分类，所有人马上用到新版。旧版会下架放进你的模板，已经用它做的演示不受影响。</div>
     </Modal>
   );
 }

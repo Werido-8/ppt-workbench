@@ -10,7 +10,8 @@ const cspPlugin = {
   transformIndexHtml: (html: string) => html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
 };
 
-const api = process.env.PPTW_API ?? 'http://127.0.0.1:8787';
+// 保留浏览器原本的 Host，服务端靠它核对请求是否来自本站
+const api = { target: process.env.PPTW_API ?? 'http://127.0.0.1:8787', changeOrigin: false };
 export default defineConfig({
   plugins: [react(), cspPlugin],
   server: { port: 5173, proxy: { '/api': api, '/assets': api, '/renders': api, '/s/': api } },

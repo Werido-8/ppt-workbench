@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-sfimg-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -43,6 +44,7 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${(mock.address() as { port: number }).port}`;
   app = await (await import('../src/index')).buildApp();
   await app.ready();
+  await signIn(app);
   sf = await import('../src/gen/siliconflowImage');
   await app.inject({
     method: 'POST',

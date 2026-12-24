@@ -1,0 +1,191 @@
+/* 未登录首页。只作用于 .hm 内，和工作台主题互不影响 */
+@font-face { font-family: HmHead; src: url('./head.woff2') format('woff2'); font-weight: 700; }
+/* 点阵字，只含案例需求里用到的字：Fusion Pixel 12px（OFL-1.1，github.com/TakWolf/fusion-pixel-font） */
+@font-face { font-family: HmPixel; src: url('./say.woff2') format('woff2'); }
+body:has(.hm) { margin: 0; background: #fff; }
+.hm {
+  --ink: #15171a; --soft: #59616b; --faint: #6b737d; --line: #cfd5dc; --edge: #dde2e8; --edge2: #c3cad3; --hot: #1d4ed8; --ok: #0a7d55; --okl: #d9f2e6; --no: #c22f0c; --nol: #ffe0d6;
+  --deep: color-mix(in srgb, var(--c, #15171a) 84%, #000); --u: calc(var(--w, 1600) * 0.000625px); --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: relative; overflow: hidden; background: #fff; color: var(--ink); color-scheme: light; height: var(--h, 900px); text-align: left;
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif; font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+}
+.hm *, .hm *::before, .hm *::after { box-sizing: border-box; }
+.hm canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+.hm button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+.hm button:focus-visible, .hm .keep input:focus-visible + i { outline: 2px solid var(--hot); outline-offset: 3px; border-radius: 6px; }
+.hm .top { position: absolute; left: var(--pad); right: var(--pad); top: clamp(16px, calc(40 * var(--u)), 52px); z-index: 3; pointer-events: none; }
+.hm .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: clamp(16px, calc(17 * var(--u)), 23px); }
+.hm .brand svg { width: 28px; height: 28px; }
+
+.hm .side { position: absolute; left: var(--pad); width: var(--sw); top: var(--st); z-index: 2; transition: top 0.45s var(--ease); }
+.hm h1 { font-family: HmHead, 'PingFang SC', 'Microsoft YaHei', sans-serif; font-weight: 700; font-size: clamp(29px, calc(44 * var(--u)), 62px); line-height: 1.25; letter-spacing: 0; margin: 0 0 0.5em; white-space: nowrap; color: var(--ink); }
+.hm .note { margin: 0 0 6px; font-weight: 600; font-size: clamp(15px, calc(16 * var(--u)), 20px); }
+
+.hm .tabs { position: relative; display: inline-flex; margin-bottom: 4px; font-size: clamp(16px, calc(16.5 * var(--u)), 21px); font-weight: 700; }
+.hm .tabs button { width: 3.6em; text-align: left; min-height: 38px; color: var(--faint); transition: color 0.2s; }
+.hm .tabs button:hover, .hm .tabs button[aria-selected='true'] { color: var(--ink); }
+.hm .tabs i { position: absolute; left: 0; bottom: 0; width: 2em; height: 3px; border-radius: 2px; background: var(--c, var(--ink)); transition: transform 0.35s var(--ease), background 0.6s; }
+.hm .tabs i.r { transform: translateX(3.6em); }
+
+/* 输入框是一块有厚度的白板，聚焦时抬起来，侧边换成当前成稿的颜色 */
+.hm form { position: relative; margin: 0; }
+.hm .fld { padding-top: 8px; animation: hm-in 0.4s var(--ease) backwards; }
+@keyframes hm-in { from { opacity: 0; transform: translateY(-10px); } }
+.hm .lab { display: flex; align-items: flex-end; gap: 10px; min-height: 26px; padding: 0 66px 6px 2px; line-height: 1.35; font-size: clamp(13px, calc(13 * var(--u)), 16px); }
+.hm .lab label { flex: none; font-weight: 600; }
+.hm .lab span { color: var(--faint); font-size: clamp(12.5px, calc(12.5 * var(--u)), 15.5px); }
+.hm .lab .ok { color: var(--ok); }
+.hm .lab .bad { color: var(--no); }
+.hm .box { position: relative; height: clamp(44px, calc(45 * var(--u)), 56px); border-radius: 11px; background: #fff; border: 1.5px solid var(--line); box-shadow: 0 4px 0 var(--edge); transition: transform 0.22s var(--ease), box-shadow 0.22s var(--ease), border-color 0.2s; }
+.hm .box:hover { border-color: #aab3be; }
+.hm .box:focus-within { transform: translateY(-3px); border-color: var(--ink); box-shadow: 0 7px 0 var(--c, var(--ink)), 0 18px 26px -14px rgba(21, 23, 26, 0.28); }
+.hm .box.bad, .hm .box.bad:focus-within { border-color: var(--no); box-shadow: 0 6px 0 var(--no); }
+.hm .box input { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; margin: 0; border-radius: 9px; background: transparent; padding: 0 46px 0 15px; font-family: inherit; font-weight: 500; font-size: clamp(16px, calc(16 * var(--u)), 20px); line-height: 1.4; color: var(--ink); outline: 0; box-shadow: none; }
+.hm .box input:-webkit-autofill { -webkit-text-fill-color: var(--ink); transition: background-color 99999s; }
+.hm .tick { position: absolute; right: 13px; top: 50%; width: 22px; height: 22px; margin-top: -11px; fill: none; stroke: var(--ok); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.hm .tick path { stroke-dasharray: 22; stroke-dashoffset: 22; transition: stroke-dashoffset 0.3s ease-out; }
+.hm .tick.on path { stroke-dashoffset: 0; }
+
+/* 密码：一位一根方柱 */
+.hm .box .pin-input { color: transparent; caret-color: transparent; letter-spacing: 0; cursor: text; }
+.hm .box .pin-input::selection { background: transparent; color: transparent; }
+.hm .box .pin-input:-webkit-autofill { -webkit-text-fill-color: transparent; }
+.hm .pin-row { position: absolute; left: 14px; right: 48px; top: 0; bottom: 3px; display: flex; align-items: center; gap: 5px; }
+.hm .many .pin-row { gap: 2px; }
+.hm .pin { position: relative; flex: 0 1 18px; min-width: 2px; height: 19px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 1.3px #8f99a5, 0 5px 0 1.3px #aeb7c1; display: grid; place-items: center; transition: background 0.18s, box-shadow 0.18s, transform 0.18s; animation: hm-pin 0.34s cubic-bezier(0.25, 1.7, 0.45, 1); }
+@keyframes hm-pin { 0% { transform: translateY(9px) scaleY(0.5); opacity: 0; } 55% { transform: translateY(-7px); opacity: 1; } }
+.hm .pin b { font: 700 12px/1 ui-monospace, Consolas, monospace; min-width: 5px; min-height: 5px; text-align: center; }
+.hm .pin b:empty { width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
+.hm .many .pin b:empty { width: 3px; height: 3px; min-width: 0; min-height: 0; }
+.hm .many .pin b { overflow: hidden; }
+.hm .pin.want { animation: none; background: transparent; box-shadow: none; border: 1.3px dashed #b4bcc6; transform: translateY(4px); }
+.hm .pin.want b { display: none; }
+.hm .pin.ok { background: var(--okl); box-shadow: 0 0 0 1.3px var(--ok), 0 5px 0 1.3px var(--ok); }
+.hm .pin.ok b:empty { background: var(--ok); }
+.hm .pin.no { background: var(--nol); color: var(--no); box-shadow: 0 0 0 1.3px var(--no), 0 5px 0 1.3px var(--no); transform: translateY(-3px) rotate(-9deg); animation: hm-no 0.42s; }
+@keyframes hm-no { 0% { transform: translateY(9px); opacity: 0; } 40% { transform: translate(-3px, -7px) rotate(-16deg); opacity: 1; } 70% { transform: translate(3px, -3px) rotate(6deg); } }
+.hm .pin.sel { background: #cfdcff; }
+.hm .pin.echo { transform: translateY(-6px); box-shadow: 0 0 0 1.3px var(--ink), 0 9px 0 1.3px var(--edge2); }
+.hm .pin-caret { flex: none; width: 2px; height: 22px; margin: 0 -2px; background: var(--c, var(--ink)); animation: hm-caret 1.1s steps(1) infinite; }
+@keyframes hm-caret { 50% { opacity: 0; } }
+.hm .eye { position: absolute; right: 3px; top: 50%; width: 42px; height: 42px; margin-top: -21px; display: grid; place-items: center; color: var(--faint); }
+.hm .eye:hover { color: var(--ink); }
+.hm .eye svg { width: 21px; height: 21px; }
+
+/* 页仔站在正在填的那一栏上 */
+.hm .pet { position: absolute; right: 8px; top: 0; width: 56px; height: 52px; z-index: 2; pointer-events: none; transition: transform 0.36s cubic-bezier(0.35, 0.1, 0.3, 1); }
+.hm .hop { animation: hm-hop 0.36s ease-out; }
+@keyframes hm-hop { 40% { transform: translateY(-20px) scaleY(1.06); } 82% { transform: translateY(0) scaleY(0.9); } }
+.hm .shake { animation: hm-shake 0.45s; }
+@keyframes hm-shake { 20%, 60% { transform: rotate(-9deg); } 40%, 80% { transform: rotate(9deg); } }
+.hm .lpet { display: block; width: 56px; height: 52px; overflow: visible; }
+.hm .lpet-eyes { transition: transform 0.14s ease-out; }
+.hm .lpet-orb { fill: #d94e1f; transition: fill 0.2s; }
+.hm .lpet.happy .lpet-orb, .hm .lpet.cheer .lpet-orb, .hm .lpet.star .lpet-orb { fill: #12a672; }
+.hm .lpet-hand { transition: transform 0.26s cubic-bezier(0.3, 1.35, 0.5, 1); }
+.hm .lpet-hand rect { fill: #faf9f6; stroke: #b9b4a8; stroke-width: 1.5; }
+.hm .lpet-hand path { fill: none; stroke: #d3cec2; stroke-width: 1.4; stroke-linecap: round; }
+.hm .lpet-hand.l { transform: translate(-9px, 19px) scale(0.86); transform-origin: 24px 33px; }
+.hm .lpet-hand.r { transform: translate(9px, 19px) scale(0.86); transform-origin: 40px 33px; }
+.hm .lpet.cover .lpet-hand, .hm .lpet.peek .lpet-hand.r { transform: none; }
+.hm .lpet.peek .lpet-hand.l { transform: translate(-1px, 10px); }
+.hm .lpet.star { animation: hm-jump 0.5s ease-out 2; }
+.hm .lpet.star .lpet-hand.l { transform: translate(-15px, -9px) rotate(-24deg) scale(0.86); }
+.hm .lpet.star .lpet-hand.r { transform: translate(15px, -9px) rotate(24deg) scale(0.86); }
+/* 可以提交了：红着脸笑，两只手轮流招 */
+.hm .lpet-blush rect { fill: #ff8a5c; }
+.hm .lpet-blush path { fill: #fff; }
+.hm .lpet.cheer { animation: hm-bob 0.9s ease-in-out infinite; transform-origin: 50% 100%; }
+.hm .lpet.cheer .lpet-hand.l { transform: translate(-15px, -7px) rotate(-22deg) scale(0.86); animation: hm-wave-l 0.9s ease-in-out infinite; }
+.hm .lpet.cheer .lpet-hand.r { transform: translate(15px, -7px) rotate(22deg) scale(0.86); animation: hm-wave-r 0.9s ease-in-out infinite; }
+@keyframes hm-bob { 0%, 100% { transform: scaleY(0.96); } 50% { transform: translateY(-4px) scaleY(1.02); } }
+@keyframes hm-wave-l { 50% { transform: translate(-17px, -13px) rotate(-44deg) scale(0.86); } }
+@keyframes hm-wave-r { 50% { transform: translate(17px, -1px) rotate(4deg) scale(0.86); } }
+@keyframes hm-jump { 45% { transform: translateY(-16px); } }
+
+.hm .opts { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 14px 0 2px; font-size: clamp(13px, calc(13 * var(--u)), 16px); color: var(--soft); flex-wrap: wrap; }
+.hm .keep { position: relative; display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; }
+.hm .keep input { position: absolute; opacity: 0; width: 36px; height: 36px; margin: 0; cursor: pointer; }
+.hm .keep i { flex: none; position: relative; width: 34px; height: 20px; border-radius: 6px; background: #e6eaee; box-shadow: inset 0 2px 0 #cfd6dd; transition: background 0.2s, box-shadow 0.2s; }
+.hm .keep i::after { content: ''; position: absolute; left: 3px; top: 0; width: 13px; height: 13px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 1.3px #8f99a5, 0 4px 0 1.3px #aeb7c1; transition: transform 0.24s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.hm .keep input:checked + i { background: var(--deep); box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.28); }
+.hm .keep input:checked + i::after { transform: translateX(15px); }
+.hm .lnk { min-height: 36px; color: var(--soft); }
+.hm .lnk:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.hm .tip { margin: 0 0 6px; font-size: clamp(13px, calc(13 * var(--u)), 16px); color: var(--soft); }
+
+/* 按钮像生成进度一样，随填写填满 */
+.hm .go { position: relative; overflow: hidden; width: 100%; height: clamp(46px, calc(47 * var(--u)), 58px); margin-top: 8px; border-radius: 11px; font-weight: 700; font-size: clamp(15px, calc(15.5 * var(--u)), 19px); background: #59616b; color: #fff; box-shadow: 0 5px 0 #3f464e; transition: transform 0.12s, box-shadow 0.12s; }
+.hm .go::before { content: ''; position: absolute; inset: 0; background: var(--ink); transform: scaleX(var(--p)); transform-origin: 0 50%; transition: transform 0.35s var(--ease), background 0.6s; }
+.hm .go span { position: relative; }
+/* 全部填好：填满成当前成稿的颜色，弹一下，里面的方柱一浪一浪推过去 */
+.hm .go em { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; opacity: 0; transition: opacity 0.4s; }
+.hm .go em i { flex: 1; height: 100%; border-radius: 3px 3px 0 0; background: linear-gradient(rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.05)); transform: scaleY(0.1); transform-origin: 50% 100%; }
+.hm .go.ready { background: var(--deep); box-shadow: 0 5px 0 color-mix(in srgb, var(--c) 58%, #000), 0 16px 26px -14px var(--c); animation: hm-ready 0.55s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.hm .go.ready::before { background: var(--deep); }
+.hm .go.ready em { opacity: 1; }
+.hm .go.ready em i { animation: hm-pins 2.4s calc(var(--i) * 46ms) ease-in-out infinite; }
+.hm .go.ready:hover em i, .hm .go.ready[aria-busy='true'] em i { animation-duration: 1.1s; }
+@keyframes hm-ready { 0% { transform: scale(1); } 35% { transform: scale(1.025, 1.09) translateY(-4px); } 100% { transform: none; } }
+@keyframes hm-pins { 0%, 45%, 100% { transform: scaleY(0.1); } 18% { transform: scaleY(0.92); } }
+.hm .go:not(.ready):hover { transform: translateY(-1px); box-shadow: 0 6px 0 #3f464e; }
+.hm .go.ready:hover { transform: translateY(-2px); }
+.hm .go:active, .hm .go[aria-busy='true'] { transform: translateY(4px); box-shadow: 0 1px 0 #3f464e; animation: none; }
+.hm .go[aria-busy='true']::before { animation: hm-busy 1s ease-in-out infinite alternate; }
+@keyframes hm-busy { to { opacity: 0.55; } }
+.hm.bye .go::before { background: var(--ok); animation: none; }
+.hm.bye { animation: hm-bye 0.35s 0.6s ease-in forwards; }
+@keyframes hm-bye { to { opacity: 0; } }
+
+/* 恢复码 */
+.hm .rcard { position: relative; padding-top: 10px; animation: hm-in 0.45s var(--ease) backwards; }
+.hm .rcard .pet { top: -8px; }
+.hm .rcard h2 { margin: 0 0 4px; font-size: clamp(17px, calc(18 * var(--u)), 23px); line-height: 1.4; }
+.hm .rcard p { margin: 0; color: var(--soft); font-size: clamp(13px, calc(13.5 * var(--u)), 17px); }
+.hm .rcode { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 22px; user-select: all; }
+.hm .rcode span { display: flex; gap: 3px; }
+.hm .rcode s { text-decoration: none; color: var(--edge2); }
+.hm .rcode b { display: grid; place-items: center; width: clamp(15px, calc(19 * var(--u)), 25px); height: clamp(24px, calc(27 * var(--u)), 34px); border-radius: 5px; background: #fff; box-shadow: 0 0 0 1.3px #8f99a5, 0 5px 0 1.3px #aeb7c1; font: 700 clamp(13px, calc(15 * var(--u)), 19px)/1 ui-monospace, Consolas, monospace; animation: hm-pin 0.4s calc(var(--i) * 45ms) cubic-bezier(0.25, 1.7, 0.45, 1) backwards; }
+.hm .racts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; font-size: clamp(13px, calc(13 * var(--u)), 16px); }
+.hm .racts button { padding: 0 14px; min-height: 36px; border-radius: 8px; border: 1.5px solid var(--line); font-weight: 600; }
+.hm .racts button:hover { border-color: var(--ink); }
+.hm .racts span { color: var(--ok); }
+
+.hm .nav { position: absolute; left: var(--px); width: var(--pw); top: var(--ny); z-index: 2; }
+/* 需求像在终端里敲出来的 */
+.hm .say { margin: clamp(12px, calc(18 * var(--u)), 24px) 0 0; max-width: 46em; min-height: 3.6em; font: 400 clamp(12px, calc(12 * var(--u)), 15px)/1.8 HmPixel, ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace; letter-spacing: 0.04em; color: #858e98; }
+.hm .say::before { content: '>'; color: var(--c); margin-right: 0.7em; }
+.hm .say b { font-weight: 400; color: var(--c); }
+.hm .say u { display: inline-block; width: 0.55em; height: 1em; background: var(--c); vertical-align: -0.12em; margin-left: 0.15em; animation: hm-caret 1.1s steps(1) infinite; }
+.hm .say.ty u { animation: none; }
+/* 缩略图：正在看的这份摊开，其他两份收成一叠 */
+.hm .ths { --g: clamp(5px, calc(8 * var(--u)), 11px); display: flex; align-items: center; gap: calc(var(--g) * 2.2); padding-bottom: 9px; }
+.hm .grp { display: flex; padding-right: 10px; transition: padding 0.5s var(--ease); }
+.hm .grp.open { padding-right: 0; }
+.hm .grp button { position: relative; z-index: calc(9 - var(--i)); flex: none; width: var(--tw, 88px); aspect-ratio: 16/9; border-radius: 4px; background-size: cover; background-color: #fff; box-shadow: 0 0 0 1px #d5dae0; transition: margin 0.5s var(--ease), transform 0.5s var(--ease), opacity 0.35s, box-shadow 0.2s; }
+.hm .grp button + button { margin-left: calc(var(--tw, 88px) * -1); transform: translate(calc(min(var(--i), 2) * 5px), calc(min(var(--i), 2) * -4px)); }
+.hm .grp:not(.open) button:nth-child(n + 4) { opacity: 0; pointer-events: none; }
+.hm .grp:not(.open):hover button:nth-child(2) { transform: translate(8px, -6px) rotate(3deg); }
+.hm .grp:not(.open):hover button:nth-child(3) { transform: translate(15px, -9px) rotate(6deg); }
+.hm .grp.open button + button { margin-left: var(--g); transform: none; }
+.hm .grp.open button { opacity: 0.62; }
+.hm .grp.open button:hover { opacity: 1; transform: translateY(-3px); }
+.hm .grp.open button[aria-current='true'] { opacity: 1; box-shadow: 0 0 0 2px var(--c); }
+.hm .grp button i { position: absolute; left: 0; right: 0; bottom: -7px; height: 2px; background: var(--c); transform: scaleX(var(--p, 0)); transform-origin: 0 50%; opacity: 0; }
+.hm .grp button[aria-current='true'] i { opacity: 1; }
+.hm .ths .pp { flex: none; width: 36px; height: 36px; margin-left: calc(var(--g) * -1); color: var(--faint); }
+.hm .ths .pp svg { width: 20px; height: 20px; display: block; margin: auto; }
+.hm .ths .pp:hover { color: var(--ink); }
+
+.hm.nar { height: auto; min-height: 0; }
+.hm.nar .side { position: relative; left: auto; top: auto; width: auto; margin: 0 var(--pad); padding-top: 84px; }
+.hm.nar h1 { font-size: clamp(30px, 9vw, 42px); }
+.hm.nar .gap { height: var(--gap); }
+.hm:not(.nar) .gap { display: none; }
+.hm.nar .nav { left: 20px; width: calc(100% - 40px); }
+.hm.nar .ths { overflow-x: auto; scrollbar-width: none; padding: 10px 3px 9px; margin: 0 -3px; }
+.hm .pic { position: absolute; left: var(--px); top: var(--py); width: var(--pw); display: none; }
+.hm.flat canvas { display: none; }
+.hm.flat .pic { display: block; }
+@media (max-width: 420px) { .hm .pin { flex-basis: 16px; } }
+@media (prefers-reduced-motion: reduce) { .hm, .hm *, .hm *::before, .hm *::after { animation: none !important; transition: none !important; } }

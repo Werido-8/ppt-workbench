@@ -1,4 +1,5 @@
 import { briefModelError } from '@pptw/core';
+import { useIsAdmin } from '../session';
 import { useMemo, useState } from 'react';
 import { Modal, confirmDialog, toast, toastError, useAsync } from '../ui';
 import { Icon } from '../components/Icons';
@@ -128,6 +129,7 @@ const ENDPOINT_TEMPLATES: EndpointTemplate[] = [
 ];
 
 export function Settings() {
+  const isAdmin = useIsAdmin();
   const cfg = useAsync(() => api.config(), []);
 
   return (
@@ -139,7 +141,7 @@ export function Settings() {
         <h1>模型与流程</h1>
       </div>
       {cfg.error ? <div className="err">{cfg.error.message}</div> : null}
-      {cfg.data ? <Providers cfg={cfg.data} reload={cfg.reload} /> : null}
+      {cfg.data && isAdmin ? <Providers cfg={cfg.data} reload={cfg.reload} /> : null}
       {cfg.data ? <CanvasFlow cfg={cfg.data} /> : null}
 
       <SavePreferencesSection />

@@ -1,4 +1,5 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useIsAdmin } from '../session';
 import type { Deck, Template } from '@pptw/core';
 import { api, type Brief, type HtmlCoverData, type ProjectCoverData, type ProjectSummary } from '../api';
 import { buildSlideThumbDoc, splitClientSlides } from '../canvas/iframeShell';
@@ -384,7 +385,9 @@ function RestHint() {
 }
 
 export function Home() {
+  const isAdmin = useIsAdmin();
   const list = useAsync(() => api.projects(), []);
+  const cases = useAsync(() => api.cases(), []);
   const templates = useAsync(() => api.templates(), []);
   const scenarios = useAsync(() => api.scenarios(), []);
   const genJobs = useGenTasks((s) => s.jobs);
@@ -489,7 +492,21 @@ export function Home() {
   };
 
   // 画廊筛选与一屏分页（零纵向滚动 + 抽象滑块分页器）
-  const [filter, setFilter] = useState<'all' | 'generated' | 'draft'>('all');
+  const [filter, setFilter] = useState<'all' | 'generated' | 'draft' | 'cases' | 'everyone'>('all');
+  // 还没有自己的作品时，先看案例
+  const landed = useRef(false);
+  useEffect(() => {
+    if (landed.current || !list.data || !cases.data) return;
+    landed.current = true;
+    if (!list.data.length && cases.data.length) setFilter('cases');
+  }, [list.data, cases.data]);
+  // 所有人的稿件只在管理员点开时才加载
+  const everyone = useAsync(() => (isAdmin && filter === 'everyone' ? api.projects(true) : Promise.resolve(null)), [isAdmin, filter === 'everyone']);
+  const reloadAll = () => {
+    list.reload();
+    cases.reload();
+    if (filter === 'everyone') everyone.reload();
+  };
   const [q, setQ] = useState('');
   const [cardMenu, setCardMenu] = useState<{ x: number; y: number; title: string; actions: DeckAction[] } | null>(null);
   const [shareId, setShareId] = useState<string | null>(null);
@@ -665,7 +682,7 @@ export function Home() {
 
   const deferredQ = useDeferredValue(q);
   const filtered = useMemo(() => {
-    const items = list.data ?? [];
+    const items = (filter === 'cases' ? cases.data : filter === 'everyone' ? everyone.data : list.data) ?? [];
     const kw = deferredQ.trim().toLowerCase();
     return items.filter((p) => {
       if (filter === 'generated' && p.status !== 'generated') return false;
@@ -673,7 +690,7 @@ export function Home() {
       if (kw && !p.title.toLowerCase().includes(kw)) return false;
       return true;
     });
-  }, [list.data, filter, deferredQ]);
+  }, [list.data, cases.data, everyone.data, filter, deferredQ]);
 
   type GallerySlot = { kind: 'project'; project: ProjectSummary; idx: number } | { kind: 'add' };
   const deleteDeck = async (p: ProjectSummary) => {
@@ -689,7 +706,7 @@ export function Home() {
       useGenTasks.getState().forgetProject(p.id);
       void syncCanvasTasks();
       toast(`已删除「${p.title}」`);
-      list.reload();
+      reloadAll();
     } catch (err) {
       toastError(err);
     }
@@ -697,9 +714,28 @@ export function Home() {
 
   const gallerySlots = useMemo<GallerySlot[]>(() => {
     const arr: GallerySlot[] = filtered.map((project, idx) => ({ kind: 'project', project, idx }));
-    if (!list.loading) arr.push({ kind: 'add' });
+    if (!list.loading && filter !== 'cases' && filter !== 'everyone') arr.push({ kind: 'add' });
     return arr;
-  }, [filtered, list.loading]);
+  }, [filtered, list.loading, filter]);
+
+  const copyCase = async (p: ProjectSummary) => {
+    try {
+      const { id } = await api.copyProject(p.id);
+      toast('已复制到你的作品里，可以随便改');
+      navigate(`/canvas/${id}`);
+    } catch (err) {
+      toastError(err);
+    }
+  };
+  const toggleCase = async (p: ProjectSummary) => {
+    try {
+      await api.setCase(p.id, !p.isCase);
+      toast(p.isCase ? '已从案例里撤下' : '已设为案例，所有人都能看到');
+      reloadAll();
+    } catch (err) {
+      toastError(err);
+    }
+  };
 
   const totalPages = Math.max(1, Math.ceil(gallerySlots.length / pageSize));
   const safePage = Math.min(galleryPage, totalPages - 1);
@@ -1724,6 +1760,16 @@ export function Home() {
         <button type="button" className={`gallery-tab ${filter === 'draft' ? 'active' : ''}`} onClick={() => setFilter('draft')}>
           大纲与草稿 ({list.data?.filter((p) => p.status !== 'generated').length ?? 0})
         </button>
+        {cases.data?.length ? (
+          <button type="button" className={`gallery-tab ${filter === 'cases' ? 'active' : ''}`} onClick={() => setFilter('cases')}>
+            案例 ({cases.data.length})
+          </button>
+        ) : null}
+        {isAdmin ? (
+          <button type="button" className={`gallery-tab ${filter === 'everyone' ? 'active' : ''}`} onClick={() => setFilter('everyone')}>
+            所有人{filter === 'everyone' && everyone.data ? ` (${everyone.data.length})` : ''}
+          </button>
+        ) : null}
         <GallerySearch value={q} onChange={setQ} />
       </div>
 
@@ -1778,7 +1824,7 @@ export function Home() {
               );
             }
             const { project: p, idx } = slot;
-            const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? (p.templateId || '自定义风格');
+            const tplName = templates.data?.find((t) => t.id === p.templateId)?.name ?? '自定义风格';
             const bgJob = genJobs[p.id];
             const isRunning = bgJob?.status === 'running';
             const isBgDoneOutline = bgJob?.status === 'done' && bgJob.phase === 'outline';
@@ -1822,7 +1868,15 @@ export function Home() {
               );
             };
             const busy = downloading.has(p.id);
-            const actions: DeckAction[] = [
+            const isCaseView = filter === 'cases';
+            const show = () => void window.open(api.showUrl(p.id), '_blank', 'noopener');
+            const actions: DeckAction[] = isCaseView
+              ? [
+                  { key: 'show', label: '从头看', icon: 'play', run: show },
+                  { key: 'copy', label: '复制一份来改', icon: 'copy', run: () => void copyCase(p) },
+                  ...(isAdmin ? [{ key: 'case', label: '从案例里撤下', icon: 'eyeOff' as const, menuOnly: true, run: () => void toggleCase({ ...p, isCase: true }) }] : []),
+                ]
+              : [
               { key: 'edit', label: isRunning || canvasTask ? '查看进度' : '编辑', icon: 'edit', run: () => navigate(targetRoute) },
               ...(hasPages && p.isHtmlCanvas ? [{ key: 'share', label: '分享', icon: 'share' as const, run: () => setShareId(p.id) }] : []),
               ...(hasPages
@@ -1832,13 +1886,14 @@ export function Home() {
                   ]
                 : []),
               ...(hasPages && p.isHtmlCanvas ? [{ key: 'html', label: '下载网页版', icon: 'code' as const, busy, menuOnly: true, run: () => download('html') }] : []),
+              ...(isAdmin && hasPages && p.isHtmlCanvas ? [{ key: 'case', label: p.isCase ? '从案例里撤下' : '设为案例，所有人可看', icon: (p.isCase ? 'eyeOff' : 'users') as 'eyeOff' | 'users', menuOnly: true, run: () => void toggleCase(p) }] : []),
               { key: 'delete', label: '删除', icon: 'trash', danger: true, run: () => void deleteDeck(p) },
             ];
             return (
               <article
                 key={p.id}
                 className="deck-card"
-                onClick={() => navigate(targetRoute)}
+                onClick={() => (isCaseView ? show() : navigate(targetRoute))}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setCardMenu({ x: e.clientX, y: e.clientY, title: p.title, actions });
@@ -1852,10 +1907,10 @@ export function Home() {
                   <div className="deck-meta-text">
                     <div className="deck-meta-name">{p.title}</div>
                     <div className="deck-meta-sub">
-                      {isCanvas ? '' : `${tplName} · `}更新于 {fmtTime(p.updatedAt)}
+                      {isCaseView ? '点开从头看到尾，喜欢就复制一份来改' : <>{filter === 'everyone' ? `${p.ownerName ?? '无归属'}，` : isCanvas ? '' : `${tplName} · `}更新于 {fmtTime(p.updatedAt)}</>}
                     </div>
                   </div>
-                  <span className={`tag ${isCanvas ? (canvasLabel.endsWith('可重试') ? 'warn' : 'brand') : stTone}`}>{isCanvas ? canvasLabel : stLabel}</span>
+                  <span className={`tag ${isCaseView || p.isCase ? 'ok' : isCanvas ? (canvasLabel.endsWith('可重试') ? 'warn' : 'brand') : stTone}`}>{isCaseView || p.isCase ? '案例' : isCanvas ? canvasLabel : stLabel}</span>
                 </div>
               </article>
             );

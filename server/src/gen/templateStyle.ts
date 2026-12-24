@@ -120,10 +120,10 @@ function extractSlideBgSpec(slide: Slide | undefined, template: Template): Templ
 }
 
 export function resolveAssetDiskPath(url: string): string | null {
-  if (!url.startsWith('/assets/')) return null;
-  const rel = url.slice('/assets/'.length).replace(/^\/+/, '');
-  const full = path.resolve(ASSET_DIR, rel);
-  if (!full.startsWith(path.resolve(ASSET_DIR))) return null;
+  // 只认 /assets/<目录>/<文件>，不接受 .. 之类绕到别的项目目录的写法
+  const m = /^\/assets\/([A-Za-z0-9_-]+)\/([^/\\]+)$/.exec(url);
+  if (!m || m[2] === '..') return null;
+  const full = path.join(ASSET_DIR, m[1], m[2]);
   return fs.existsSync(full) ? full : null;
 }
 

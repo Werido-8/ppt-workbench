@@ -1,12 +1,17 @@
 import React from 'react';
-import { Modal, Toasts, useAsync, useRoute } from './ui';
-import { api, setAccessToken } from './api';
+import './styles.css';
+import { Toasts, useAsync, useRoute } from './ui';
+import { api } from './api';
+import { useIsAdmin } from './session';
+import { AccountMenu } from './components/AccountMenu';
 import { Home } from './pages/Home';
 import { NewProject } from './pages/NewProject';
 import { Templates } from './pages/Templates';
 import { Prompts } from './pages/Prompts';
 import { Shares } from './pages/Shares';
 import { Settings } from './pages/Settings';
+import { Profile } from './pages/Profile';
+import { Members } from './pages/Members';
 import { HtmlCanvas } from './pages/HtmlCanvas';
 import { Workbench } from './editor/Workbench';
 import { SlideView } from './render/SlideView';
@@ -27,33 +32,7 @@ function RenderOnly({ projectId, index }: { projectId: string; index: number }) 
   );
 }
 
-/** 服务端启用 PPTW_ACCESS_TOKEN 时，接口返回 401 后弹出令牌输入框 */
-function TokenGate() {
-  const [open, setOpen] = React.useState(false);
-  const [val, setVal] = React.useState('');
-  React.useEffect(() => {
-    const h = () => setOpen(true);
-    window.addEventListener('pptw:need-token', h);
-    return () => window.removeEventListener('pptw:need-token', h);
-  }, []);
-  if (!open) return null;
-  const ok = () => {
-    setAccessToken(val.trim() || null);
-    location.reload();
-  };
-  return (
-    <Modal title="需要访问令牌" icon="key" onClose={() => setOpen(false)} footer={<button className="btn primary" onClick={ok}><Icon name="check" size={14} />确定</button>}>
-      <p className="small muted">本服务已开启访问控制，请输入管理员提供的访问令牌（PPTW_ACCESS_TOKEN）。令牌仅保存在本浏览器。</p>
-      <div className="field" style={{ marginBottom: 0 }}>
-        <label><Icon name="key" size={13} />访问令牌</label>
-        <input className="input" type="password" autoFocus value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok()} style={{ width: '100%' }} />
-      </div>
-    </Modal>
-  );
-}
-
-/** 1.5px 极细线性 SVG 导航图标（去 Emoji 化） */
-function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'shares' | 'settings' }) {
+function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'shares' | 'members' | 'settings' }) {
   const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
   switch (kind) {
     case '':
@@ -94,6 +73,14 @@ function NavIcon({ kind }: { kind: '' | 'new' | 'templates' | 'prompts' | 'share
           <path d="M8.3 10.7l7.4-4.3M8.3 13.3l7.4 4.3" />
         </svg>
       );
+    case 'members':
+      return (
+        <svg {...common}>
+          <circle cx="9" cy="8" r="3.4" />
+          <path d="M2.8 20c.5-3.6 2.9-5.6 6.2-5.6s5.7 2 6.2 5.6" />
+          <path d="M15.6 4.9a3.4 3.4 0 0 1 0 6.2M17.8 14.9c2 .7 3.2 2.5 3.5 5.1" />
+        </svg>
+      );
     case 'settings':
       return (
         <svg {...common}>
@@ -110,6 +97,7 @@ const NAV = [
   ['templates', '企业母版库'],
   ['prompts', '提示词中心'],
   ['shares', '分享管理'],
+  ['members', '用户管理'],
   ['settings', '模型与流程'],
 ] as const;
 
@@ -146,6 +134,7 @@ class ErrorBoundary extends React.Component<{ resetKey: string; children: React.
 
 export function App() {
   const route = useRoute();
+  const isAdmin = useIsAdmin();
   const cfg = useAsync(() => api.config(), []);
   React.useEffect(() => {
     void useGenTasks.getState().syncActiveFromServer();
@@ -160,7 +149,6 @@ export function App() {
         <Workbench key={route[1]} projectId={route[1]} autoPresent={route[2] === 'present'} />
         <DeskPet compact />
         <Toasts />
-        <TokenGate />
       </ErrorBoundary>
     );
   }
@@ -175,12 +163,11 @@ export function App() {
         />
         <DeskPet compact />
         <Toasts />
-        <TokenGate />
       </ErrorBoundary>
     );
   }
   const activeKey = route[0] ?? '';
-  const crumbTitle = NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊';
+  const crumbTitle = activeKey === 'me' ? '个人信息' : NAV.find(([k]) => k === activeKey)?.[1] ?? '工作区与画廊';
   let page: React.ReactNode;
   switch (activeKey) {
     case 'new':
@@ -195,6 +182,12 @@ export function App() {
     case 'shares':
       page = <Shares />;
       break;
+    case 'me':
+      page = <Profile />;
+      break;
+    case 'members':
+      page = isAdmin ? <Members /> : <Home />;
+      break;
     case 'settings':
       page = <Settings />;
       break;
@@ -208,14 +201,14 @@ export function App() {
           <Icon name="workbenchMark" size={20} />
           <span className="rail-tip" role="tooltip">PPT 工作台</span>
         </a>
-        {NAV.map(([k, label]) => (
+        {NAV.filter(([k]) => k !== 'members' || isAdmin).map(([k, label]) => (
           <a key={k} href={`#/${k}`} className={`rail-nav ${activeKey === k ? 'active' : ''}`} aria-label={label}>
             <NavIcon kind={k} />
             <span className="rail-tip" role="tooltip">{label}</span>
           </a>
         ))}
         <span className="rail-spacer" />
-        <ThemeSwitcher variant="rail" />
+        <AccountMenu active={activeKey === 'me'} />
       </aside>
       <div className="app-main">
         <header className="topbar">
@@ -225,14 +218,14 @@ export function App() {
             <span>{crumbTitle}</span>
           </div>
           <span className="spacer" />
-          <ThemeSwitcher variant="pill" />
+          <ThemeSwitcher />
           {cfg.data ? (
             cfg.data.activeModel ? (
-              <a href="#/settings" className="tag ok" title="点击切换或配置默认模型">
+              <a href="#/settings" className="tag ok" title={isAdmin ? '点击切换或配置默认模型' : '当前使用的模型'}>
                 <span className="status-dot" />
                 {cfg.data.activeModel}
               </a>
-            ) : (
+            ) : !isAdmin ? null : (
               <a href="#/settings" className="tag warn" title="点击添加模型供应商与 API 密钥">
                 <span className="status-dot" />
                 配置模型
@@ -248,7 +241,6 @@ export function App() {
       </div>
       <DeskPet compact={false} />
       <Toasts />
-      <TokenGate />
     </div>
   );
 }

@@ -19,7 +19,7 @@ for (const d of [STORAGE_DIR, ASSET_DIR, USER_TEMPLATE_DIR, USER_PIPELINE_DIR, R
 
 export const PORT = Number(process.env.PORT || 8787);
 export const HOST = process.env.HOST || '127.0.0.1';
-/** 设置后，/api、/assets、/renders 都需要令牌（x-access-token 头或 pptw_token Cookie） */
+/** 只用来领取第一个账号（管理员），不能当登录凭证；登录和权限见 auth.ts */
 export const ACCESS_TOKEN = process.env.PPTW_ACCESS_TOKEN || '';
 export const MAX_UPLOAD_MB = Number(process.env.PPTW_MAX_UPLOAD_MB || 30);
 

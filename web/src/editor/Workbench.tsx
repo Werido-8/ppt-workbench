@@ -667,7 +667,7 @@ export function Workbench({ projectId, autoPresent = false }: { projectId: strin
         </div>
 
         <div className="wb-top-right">
-          <ThemeSwitcher variant="pill" />
+          <ThemeSwitcher />
           <span className="sep" />
           <button className="btn sm" onClick={() => setShowVersions(true)}>
             <Icon name="history" size={13} />

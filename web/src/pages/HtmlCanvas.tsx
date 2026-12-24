@@ -38,6 +38,8 @@ import { resolveReviewBoxes } from '../canvas/reviewTargets';
 import type { SlideIssue } from '../canvas/slideAudit';
 import { syncCanvasTasks } from '../canvas/canvasTaskStore';
 import { Modal, confirmDialog, fmtTime, navigate, toast, toastError } from '../ui';
+import { useIsAdmin } from '../session';
+import { Select } from '../components/Select';
 
 const REVIEW_FIX_RE = /^第 (\d+) 页按评审意见修改：/;
 
@@ -265,6 +267,10 @@ export function HtmlCanvas({
   const [saveTplName, setSaveTplName] = useState('');
   const [saveTplCat, setSaveTplCat] = useState('自定义');
   const [saveTplDesc, setSaveTplDesc] = useState('');
+  // 管理员可以直接更新一个默认模板；空字符串表示存成自己的
+  const isAdmin = useIsAdmin();
+  const [saveTplTo, setSaveTplTo] = useState('');
+  const [defaultTpls, setDefaultTpls] = useState<{ value: string; label: string }[]>([]);
   const [savingTpl, setSavingTpl] = useState(false);
 
   // 右侧三合一面板状态（默认加宽至 428px，支持左边缘拖拽自由调宽）
@@ -1191,7 +1197,9 @@ export function HtmlCanvas({
     setSaveTplName((title || '自定义模板').slice(0, 40));
     setSaveTplCat('自定义');
     setSaveTplDesc('');
+    setSaveTplTo('');
     setSaveTplOpen(true);
+    if (isAdmin) void api.templates().then((l) => setDefaultTpls(l.filter((t) => t.shared).map((t) => ({ value: t.id, label: `更新默认模板「${t.name}」` }))), toastError);
   };
 
   const submitSaveTpl = async () => {
@@ -1215,8 +1223,14 @@ export function HtmlCanvas({
         category: saveTplCat.trim() || '自定义',
         description: saveTplDesc.trim() || undefined,
       });
+      if (saveTplTo) {
+        const n = await api.replaceTemplate(saved.id, saveTplTo);
+        setSaveTplOpen(false);
+        toast(`已更新「${n.name}」，所有人现在用的都是新版`);
+        return;
+      }
       setSaveTplOpen(false);
-      toast(`已存为模板「${saved.name}」，在首页输入 @ 即可直接复用`);
+      toast(`已存到我的模板「${saved.name}」，在首页输入 @ 就能用`);
     } catch (e) {
       toastError(e);
     } finally {
@@ -1962,7 +1976,7 @@ export function HtmlCanvas({
               <Icon name="redo" size={16} />
             </button>
             <span className="hc-top-sep" />
-            <ThemeSwitcher variant="pill" />
+            <ThemeSwitcher />
             <div className="hc-export-wrap" ref={motionWrapRef}>
               <button
                 type="button"
@@ -3490,12 +3504,19 @@ export function HtmlCanvas({
                 onClick={() => void submitSaveTpl()}
               >
                 <Icon name={savingTpl ? 'loader' : 'check'} size={13} />
-                {savingTpl ? '保存中…' : '保存到模板库'}
+                {savingTpl ? '保存中…' : saveTplTo ? '更新给所有人' : '保存到我的模板'}
               </button>
             </>
           }
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {defaultTpls.length ? (
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>保存到</label>
+                <Select value={saveTplTo} onChange={setSaveTplTo} searchable={defaultTpls.length > 8} options={[{ value: '', label: '我的模板' }, ...defaultTpls]} />
+              </div>
+            ) : null}
+            {saveTplTo ? null : <>
             <div className="field" style={{ marginBottom: 0 }}>
               <label>模板名称</label>
               <input
@@ -3525,6 +3546,7 @@ export function HtmlCanvas({
                 ))}
               </div>
             </div>
+            </>}
             <div className="field" style={{ marginBottom: 0 }}>
               <label>模板说明（可选）</label>
               <textarea
@@ -3537,7 +3559,9 @@ export function HtmlCanvas({
               />
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
-              将自动打包当前 {Math.max(1, slideHtmlList.length)} 页的配色、封面/内页版式及本地图片素材到独立模板目录；后续原项目即使删除也不影响模板使用。
+              {saveTplTo
+                ? '沿用原来的名称和分类，所有人马上用到新版。旧版会下架放进你的模板，已经用它做的演示不受影响。'
+                : `会保存当前 ${Math.max(1, slideHtmlList.length)} 页的版式、配色和图片，只有你自己能看到。以后删掉这份演示，模板也还能用。`}
             </div>
           </div>
         </Modal>

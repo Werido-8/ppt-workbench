@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Outline, Template } from '@pptw/core';
 import { checkDeck, validateDeck } from '@pptw/core';
 import type { LlmClient } from '../src/llm';
+import { signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-freeform-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -118,6 +119,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/index');
   app = await buildApp();
   await app.ready();
+  await signIn(app);
 
   await app.inject({
     method: 'POST',

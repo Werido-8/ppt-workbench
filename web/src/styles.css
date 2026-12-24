@@ -81,22 +81,6 @@ a { color: var(--brand); text-decoration: none; }
   background: var(--accent);
 }
 .rail-spacer { flex: 1; }
-.rail-theme-btn {
-  position: relative;
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.15s ease;
-}
-.rail-theme-btn:hover { border-color: var(--accent); transform: scale(1.06); box-shadow: var(--shadow); }
-.rail-theme-btn:active { transform: scale(0.92); transition-duration: 0.07s; }
-
 /* 侧边栏优雅悬浮气泡提示 */
 .rail-tip {
   position: absolute;
@@ -132,23 +116,11 @@ a { color: var(--brand); text-decoration: none; }
 .rail-brand:hover .rail-tip,
 .rail-brand:focus-visible .rail-tip,
 .rail-nav:hover .rail-tip,
-.rail-nav:focus-visible .rail-tip,
-.rail-theme-btn:hover .rail-tip,
-.rail-theme-btn:focus-visible .rail-tip {
+.rail-nav:focus-visible .rail-tip {
   opacity: 1;
   visibility: visible;
   transform: translateY(-50%) translateX(0) scale(1);
 }
-.theme-dot-ring {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.theme-dot-core { width: 8px; height: 8px; border-radius: 50%; }
 
 .app-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
 .topbar {
@@ -7281,3 +7253,62 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
     animation: hc-spin 1.1s linear infinite !important;
   }
 }
+
+/* ---------- 账号按钮与菜单 ---------- */
+.acct { position: relative; margin-top: 4px; }
+.acct-btn { display: block; width: 40px; height: 40px; padding: 0; overflow: hidden; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.15s ease; }
+.acct-btn .avatar { width: 100%; height: 100%; }
+.avatar { display: block; flex: none; }
+.acct-btn:hover, .acct-btn[aria-expanded='true'] { transform: scale(1.06); box-shadow: var(--shadow); }
+.acct-btn.active { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.acct-menu { position: absolute; left: calc(100% + 12px); bottom: 0; min-width: 172px; padding: 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-elev); box-shadow: var(--shadow-md); z-index: 90; }
+.acct-who { display: flex; align-items: center; gap: 8px; padding: 7px 10px 9px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--text); white-space: nowrap; }
+.acct-menu > button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.acct-menu > button:hover, .acct-menu > button:focus-visible { background: var(--panel-hover); }
+.acct-who .avatar, .member-face .avatar { border-radius: 8px; }
+.member-face { display: inline-block; margin-right: 9px; vertical-align: middle; }
+.member-reg, .member-reg form { display: flex; align-items: center; gap: 8px; }
+.member-reg .input { width: 170px; height: 30px; }
+.member-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 14px; }
+.member-bar .input-icon-wrap { width: 220px; }
+.member-bar .input { height: 30px; font-size: 12px; }
+.member-bar .select-slot { margin-left: auto; width: 170px; }
+.members .tbl td { vertical-align: middle; white-space: nowrap; }
+.members .tbl td:nth-child(n + 3):nth-child(-n + 4) { font-variant-numeric: tabular-nums; }
+.member-pages { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; color: var(--muted); font-size: 12.5px; }
+
+.tpl-scope { flex: none; }
+.tpl-push { display: grid; grid-template-columns: 1fr 18px 1fr; align-items: center; gap: 12px; margin: 4px 0 16px; color: var(--muted); }
+.tpl-push figure { margin: 0; min-width: 0; }
+.tpl-push .cover { aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px; border: 1px solid var(--line); }
+.tpl-push figcaption { margin-top: 6px; font-size: 12px; text-align: center; }
+
+/* ---------- 个人信息 ---------- */
+.profile { max-width: 860px; }
+.pf-head { display: flex; align-items: center; gap: 22px; margin: 14px 0 34px; }
+.pf-face { padding: 0; border: 0; background: none; border-radius: 26px; cursor: pointer; transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.pf-face:hover { transform: rotate(-4deg) scale(1.04); }
+.pf-face span { display: block; border-radius: 26px; overflow: hidden; }
+.pf-roll { animation: pf-roll 0.5s cubic-bezier(0.3, 1.5, 0.5, 1); }
+@keyframes pf-roll { 0% { transform: scale(0.6) rotate(-90deg); } }
+.pf-head h1 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 26px; line-height: 1.3; }
+.pf-head p { margin: 4px 0 12px; font-size: 13.5px; }
+.pf-sec { margin-bottom: 38px; }
+.pf-nums { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 40px; margin: 4px 0 22px; }
+.pf-nums div { display: flex; align-items: baseline; gap: 7px; color: var(--muted); font-size: 13px; }
+.pf-nums b { color: var(--text); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pf-nums .big b { font-size: 42px; line-height: 1; letter-spacing: -0.02em; }
+/* 每天一根方柱，和登录页是同一种东西 */
+.pf-days { display: flex; align-items: flex-end; gap: 4px; height: 92px; }
+.pf-days i { flex: 1; min-height: 6px; height: calc(var(--v) * 100%); border-radius: 4px 4px 2px 2px; background: var(--line); transition: filter 0.15s; }
+.pf-days i.on { background: var(--accent); min-height: 10px; }
+.pf-days i:hover { filter: brightness(0.88); }
+.pf-axis { display: flex; justify-content: space-between; margin: 6px 0 20px; color: var(--faint); font-size: 12px; }
+.pf-tbl td:last-child, .pf-tbl th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.pf-note { margin: 12px 0 0; color: var(--faint); font-size: 12.5px; }
+.pf-safe { list-style: none; margin: 0; padding: 0; }
+.pf-safe li { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 62px; border-top: 1px solid var(--line); }
+.pf-safe li:last-child { border-bottom: 1px solid var(--line); }
+.pf-safe b { display: block; font-size: 14px; }
+.pf-safe span { color: var(--muted); font-size: 12.5px; }
+.pf-safe .btn { flex: none; }

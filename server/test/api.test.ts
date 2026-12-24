@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import type { FastifyInstance } from 'fastify';
+import { signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-test-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -34,6 +35,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/index');
   app = await buildApp();
   await app.ready();
+  await signIn(app);
 }, 30000);
 
 afterAll(async () => {

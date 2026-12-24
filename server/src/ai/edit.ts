@@ -8,7 +8,8 @@
 import type { Deck, EditScope, PatchOp, Slide, SlideContent, SlideElement, Template, TextElement } from '@pptw/core';
 import { LAYOUT_IDS, applyPatch, checkScope, contentFromSlide, fitFontSize, layoutSlide, measureOverflow, newId, userElements, validateDeck, validateElement } from '@pptw/core';
 import { chatJson, getLlm, type ChatMessage, type LlmClient } from '../llm';
-import { getFallbackTemplate, getTemplate, listTemplates } from '../registry';
+import { templatesForProject } from '../access';
+import { getFallbackTemplate, getTemplate } from '../registry';
 import { CONTENT_RULES, LAYOUT_GUIDE, SLIDE_SCHEMA, skillBlock } from '../gen/prompts';
 import { fillSingleNativeSlide, formatNativeCatalog, matchTemplateSlide } from '../gen/nativeFill';
 import { offlineEdit } from './offlineEdit';
@@ -110,7 +111,7 @@ function scopeText(deck: Deck, scope: EditScope): { text: string; allowed: strin
   }
   return {
     allowed: '可以使用全部操作。尽量做最小必要修改，保留用户未要求改动的内容。',
-    text: `整份 PPT 概要：\n标题：${deck.title}\n主题：${JSON.stringify(deck.theme)}\n可用模板：${listTemplates().filter((t) => t.kind !== 'native-pptx').map((t) => `${t.id}（${t.name}）`).join('、')}${nativeHint}\n页面：\n${deck.slides
+    text: `整份 PPT 概要：\n标题：${deck.title}\n主题：${JSON.stringify(deck.theme)}\n可用模板：${templatesForProject(deck.id).filter((t) => t.kind !== 'native-pptx').map((t) => `${t.id}（${t.name}）`).join('、')}${nativeHint}\n页面：\n${deck.slides
       .map((s, i) => `${i + 1}. id=${s.id} layout=${s.layout ?? '-'} 内容=${JSON.stringify(contentFromSlide(s)).slice(0, 600)}`)
       .join('\n')}`,
   };
@@ -119,7 +120,7 @@ function scopeText(deck: Deck, scope: EditScope): { text: string; allowed: strin
 /** 把 AI 级操作展开为核心 Patch 操作 */
 export function expandOps(deck: Deck, ops: AiOp[]): PatchOp[] {
   const out: PatchOp[] = [];
-  const template = getTemplate(deck.templateId) ?? listTemplates()[0] ?? getFallbackTemplate();
+  const template = getTemplate(deck.templateId) ?? templatesForProject(deck.id)[0] ?? getFallbackTemplate();
   for (const o of ops) {
     if (o.op === 'relayout_slide') {
       const s = deck.slides.find((x) => x.id === o.slideId);
@@ -193,7 +194,8 @@ export async function expandOpsAsync(deck: Deck, ops: AiOp[], llm: LlmClient | n
 }
 
 export function applyTemplateOps(deck: Deck, templateId: string): PatchOp[] {
-  const t = getTemplate(templateId) ?? (templateId === 'default-fallback' ? getFallbackTemplate() : null);
+  // AI 可能照用户说的写出别人的模板 id，只在这份稿件能用的模板里找
+  const t = templatesForProject(deck.id).find((x) => x.id === templateId) ?? (templateId === 'default-fallback' ? getFallbackTemplate() : null);
   if (!t) return [];
   if (t.kind === 'native-pptx') {
     throw new Error('原生 PPTX 模板请在新建项目向导中选用');

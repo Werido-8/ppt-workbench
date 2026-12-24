@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { register, signIn } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-canvasjobs-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -16,6 +17,7 @@ const page = (text: string) =>
 let app: FastifyInstance;
 let mock: http.Server;
 let base = '';
+let cookie = '';
 let delay = 60;
 let fail = false;
 let calls = 0;
@@ -32,7 +34,7 @@ beforeAll(async () => {
           res.writeHead(400);
           return res.end('{"error":"模型拒绝"}');
         }
-        const payload = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: page(`成稿${n}`) }] } }] };
+        const payload = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: page(`成稿${n}`) }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 1000, totalTokenCount: 2000 } };
         const streaming = req.url?.includes('stream');
         res.writeHead(200, { 'content-type': streaming ? 'text/event-stream' : 'application/json' });
         res.end(streaming ? `data: ${JSON.stringify(payload)}\n\n` : JSON.stringify(payload));
@@ -43,6 +45,7 @@ beforeAll(async () => {
   const { port } = mock.address() as { port: number };
   const { buildApp } = await import('../src/index');
   app = await buildApp();
+  cookie = await signIn(app);
   base = await app.listen({ port: 0, host: '127.0.0.1' });
   await app.inject({
     method: 'POST',
@@ -74,7 +77,7 @@ const summary = async (id: string) => ((await json('/api/projects')) as { id: st
 /** 真实 HTTP 请求，收到第一段数据后断开，模拟离开页面 */
 async function startThenLeave(url: string, body: object) {
   const ac = new AbortController();
-  const res = await fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
+  const res = await fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body), signal: ac.signal });
   await res.body!.getReader().read();
   ac.abort();
 }
@@ -114,6 +117,24 @@ describe('画布后台任务', () => {
     expect((p.htmlDeck.notes ?? []).join('')).toBe('');
     expect(p.htmlDeck.messages).toHaveLength(6);
     expect(calls).toBe(3);
+  });
+
+  it('离开页面后继续生成的，也记到发起人名下；别人的用量不受影响', async () => {
+    const id = await create();
+    const other = await register(app, '旁观者');
+    const was = (await json('/api/auth/me')).usage;
+    const outline = { title: '两页', slides: [1, 2].map((n) => ({ layout: 'content', title: `第${n}节` })) };
+    await startThenLeave(`/api/projects/${id}/canvas/generate-slide`, { slideIndex: 0, toEnd: true, outline });
+    await idle(id);
+    const now = (await json('/api/auth/me?tz=480')).usage;
+    // gemini-helium：输入 1000 × 1.5 + 输出 1000 × 7.5，单位是每百万 token 美元
+    expect(now.totalUsd - was.totalUsd).toBeCloseTo(0.018, 6);
+    expect(now.monthUsd).toBeCloseTo(now.totalUsd, 6);
+    expect(now.calls - was.calls).toBe(2);
+    expect(now.projects[0]).toMatchObject({ id, title: '两页' });
+    expect(now.days).toHaveLength(1);
+    expect((await other.call('/api/auth/me')).json().usage).toMatchObject({ totalUsd: 0, calls: 0, projects: [] });
+    expect((await json('/api/admin/users')).users.find((u: { name: string }) => u.name === 'tester').spentUsd).toBeCloseTo(now.totalUsd, 6);
   });
 
   it('停止：不写入结果，保留需求，可以立刻重试', async () => {
@@ -170,7 +191,7 @@ describe('画布后台任务', () => {
     const id = await create();
     const ac = new AbortController();
     const url = kind === 'outline' ? `/api/projects/${id}/generate/outline` : `/api/projects/${id}/canvas/generate`;
-    const running = fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '做 1 页' }), signal: ac.signal }).then((r) => r.text()).catch(() => '');
+    const running = fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ prompt: '做 1 页' }), signal: ac.signal }).then((r) => r.text()).catch(() => '');
     await expect.poll(() => calls, { timeout: 3000 }).toBeGreaterThan(0);
     const before = calls;
     expect((await app.inject({ method: 'DELETE', url: `/api/projects/${id}` })).statusCode).toBe(200);

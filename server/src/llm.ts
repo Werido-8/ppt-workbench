@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MODEL_CONFIG_FILE } from './config';
 import { formatFetchError, proxyFetch } from './httpProxy';
+import { recordUsage } from './usage';
 import {
   buildAnthropicUsage,
   buildGeminiUsage,
@@ -18,6 +19,12 @@ import {
 } from './llmPricing';
 
 export type { LlmUsage };
+
+/** 每次拿到用量都先记账，再告诉调用方 */
+function report(o: ChatOpts, model: string, u: LlmUsage | null) {
+  recordUsage('text', model, u);
+  if (u) o.onUsage?.(u);
+}
 
 export type Task = 'default' | 'outline' | 'generate' | 'edit' | 'review' | 'style';
 export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high';
@@ -531,7 +538,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
               ctrl,
             );
             const builtUsage = buildGeminiUsage(cleanModel, lastUsageMeta);
-            if (builtUsage) o.onUsage?.(builtUsage);
+            report(o, model, builtUsage);
             if (!outText.trim() && finishReason === 'MAX_TOKENS') {
               throw new Error('模型思考过程耗尽最大输出额度（MAX_TOKENS），未生成正文。请在配置页适当下调「推理能力」后重试');
             }
@@ -549,7 +556,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
               usageMetadata?: GeminiUsageMetadata;
             };
             const builtUsage = buildGeminiUsage(cleanModel, data.usageMetadata);
-            if (builtUsage) o.onUsage?.(builtUsage);
+            report(o, model, builtUsage);
             const cand = data.candidates?.[0];
             const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
             if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
@@ -571,7 +578,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         o.signal,
       );
       const builtUsage = buildGeminiUsage(cleanModel, data?.usageMetadata as GeminiUsageMetadata | undefined);
-      if (builtUsage) o.onUsage?.(builtUsage);
+      report(o, model, builtUsage);
       const cand = data.candidates?.[0];
       const parsed = geminiPartsToText(cand?.content?.parts, o.onChunk);
       if (!parsed.text.trim() && cand?.finishReason === 'MAX_TOKENS') {
@@ -643,7 +650,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
               ctrl,
             );
             const builtUsage = buildAnthropicUsage(model, anthUsage);
-            if (builtUsage) o.onUsage?.(builtUsage);
+            report(o, model, builtUsage);
             return outText;
           }
           if (!res.ok) {
@@ -657,7 +664,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           };
           if (data.stop_reason === 'max_tokens') o.onTruncated?.();
           const builtUsage = buildAnthropicUsage(model, data.usage);
-          if (builtUsage) o.onUsage?.(builtUsage);
+          report(o, model, builtUsage);
           let outText = '';
           for (const c of data.content ?? []) {
             if (c.type === 'thinking' && c.thinking) o.onChunk?.(c.thinking, 'thought');
@@ -679,7 +686,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
         o.signal,
       );
       const builtUsage = buildAnthropicUsage(model, data?.usage as AnthropicUsagePayload | undefined);
-      if (builtUsage) o.onUsage?.(builtUsage);
+      report(o, model, builtUsage);
       if (data?.stop_reason === 'max_tokens') o.onTruncated?.();
       return (data.content ?? []).filter((c: { type: string }) => c.type === 'text').map((c: { text: string }) => c.text).join('');
     }
@@ -762,7 +769,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
             ctrl,
           );
           const builtUsage = buildOpenAiUsage(model, lastOaiUsage);
-          if (builtUsage) o.onUsage?.(builtUsage);
+          report(o, model, builtUsage);
           return outText;
         }
         if (!res.ok) {
@@ -774,7 +781,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
           usage?: OpenAiUsagePayload;
         };
         const builtUsage = buildOpenAiUsage(model, data.usage);
-        if (builtUsage) o.onUsage?.(builtUsage);
+        report(o, model, builtUsage);
         if (data.choices?.[0]?.finish_reason === 'length') o.onTruncated?.();
         const msg = data.choices?.[0]?.message;
         if (msg?.reasoning_content) o.onChunk?.(msg.reasoning_content, 'thought');
@@ -807,7 +814,7 @@ function makeClient(p: ProviderConfig, model: string, key: string, globalEffort?
       }
     }
     const builtUsage = buildOpenAiUsage(model, data?.usage as OpenAiUsagePayload | undefined);
-    if (builtUsage) o.onUsage?.(builtUsage);
+    report(o, model, builtUsage);
     if (data.choices?.[0]?.finish_reason === 'length') o.onTruncated?.();
     const msg = data.choices?.[0]?.message;
     return msg?.content || msg?.reasoning_content || '';

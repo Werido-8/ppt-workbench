@@ -3,6 +3,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { explainModelError, type ModelErrorInfo } from '@pptw/core';
 import { Icon, type IconName } from './components/Icons';
+import { useIsAdmin } from './session';
 
 // ---------- 极简 hash 路由与离开守卫 ----------
 type NavigateGuard = (targetHash: string) => boolean;
@@ -71,7 +72,10 @@ export const toastError = (e: unknown) => {
 };
 
 function ModelErrorHost() {
-  const cur = useModelError((s) => s.current);
+  const isAdmin = useIsAdmin();
+  const found = useModelError((s) => s.current);
+  // 普通用户改不了模型设置，告诉他找谁
+  const cur = found && !isAdmin && found.action ? { ...found, hint: `${found.hint} 请联系管理员处理。`, action: undefined } : found;
   const close = () => useModelError.setState({ current: null });
   useEffect(() => {
     if (!cur) return;
@@ -253,6 +257,9 @@ export function Modal({
 }
 
 // ---------- 数据加载 ----------
+/** 金额只到分；不足一分的也说明花过 */
+export const fmtMoney = (usd: number) => (usd > 0 && usd < 0.01 ? '<$0.01' : `$${usd.toFixed(2)}`);
+
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | undefined; error: Error | null; loading: boolean; reload: () => void } {
   const [state, setState] = useState<{ data?: T; error: Error | null; loading: boolean }>({ error: null, loading: true });
   const [n, setN] = useState(0);
@@ -302,6 +309,10 @@ export async function copyText(text: string, done = '已复制') {
   }
 }
 
+export const fmtDay = (s: string) => {
+  const d = new Date(s);
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+};
 export const fmtTime = (s: string) => {
   const d = new Date(s);
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

@@ -7,7 +7,7 @@ import type { Deck, Issue, Outline, SlideContent, Template } from '@pptw/core';
 import { LAYOUT_IDS, applyPatch, buildDeckFromOutline, checkDeck, fitFontSize } from '@pptw/core';
 import type { Brief, GenLogEntry } from '../db';
 import { chatJson, getLlm, type LlmClient } from '../llm';
-import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, listTemplates, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage, canvasSkillBlock } from '../registry';
+import { getFallbackTemplate, getNativeTemplatePptxPath, getPipeline, getScenario, getTemplate, PHASE_A, STAGE_LABEL, StyleSchema, ThemeSchema, type Pipeline, type Stage, canvasSkillBlock } from '../registry';
 import { briefText, CONTENT_RULES, LAYOUT_GUIDE, resolveTargetPageCount, scenarioGuide, skillBlock, SLIDE_SCHEMA } from './prompts';
 import { offlineBrief, offlineOutline, offlineRefSummary, offlineStyle } from './offline';
 import { fillNativeDeck, formatNativeCatalog } from './nativeFill';
@@ -16,6 +16,7 @@ import { buildCustomVisualDNA, extractTemplateVisualDNA, loadVisualImagesFromIte
 import { exportDeckPptx } from '../export/pptx';
 import fs from 'node:fs';
 import { renderPptxToPngs } from '../render/libre';
+import { templatesForProject } from '../access';
 import { proposeEdit } from '../ai/edit';
 
 export interface GenState {
@@ -234,11 +235,11 @@ const STAGES: Record<Stage, StageFn> = {
       (customImgParts.length ? '严格参照随附参考图片的配色体系、卡片质感、构图呼吸感与现代商务视觉风格' : '专业、简洁的企业风格');
 
     if (!llm) {
-      const r = offlineStyle(desc);
+      const r = offlineStyle(desc, st.projectId);
       st.template = { ...r.base, theme: r.theme };
       return { summary: r.reason };
     }
-    const all = listTemplates();
+    const all = templatesForProject(st.projectId);
     const res = await chatJson<{ baseTemplateId: string; theme: unknown; style: unknown; visualBlueprint?: string; reason: string }>(
       llm,
       [
@@ -261,7 +262,7 @@ const STAGES: Record<Stage, StageFn> = {
       },
       { temperature: 0.4, maxTokens: 3000, signal: env.signal },
     );
-    const base = getTemplate(res.baseTemplateId) ?? all[0] ?? getFallbackTemplate();
+    const base = all.find((t) => t.id === res.baseTemplateId) ?? all[0] ?? getFallbackTemplate();
     st.template = { ...base, theme: ThemeSchema.parse(res.theme), style: StyleSchema.parse(res.style) };
     if (res.visualBlueprint) st.visualBlueprint = res.visualBlueprint;
     return {

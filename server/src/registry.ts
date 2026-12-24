@@ -3,10 +3,12 @@
  * 内置资产在 server/data（随代码版本管理），用户导入/修改的资产在 storage（运行时）。
  * 同 id 时用户资产覆盖内置资产。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { LAYOUT_IDS, type Template } from '@pptw/core';
+import { TemplateOwners } from './db';
 import { DATA_DIR, USER_PIPELINE_DIR, USER_TEMPLATE_DIR, ASSET_DIR } from './config';
 
 const jsonFileCache = new Map<string, { mtimeMs: number; data: unknown }>();
@@ -124,10 +126,11 @@ export function getTemplate(id: string | null | undefined): Template | null {
   return listTemplates().find((t) => t.id === id) ?? null;
 }
 
-export function saveTemplate(input: unknown): Template {
+/** 默认版本号加一；minVersion 用于顶替另一个模板时接着它的版本号往上走 */
+export function saveTemplate(input: unknown, minVersion = 0): Template {
   const t = TemplateSchema.parse(input) as Template;
   const prev = getTemplate(t.id);
-  t.version = (prev?.version ?? 0) + 1;
+  t.version = Math.max((prev?.version ?? 0) + 1, minVersion);
   t.updatedAt = new Date().toISOString();
   delete t.builtin;
   fs.writeFileSync(path.join(USER_TEMPLATE_DIR, `${t.id}.json`), JSON.stringify(t, null, 2));
@@ -174,6 +177,26 @@ export function copyProjectAssetsToTemplate(
   return { html: nextHtml, headCss: nextCss, mediaAssets };
 }
 
+/** 把画布里引用的项目图片复制到 projectId 自己的目录，并改写地址；默认模板的素材人人可看，保持不动 */
+export function localizeAssets(projectId: string, deck: { html: string; headCss?: string }): { html: string; headCss?: string } {
+  const done = new Map<string, string>();
+  const move = (text: string) =>
+    text.replace(/(?<![\w.:/-])\/assets\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+)/g, (url, dir: string, file: string) => {
+      if (dir === projectId || (dir.startsWith('tpl-') && !TemplateOwners.get(dir.slice(4)))) return url;
+      const known = done.get(url);
+      if (known) return known;
+      const from = path.join(ASSET_DIR, dir, file);
+      if (!fs.existsSync(from)) return url;
+      const name = `c${crypto.randomBytes(6).toString('hex')}${path.extname(file).toLowerCase()}`;
+      fs.mkdirSync(path.join(ASSET_DIR, projectId), { recursive: true });
+      fs.copyFileSync(from, path.join(ASSET_DIR, projectId, name));
+      const to = `/assets/${projectId}/${name}`;
+      done.set(url, to);
+      return to;
+    });
+  return { html: move(deck.html), ...(deck.headCss === undefined ? {} : { headCss: move(deck.headCss) }) };
+}
+
 export function saveNativeTemplateFiles(id: string, pptxBuf: Buffer, mediaFiles: { filename: string; data: Buffer }[]): void {
   if (!SAFE_ID.test(id)) throw new Error('模板 id 非法');
   fs.mkdirSync(USER_TEMPLATE_DIR, { recursive: true });
@@ -191,6 +214,17 @@ export function getNativeTemplatePptxPath(id: string | null | undefined): string
   if (!id || !SAFE_ID.test(id)) return null;
   const p = path.join(USER_TEMPLATE_DIR, `${id}.pptx`);
   return fs.existsSync(p) ? p : null;
+}
+
+/** 复制成一个独立的新模板：图片和 PPTX 底包都复制，原模板以后改了、删了都不影响它 */
+export function copyTemplate(src: Template, id: string, name: string): Template {
+  if (!SAFE_ID.test(id)) throw new Error('模板 id 非法');
+  const from = path.join(ASSET_DIR, `tpl-${src.id}`);
+  if (fs.existsSync(from)) fs.cpSync(from, path.join(ASSET_DIR, `tpl-${id}`), { recursive: true });
+  const pptx = getNativeTemplatePptxPath(src.id);
+  if (pptx) fs.copyFileSync(pptx, path.join(USER_TEMPLATE_DIR, `${id}.pptx`));
+  const body = JSON.parse(JSON.stringify(src).split(`/assets/tpl-${src.id}/`).join(`/assets/tpl-${id}/`)) as Template;
+  return saveTemplate({ ...body, id, name, ...(src.sourcePptx ? { sourcePptx: `${id}.pptx` } : {}) });
 }
 
 export function deleteUserTemplate(id: string, keepAssets = false): 'deleted' | 'reverted' | 'not-found' {

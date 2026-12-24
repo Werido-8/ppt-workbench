@@ -88,29 +88,9 @@ export function initTheme() {
   applyThemeToDom(useTheme.getState().theme);
 }
 
-/** 主题切换控件：支持顶栏胶囊（pill）与左侧极细导航栏（rail）两种形态 */
-export function ThemeSwitcher({ variant = 'pill' }: { variant?: 'pill' | 'rail' }) {
-  const { theme, setTheme, cycleTheme } = useTheme();
-  const current = THEMES.find((t) => t.id === theme) ?? THEMES[0];
-
-  if (variant === 'rail') {
-    return (
-      <button
-        type="button"
-        className="rail-theme-btn"
-        onClick={cycleTheme}
-        aria-label={`切换视觉主题，当前${current.label}`}
-      >
-        <span className="theme-dot-ring" style={{ background: current.swatchBg }}>
-          <span className="theme-dot-core" style={{ background: current.swatchDot }} />
-        </span>
-        <span className="rail-tip" role="tooltip">
-          切换主题 · {current.label}
-        </span>
-      </button>
-    );
-  }
-
+/** 顶栏的主题切换 */
+export function ThemeSwitcher() {
+  const { theme, setTheme } = useTheme();
   return (
     <div className="theme-switcher" role="group" aria-label="切换界面主题">
       {THEMES.map((t) => {

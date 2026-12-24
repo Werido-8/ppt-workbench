@@ -5,7 +5,7 @@ import type { Deck, Outline } from '@pptw/core';
 import { STORAGE_DIR } from './config';
 import type { LlmUsage } from './llmPricing';
 
-const db = new DatabaseSync(path.join(STORAGE_DIR, 'pptw.sqlite'));
+export const db = new DatabaseSync(path.join(STORAGE_DIR, 'pptw.sqlite'));
 db.exec(`
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS projects (
@@ -97,6 +97,55 @@ try {
 
 try {
   db.exec(`ALTER TABLE projects ADD COLUMN canvas_task_json TEXT`);
+} catch {
+  /* column already exists */
+}
+
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN owner_id TEXT`);
+} catch {
+  /* column already exists */
+}
+try {
+  db.exec(`ALTER TABLE projects ADD COLUMN is_case INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  /* column already exists */
+}
+// owner_id 为空的是启用账号之前的旧项目，只有管理员看得到；第一位管理员注册时归到其名下
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,               -- 统一大小写和全半角后的账号名，防止重名
+  pass_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',           -- user | admin
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,                 -- 只存哈希，数据库泄露也不能直接冒用登录
+  user_id TEXT NOT NULL,
+  remember INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- 没有记录的模板是所有人可见的默认模板；有记录的只有本人和管理员可见。
+-- retired = 1：曾经是默认模板，现在不再列出，但用它做过的演示还要能打开和导出，所以仍可读取
+CREATE TABLE IF NOT EXISTS template_owners (template_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
+`);
+
+for (const col of ['avatar TEXT', 'recovery_hash TEXT']) {
+  try {
+    db.exec(`ALTER TABLE users ADD COLUMN ${col}`);
+  } catch {
+    /* column already exists */
+  }
+}
+try {
+  db.exec('ALTER TABLE template_owners ADD COLUMN retired INTEGER NOT NULL DEFAULT 0');
 } catch {
   /* column already exists */
 }
@@ -231,16 +280,19 @@ function rowToProject(r: Record<string, unknown>): ProjectRow {
 }
 
 export const Projects = {
-  list() {
+  /** 传 ownerId 只列这个人的；cases 只列内置案例；都不传列出全部（仅管理员接口使用） */
+  count: (ownerId: string) => Number(db.prepare('SELECT COUNT(*) AS n FROM projects WHERE owner_id = ?').get(ownerId)!.n),
+  list(where: { ownerId?: string; cases?: boolean } = {}) {
     return db
       .prepare(
-        `SELECT id, title, status, template_id, created_at, updated_at,
+        `SELECT p.id, title, status, template_id, p.created_at, updated_at, owner_id, is_case, u.name AS owner_name,
          COALESCE(slide_count, 0) AS slides,
          CASE WHEN html_deck_json IS NOT NULL AND length(html_deck_json) > 2 THEN 1 ELSE 0 END AS is_html_canvas,
          deck_json IS NOT NULL AS has_deck, canvas_task_json
-         FROM projects ORDER BY updated_at DESC`,
+         FROM projects p LEFT JOIN users u ON u.id = p.owner_id
+         WHERE (? IS NULL OR owner_id = ?) AND (? = 0 OR is_case = 1) ORDER BY updated_at DESC`,
       )
-      .all()
+      .all(where.ownerId ?? null, where.ownerId ?? null, where.cases ? 1 : 0)
       .map((r) => {
         const task = j<CanvasTask>(r.canvas_task_json);
         return {
@@ -254,8 +306,26 @@ export const Projects = {
           canvasStatus: task?.status ?? null,
           createdAt: r.created_at,
           updatedAt: r.updated_at,
+          ownerId: (r.owner_id as string) ?? null,
+          ownerName: (r.owner_name as string) ?? null,
+          isCase: Boolean(r.is_case),
         };
       });
+  },
+  /** 权限判断用的最小信息，不读稿件内容 */
+  access(id: string): { ownerId: string | null; isCase: boolean } | null {
+    const r = db.prepare('SELECT owner_id, is_case FROM projects WHERE id = ?').get(id);
+    return r ? { ownerId: (r.owner_id as string) ?? null, isCase: Boolean(r.is_case) } : null;
+  },
+  /** 画布正文里是否真的用到了这个素材；案例只对外放行这些图片，不含上传的参考资料 */
+  canvasUses(id: string, url: string): boolean {
+    const r = db
+      .prepare(`SELECT instr(COALESCE(json_extract(html_deck_json, '$.html'), '') || COALESCE(json_extract(html_deck_json, '$.headCss'), ''), ?) AS at FROM projects WHERE id = ?`)
+      .get(url, id);
+    return Number(r?.at ?? 0) > 0;
+  },
+  setCase(id: string, on: boolean) {
+    db.prepare('UPDATE projects SET is_case = ? WHERE id = ?').run(on ? 1 : 0, id);
   },
   title(id: string): string | null {
     return (db.prepare('SELECT title FROM projects WHERE id = ?').get(id)?.title as string) ?? null;
@@ -280,19 +350,21 @@ export const Projects = {
     return r ? rowToProject(r as Record<string, unknown>) : null;
   },
   /** 所有正在分享的项目，最近开启的在前；不读整份画布，避免列表变慢 */
-  listShares() {
+  listShares(ownerId?: string) {
     return db
       .prepare(
-        `SELECT id, title, share_token, shared_at, updated_at, COALESCE(slide_count, 0) AS slides,
+        `SELECT p.id, title, u.name AS owner_name, share_token, shared_at, updated_at, COALESCE(slide_count, 0) AS slides,
          COALESCE(share_passcode, '') <> '' AS has_passcode,
          COALESCE(json_extract(html_deck_json, '$.shareNotes'), 0) AS notes
-         FROM projects WHERE share_token IS NOT NULL AND share_enabled = 1
+         FROM projects p LEFT JOIN users u ON u.id = p.owner_id
+         WHERE share_token IS NOT NULL AND share_enabled = 1 AND (? IS NULL OR owner_id = ?)
          ORDER BY COALESCE(shared_at, updated_at) DESC`,
       )
-      .all()
+      .all(ownerId ?? null, ownerId ?? null)
       .map((r) => ({
         projectId: r.id as string,
         title: r.title as string,
+        ownerName: (r.owner_name as string) ?? null,
         url: `/s/${r.share_token as string}`,
         hasPasscode: Boolean(r.has_passcode),
         notes: Boolean(r.notes),
@@ -326,10 +398,10 @@ export const Projects = {
     db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
     return this.get(id);
   },
-  create(id: string, title: string, brief: Brief | null) {
+  create(id: string, title: string, brief: Brief | null, ownerId: string) {
     const t = now();
-    db.prepare('INSERT INTO projects (id, title, status, brief_json, created_at, updated_at, template_id, pipeline_id, slide_count) VALUES (?,?,?,?,?,?,?,?,0)').run(
-      id, title, 'draft', brief ? JSON.stringify(brief) : null, t, t, brief?.templateId ?? null, brief?.pipelineId ?? null,
+    db.prepare('INSERT INTO projects (id, title, status, brief_json, created_at, updated_at, template_id, pipeline_id, owner_id, slide_count) VALUES (?,?,?,?,?,?,?,?,?,0)').run(
+      id, title, 'draft', brief ? JSON.stringify(brief) : null, t, t, brief?.templateId ?? null, brief?.pipelineId ?? null, ownerId,
     );
     return this.get(id)!;
   },
@@ -372,13 +444,32 @@ export const Projects = {
   },
   isTemplateReferenced(templateId: string): boolean {
     const p = db
-      .prepare(`SELECT 1 FROM projects WHERE template_id = ? OR json_extract(deck_json, '$.nativeTemplateId') = ? LIMIT 1`)
-      .get(templateId, templateId);
+      .prepare(`SELECT 1 FROM projects WHERE template_id = ? OR json_extract(deck_json, '$.nativeTemplateId') = ? OR instr(html_deck_json, ?) > 0 LIMIT 1`)
+      .get(templateId, templateId, `/assets/tpl-${templateId}/`);
     if (p) return true;
     const v = db
       .prepare(`SELECT 1 FROM versions WHERE json_extract(deck_json, '$.nativeTemplateId') = ? LIMIT 1`)
       .get(templateId);
     return !!v;
+  },
+};
+
+export const TemplateOwners = {
+  get(templateId: string): string | null {
+    return (db.prepare('SELECT owner_id FROM template_owners WHERE template_id = ?').get(templateId)?.owner_id as string) ?? null;
+  },
+  /** 传 null 表示设为所有人可见的默认模板 */
+  set(templateId: string, ownerId: string | null) {
+    if (ownerId) db.prepare('INSERT INTO template_owners (template_id, owner_id) VALUES (?, ?) ON CONFLICT(template_id) DO UPDATE SET owner_id = excluded.owner_id').run(templateId, ownerId);
+    else db.prepare('DELETE FROM template_owners WHERE template_id = ?').run(templateId);
+  },
+  /** 默认模板下架，归指定的管理员保管 */
+  retire(templateId: string, ownerId: string) {
+    TemplateOwners.set(templateId, ownerId);
+    db.prepare('UPDATE template_owners SET retired = 1 WHERE template_id = ?').run(templateId);
+  },
+  isRetired(templateId: string): boolean {
+    return !!db.prepare('SELECT 1 FROM template_owners WHERE template_id = ? AND retired = 1').get(templateId);
   },
 };
 
