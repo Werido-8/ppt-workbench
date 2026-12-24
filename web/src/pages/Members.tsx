@@ -9,7 +9,6 @@ import { confirmDialog, copyText, fmtDay, fmtMoney, fmtTime, Modal, toast, toast
 import './pages.css';
 
 const MODES: { value: Registration['mode']; label: string }[] = [
-  { value: 'open', label: '任何人都能注册' },
   { value: 'invite', label: '凭邀请码注册' },
   { value: 'closed', label: '不开放注册' },
 ];
@@ -31,12 +30,11 @@ export function Members() {
   const me = useSession((s) => s.me);
   const data = useAsync(() => api.members(), []);
   const [temp, setTemp] = useState<{ name: string; password: string } | null>(null);
-  const [draft, setDraft] = useState<Registration | null>(null);
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState('all');
   const [sort, setSort] = useState('new');
   const [page, setPage] = useState(0);
-  const reg = draft ?? data.data?.registration ?? null;
+  const reg = data.data?.registration ?? null;
   const users = useMemo(() => data.data?.users ?? [], [data.data]);
   const kw = useDeferredValue(q).trim().toLowerCase();
   const shown = useMemo(
@@ -55,10 +53,10 @@ export function Members() {
     }
     data.reload();
   };
-  const saveReg = (r: Registration) => {
-    setDraft(r);
-    // 邀请码填好了再保存
-    if (r.mode !== 'invite') void run(() => api.setRegistration(r), r.mode === 'open' ? '现在任何人都能注册' : '已关闭注册');
+  const setMode = (mode: Registration['mode']) => void run(() => api.setRegistration(mode), mode === 'invite' ? '已开放，凭邀请码注册' : '已关闭注册，已有账号不受影响');
+  const renew = async () => {
+    if (!(await confirmDialog({ title: '换一个邀请码？', message: '旧邀请码立即作废，还没注册的人要用新的。已有账号不受影响。', confirmText: '生成新的' }))) return;
+    void run(() => api.newInvite(), '已生成新的邀请码');
   };
   const reset = async (m: Member) => {
     if (!(await confirmDialog({ title: '重置密码？', message: `「${m.name}」现在的密码会立即失效，已登录的设备也会退出。`, confirmText: '重置密码' }))) return;
@@ -91,12 +89,13 @@ export function Members() {
         {reg ? (
           <div className="actions member-reg">
             {reg.mode === 'invite' ? (
-              <form onSubmit={(e) => { e.preventDefault(); void run(() => api.setRegistration(reg), '已保存，注册时要填这个邀请码'); }}>
-                <input className="input" aria-label="邀请码" placeholder="设一个邀请码" minLength={4} maxLength={60} value={reg.code} onChange={(e) => setDraft({ ...reg, code: e.target.value })} />
-                <button type="submit" className="btn sm" disabled={reg.code.trim().length < 4}>保存</button>
-              </form>
+              <>
+                <span className="member-code"><span className="muted">邀请码</span><b>{reg.code}</b></span>
+                <button type="button" className="btn sm" title="连同网址一起复制，直接发给同事" onClick={() => void copyText(`注册地址：${window.location.origin}/\n邀请码：${reg.code}`, '已复制网址和邀请码')}><Icon name="copy" size={13} />复制邀请</button>
+                <button type="button" className="btn sm" onClick={() => void renew()}>换一个</button>
+              </>
             ) : null}
-            <Select size="sm" title="谁能注册" value={reg.mode} onChange={(v) => saveReg({ ...reg, mode: v as Registration['mode'] })} options={MODES} />
+            <Select size="sm" title="谁能注册" className="member-mode" value={reg.mode} onChange={(v) => setMode(v as Registration['mode'])} options={MODES} />
           </div>
         ) : null}
       </div>

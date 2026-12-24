@@ -124,7 +124,7 @@ export interface MyInfo {
   };
 }
 export interface Registration {
-  mode: 'open' | 'invite' | 'closed';
+  mode: 'invite' | 'closed';
   code: string;
 }
 
@@ -429,7 +429,8 @@ export const api = {
   members: () => req<{ users: Member[]; registration: Registration }>('GET', '/api/admin/users'),
   updateMember: (id: string, patch: { disabled?: boolean; role?: Member['role'] }) => req<{ ok: boolean }>('PATCH', `/api/admin/users/${id}`, patch),
   resetPassword: (id: string) => req<{ password: string }>('POST', `/api/admin/users/${id}/password`),
-  setRegistration: (r: Registration) => req<Registration>('PUT', '/api/admin/registration', r),
+  setRegistration: (mode: Registration['mode']) => req<Registration>('PUT', '/api/admin/registration', { mode }),
+  newInvite: () => req<Registration>('POST', '/api/admin/registration/code'),
   me: () => req<MyInfo>('GET', `/api/auth/me?tz=${-new Date().getTimezoneOffset()}`),
   setAvatar: (seed: string) => req<{ ok: boolean }>('POST', '/api/auth/avatar', { seed }),
   newRecovery: (password: string) => req<{ recovery: string }>('POST', '/api/auth/recovery', { password }),

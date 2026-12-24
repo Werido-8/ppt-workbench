@@ -7267,8 +7267,10 @@ a.tag:hover { filter: brightness(0.96); transform: translateY(-1px); }
 .acct-menu > button:hover, .acct-menu > button:focus-visible { background: var(--panel-hover); }
 .acct-who .avatar, .member-face .avatar { border-radius: 8px; }
 .member-face { display: inline-block; margin-right: 9px; vertical-align: middle; }
-.member-reg, .member-reg form { display: flex; align-items: center; gap: 8px; }
-.member-reg .input { width: 170px; height: 30px; }
+.member-reg { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.member-reg .member-mode { flex: none; width: 140px; }
+.member-code { display: inline-flex; align-items: baseline; gap: 8px; margin-right: 6px; font-size: 13px; white-space: nowrap; }
+.member-code b { font-size: 16px; letter-spacing: 0.04em; user-select: all; }
 .member-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 14px; }
 .member-bar .input-icon-wrap { width: 220px; }
 .member-bar .input { height: 30px; font-size: 12px; }

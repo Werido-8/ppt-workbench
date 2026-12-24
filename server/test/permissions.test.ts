@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance } from 'fastify';
-import { cookieOf, PASSWORD, register } from './signIn';
+import { cookieOf, inviteCode, PASSWORD, register } from './signIn';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'pptw-perm-'));
 process.env.PPTW_STORAGE_DIR = storage;
@@ -290,7 +290,8 @@ describe('内置案例', () => {
 });
 
 describe('登录与注册', () => {
-  const send = (url: string, payload: object, headers: Record<string, string> = {}) => app.inject({ method: 'POST', url: `/api/auth/${url}`, payload, headers });
+  // 注册时默认带上当前邀请码；要测邀请码本身就自己传 code
+  const send = async (url: string, payload: object, headers: Record<string, string> = {}) => app.inject({ method: 'POST', url: `/api/auth/${url}`, payload: url === 'register' ? { code: await inviteCode(), ...payload } : payload, headers });
 
   it('重名、弱密码、不合规的账号会被拒绝', async () => {
     expect((await send('register', { name: '小甲', password: PASSWORD })).statusCode).toBe(409);
@@ -386,14 +387,22 @@ describe('登录与注册', () => {
     expect(r.statusCode).toBe(403);
   });
 
-  it('邀请码和关闭注册', async () => {
-    expect((await post(admin, '/api/admin/registration', { mode: 'invite', code: '' }, 'PUT')).statusCode).toBe(400);
-    await post(admin, '/api/admin/registration', { mode: 'invite', code: 'team-2026' }, 'PUT');
-    expect((await app.inject('/api/auth/state')).body).not.toContain('team-2026');
-    expect((await send('register', { name: '没有码', password: PASSWORD })).statusCode).toBe(403);
-    expect((await send('register', { name: '有码', password: PASSWORD, code: 'team-2026' })).json().user.role).toBe('user');
+  it('注册必填邀请码；换码后旧的作废；可以关闭注册', async () => {
+    const old = (await admin.call('/api/admin/users')).json().registration.code as string;
+    expect(old).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    expect((await app.inject('/api/auth/state')).json()).toMatchObject({ needCode: true, closed: false });
+    expect((await app.inject('/api/auth/state')).body).not.toContain(old);
+    for (const code of [undefined, '', 'AAAA-AAAA']) expect((await send('register', { name: '没有码', password: PASSWORD, code })).statusCode).toBe(403);
+    expect((await send('register', { name: '有码', password: PASSWORD, code: ` ${old.replace('-', '').toLowerCase()} ` })).json().user.role).toBe('user');
+    expect((await post(a, '/api/admin/registration/code')).statusCode).toBe(403);
+    const next = (await post(admin, '/api/admin/registration/code')).json().code as string;
+    expect(next).not.toBe(old);
+    expect((await send('register', { name: '用旧码', password: PASSWORD, code: old })).statusCode).toBe(403);
+    expect((await post(admin, '/api/admin/registration', { mode: 'open' }, 'PUT')).statusCode).toBe(400);
     await post(admin, '/api/admin/registration', { mode: 'closed' }, 'PUT');
-    expect((await send('register', { name: '来晚了', password: PASSWORD, code: 'team-2026' })).statusCode).toBe(403);
+    expect((await send('register', { name: '来晚了', password: PASSWORD, code: next })).statusCode).toBe(403);
+    // 重新开放后还是同一个码
+    expect((await post(admin, '/api/admin/registration', { mode: 'invite' }, 'PUT')).json()).toEqual({ mode: 'invite', code: next });
   });
 
   it('连续试错密码会被拦下，同时发出也绕不过', async () => {

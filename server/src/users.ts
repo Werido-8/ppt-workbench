@@ -64,6 +64,8 @@ const SHORT_MS = DAY / 2;
 
 // 恢复码：16 位，去掉了容易看错的 I L O U；连字符、空格和大小写不影响核对
 const CODE_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const randomCode = (n: number) => [...crypto.randomBytes(n)].map((b) => CODE_CHARS[b & 31]).join('');
+const dashed = (code: string) => code.replace(/.{4}(?=.)/g, '$&-');
 const codeKey = (code: string) => code.normalize('NFKC').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
 
 export const Users = {
@@ -103,9 +105,9 @@ export const Users = {
   hasRecovery: (id: string) => !!db.prepare('SELECT 1 FROM users WHERE id = ? AND recovery_hash IS NOT NULL').get(id),
   /** 换一个新的恢复码，旧的立即作废。明文只在这里返回一次 */
   newRecovery(id: string): string {
-    const code = [...crypto.randomBytes(16)].map((b) => CODE_CHARS[b & 31]).join('');
+    const code = randomCode(16);
     db.prepare('UPDATE users SET recovery_hash = ? WHERE id = ?').run(sha(code), id);
-    return code.replace(/.{4}(?=.)/g, '$&-');
+    return dashed(code);
   },
   clearRecovery: (id: string) => db.prepare('UPDATE users SET recovery_hash = NULL WHERE id = ?').run(id),
   byRecovery(name: string, code: string): User | null {
@@ -145,13 +147,27 @@ export const Sessions = {
   },
 };
 
-export type Registration = { mode: 'open' | 'invite' | 'closed'; code: string };
+/** 注册必须填邀请码，或者干脆不开放 */
+export type Registration = { mode: 'invite' | 'closed'; code: string };
 export const Registrations = {
+  /** 还没有邀请码时自动生成一个，所以不会出现不用邀请码就能注册的空档 */
   get(): Registration {
     const r = db.prepare("SELECT value FROM settings WHERE key = 'registration'").get();
-    return r ? (JSON.parse(r.value as string) as Registration) : { mode: 'open', code: '' };
+    return r ? (JSON.parse(r.value as string) as Registration) : this.save({ mode: 'invite', code: dashed(randomCode(8)) });
   },
-  set(v: Registration) {
+  setMode(mode: Registration['mode']): Registration {
+    return this.save({ ...this.get(), mode });
+  },
+  /** 换一个新的邀请码，旧的立即作废 */
+  renew(): Registration {
+    return this.save({ ...this.get(), code: dashed(randomCode(8)) });
+  },
+  /** 大小写、横线和空格不影响 */
+  accepts(code: string): boolean {
+    return crypto.timingSafeEqual(Buffer.from(sha(codeKey(code))), Buffer.from(sha(codeKey(this.get().code))));
+  },
+  save(v: Registration): Registration {
     db.prepare("INSERT INTO settings (key, value) VALUES ('registration', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(v));
+    return v;
   },
 };

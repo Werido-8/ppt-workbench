@@ -118,7 +118,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.get('/api/auth/state', async (req) => {
     const setup = !Users.hasAdmin();
-    return { user: req.user ? publicUser(req.user) : null, setup, needCode: setup ? !!ACCESS_TOKEN : Registrations.get().mode === 'invite', closed: !setup && Registrations.get().mode === 'closed' };
+    return { user: req.user ? publicUser(req.user) : null, setup, needCode: setup ? !!ACCESS_TOKEN : true, closed: !setup && Registrations.get().mode === 'closed' };
   });
 
   /** 注册时边输入边告诉用户账号能不能用 */
@@ -144,9 +144,8 @@ export async function registerAuthRoutes(app: FastifyInstance) {
         const local = ['127.0.0.1', 'localhost', '::1'].includes(HOST) && ['127.0.0.1', 'localhost', '[::1]'].includes(req.hostname) && !req.headers['x-forwarded-for'];
         return local ? null : { field: 'code', error: '请先在服务器上设置 PPTW_ACCESS_TOKEN，再创建管理员', status: 403 };
       }
-      const reg = Registrations.get();
-      if (reg.mode === 'closed') return { field: 'name', error: '现在不开放注册，请联系管理员', status: 403 };
-      if (reg.mode === 'invite' && !(reg.code && safeEqual(code.trim(), reg.code))) return { field: 'code', error: '邀请码不对', status: 403 };
+      if (Registrations.get().mode === 'closed') return { field: 'name', error: '现在不开放注册，请联系管理员', status: 403 };
+      if (!Registrations.accepts(code)) return { field: 'code', error: code.trim() ? '不对，找管理员要新的' : '填邀请码，找管理员要', status: 403 };
       return null;
     };
     const check = () => {
@@ -296,10 +295,9 @@ export async function registerAuthRoutes(app: FastifyInstance) {
   });
 
   app.put('/api/admin/registration', small, async (req, reply) => {
-    const b = z.object({ mode: z.enum(['open', 'invite', 'closed']), code: z.string().trim().max(60).default('') }).safeParse(req.body);
+    const b = z.object({ mode: z.enum(['invite', 'closed']) }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: '参数错误' });
-    if (b.data.mode === 'invite' && b.data.code.length < 4) return reply.code(400).send({ error: '邀请码至少 4 位' });
-    Registrations.set(b.data);
-    return b.data;
+    return Registrations.setMode(b.data.mode);
   });
+  app.post('/api/admin/registration/code', small, async () => Registrations.renew());
 }
